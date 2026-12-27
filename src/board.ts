@@ -1,0 +1,618 @@
+import { h, icon, iconBtn, menu } from './dom.ts';
+import { bounds, compact, contains, eraseStroke, hit, isBox, lassoed, nearCurve, outline, pathData, recognize, scale, translate, union } from './ink.ts';
+import { contentBox, drawInk, edgesOf, INKS, inkColor, linkGroups } from './render.ts';
+import { emptyBoard, uid, type Board, type Box, type BoxItem, type Item, type Paper, type Shape, type ShapeKind, type Stroke } from './types.ts';
+
+export type Tool = 'select' | 'pen' | 'marker' | 'eraser' | 'shape' | 'card' | 'connect' | 'pan';
+export interface Hooks {
+  changed(b: Board): void;
+  open(target: string): void;
+  openPage(): void;
+  /** Ask for a note to link to; null if cancelled. */
+  pick(title: string): Promise<string | null>;
+  caption(current: string): Promise<string | null>;
+  extract(items: Item[]): Promise<string | null>;
+  upload(f: Blob): Promise<string>;
+  render(md: string): HTMLElement;
+  thumb(target: string): Promise<HTMLCanvasElement | null>;
+}
+interface Action { move(e: PointerEvent, x: number, y: number): void; up(): void; cancel(): void }
+interface Prefs { tool: Tool; pen: { c: string; w: number }; marker: { c: string; w: number }; shape: { c: string; w: number; kind: ShapeKind }; whole: boolean; finger: boolean }
+
+const TOOLS: [Tool, string, string][] = [['select', 'Select', 'V'], ['pen', 'Pen', 'P'], ['marker', 'Highlighter', 'H'], ['eraser', 'Eraser', 'E'], ['shape', 'Shape', 'S'], ['card', 'Text card', 'T'], ['connect', 'Connect cards', 'C']];
+const WIDTHS = { pen: [2.5, 4, 7, 12], marker: [12, 20, 32], shape: [1.5, 2.5, 5] };
+const SHAPES: [ShapeKind, string][] = [['rect', 'Box'], ['ellipse', 'Ellipse'], ['line', 'Line'], ['arrow', 'Arrow']];
+const PAPERS: [Paper, string][] = [['dots', 'Dots'], ['grid', 'Grid'], ['lines', 'Lines'], ['plain', 'Plain']];
+const CLIP = 'inkmap-items:';
+const load = <T,>(k: string, d: T): T => { try { return { ...d, ...JSON.parse(localStorage.getItem(k) ?? '{}') }; } catch { return d; } };
+
+export class BoardView {
+  el = h('div', { cls: 'board', tabindex: '0', 'aria-label': 'Canvas' });
+  board: Board = emptyBoard();
+  private hooks: Hooks;
+  private key = '';
+  private docText = '';
+  /** Set while the canvas has no size yet, so the fit has to wait. */
+  private needFit = false;
+  /** True until the user moves around, so a resized pane fits again. */
+  private fitted = false;
+  private view = { x: 0, y: 0, z: 1 };
+  private back = h('canvas'); private front = h('canvas'); private live = h('canvas');
+  private world = h('div', { cls: 'world' }); private over = h('div', { cls: 'world over' });
+  private bar = h('div', { cls: 'toolbar', role: 'toolbar', 'aria-label': 'Drawing tools' });
+  private sel = new Set<string>(); private selBar = h('div', { cls: 'selbar' });
+  private hint = h('p', { cls: 'hint' }, 'Write anywhere. Two fingers or Space to move around.');
+  private nodes = new Map<string, { item: Item; el: HTMLElement }>();
+  private undos: Item[][] = []; private redos: Item[][] = [];
+  private action: Action | null = null; private actionId = -1;
+  private touches = new Map<number, { x: number; y: number }>();
+  private lastPen = -1e9; private space = false; private frame = 0; private overlay: (() => void) | null = null;
+  private lastTap = { t: 0, x: 0, y: 0 }; private commitEdit: (() => void) | null = null;
+  private prefs = load<Prefs>('inkmap.tools', { tool: 'pen', pen: { c: 'ink', w: 4 }, marker: { c: 'yellow', w: 20 }, shape: { c: 'ink', w: 2.5, kind: 'rect' }, whole: false, finger: false });
+
+  constructor(hooks: Hooks) {
+    this.hooks = hooks;
+    this.el.append(this.back, this.world, this.front, this.live, this.over, this.bar, this.selBar, this.hint);
+    new ResizeObserver(() => this.resize()).observe(this.el);
+    const on = <K extends keyof HTMLElementEventMap>(k: K, f: (e: HTMLElementEventMap[K]) => void) => this.live.addEventListener(k, f, { passive: false });
+    on('pointerdown', e => this.down(e)); on('pointermove', e => this.moved(e));
+    on('pointerup', e => this.upped(e)); on('pointercancel', e => this.cancelled(e));
+    on('contextmenu', e => e.preventDefault());
+    this.live.addEventListener('wheel', e => this.wheel(e), { passive: false });
+    this.el.addEventListener('dragover', e => e.preventDefault());
+    this.el.addEventListener('drop', e => {
+      e.preventDefault();
+      const [x, y] = this.at(e), note = e.dataTransfer?.getData('application/x-inkmap');
+      if (note) this.add({ id: uid(), t: 'note', x, y, w: 240, h: 170, note });
+      else void this.addImages([...(e.dataTransfer?.files ?? [])], x, y);
+    });
+    this.drawBar();
+  }
+
+  // ---- content -------------------------------------------------------------
+  load(key: string, board: Board, md: string) {
+    this.commitEdit?.(); this.action?.cancel(); this.action = null;
+    this.key = key; this.docText = md; this.sel.clear(); this.undos = []; this.redos = [];
+    for (const n of this.nodes.values()) n.el.remove();
+    this.nodes.clear();
+    this.board = board;
+    this.addDoc();
+    this.sync();
+    const saved = localStorage.getItem('inkmap.view:' + key);
+    this.fitted = false;
+    if (saved) try { this.view = JSON.parse(saved); } catch { this.fit(); } else this.fit();
+    this.drawBar(); this.redraw();
+  }
+  setDoc(md: string) {
+    if (md === this.docText) return;
+    this.docText = md;
+    const d = this.board.items.find(i => i.t === 'doc');
+    if (d) { this.nodes.get(d.id)?.el.remove(); this.nodes.delete(d.id); }
+    this.addDoc(); this.sync(); this.redraw();
+  }
+  /** The typed page sits on the canvas as an item, so ink can go on top of it. */
+  private addDoc(force = false) {
+    if (!this.docText.trim() || this.board.items.some(i => i.t === 'doc') || (this.board.docHidden && !force)) return;
+    const box = contentBox(this.board.items);
+    this.board = { ...this.board, docHidden: false, items: [{ id: uid(), t: 'doc', x: box ? box.x - 700 : 0, y: box?.y ?? 0, w: 640, h: 100 }, ...this.board.items] };
+  }
+  renamed(key: string) { this.key = key; }
+  private get items() { return this.board.items; }
+  private set items(v: Item[]) { this.board = { ...this.board, items: v }; }
+  private emit() {
+    const hasDoc = this.items.some(i => i.t === 'doc');
+    this.board = { ...this.board, docHidden: !!this.docText.trim() && !hasDoc };
+    this.hooks.changed(this.board);
+  }
+  private commit(next: Item[], before = this.items) {
+    const ids = new Set(next.map(i => i.id));
+    next = next.filter(i => i.t !== 'edge' || (ids.has(i.from) && ids.has(i.to)));
+    this.undos.push(before); if (this.undos.length > 200) this.undos.shift();
+    this.redos = [];
+    this.items = next;
+    for (const id of this.sel) if (!ids.has(id)) this.sel.delete(id);
+    this.sync(); this.emit(); this.drawBar(); this.redraw();
+  }
+  private add(...items: Item[]) { this.commit([...this.items, ...items]); }
+  undo(back = true) {
+    const [from, to] = back ? [this.undos, this.redos] : [this.redos, this.undos];
+    const s = from.pop();
+    if (!s) return;
+    to.push(this.items); this.items = s; this.sel.clear();
+    this.sync(); this.emit(); this.drawBar(); this.redraw();
+  }
+
+  /** Keep the DOM boxes in step with the items. */
+  private sync() {
+    const seen = new Set<string>();
+    let prev: Element | null = null;
+    for (const i of this.items) {
+      if (!isBox(i)) continue;
+      seen.add(i.id);
+      let n = this.nodes.get(i.id);
+      const fresh = !n || (i.t === 'card' && n.item.t === 'card' && (n.item.text !== i.text || n.item.c !== i.c)) || (i.t === 'note' && n.item.t === 'note' && n.item.note !== i.note);
+      if (fresh) { const el = this.build(i); n?.el.replaceWith(el); n = { item: i, el }; }
+      n = { item: i, el: n!.el };
+      this.nodes.set(i.id, n);
+      n.el.style.cssText += `;left:${i.x}px;top:${i.y}px;width:${i.w}px;height:${i.t === 'card' || i.t === 'doc' ? 'auto' : i.h + 'px'}`;
+      const want: Element | null = prev ? prev.nextElementSibling : this.world.firstElementChild;
+      if (n.el !== want) this.world.insertBefore(n.el, want);
+      prev = n.el;
+    }
+    for (const [id, n] of this.nodes) if (!seen.has(id)) { n.el.remove(); this.nodes.delete(id); }
+    for (const { item, el } of this.nodes.values()) if ((item.t === 'card' || item.t === 'doc') && el.offsetHeight) item.h = el.offsetHeight;
+    this.hint.hidden = this.items.length > 0;
+  }
+  private build(i: BoxItem): HTMLElement {
+    if (i.t === 'card') { const el = h('div', { cls: 'card' }, this.hooks.render(i.text)); el.style.setProperty('--tint', `var(--c-${INKS[i.c] ? i.c : 'ink'})`); return el; }
+    if (i.t === 'doc') return h('div', { cls: 'card doc' }, this.hooks.render(this.docText));
+    if (i.t === 'image') return h('img', { cls: 'pic', src: '/vault/' + i.src, alt: i.label ?? '', draggable: 'false' });
+    const pic = h('div', { cls: 'pic-slot' });
+    void this.hooks.thumb(i.note).then(c => pic.replaceChildren(c ?? h('span', { cls: 'muted' }, 'Not created yet')));
+    return h('div', { cls: 'portal' }, pic, h('div', { cls: 'portal-name' }, icon('note'), h('span', {}, i.note.split('/').pop()!)));
+  }
+  /** Card heights depend on fonts and images, which can arrive late. */
+  remeasure() { if (this.board) { this.sync(); this.redraw(); } }
+  retheme() { for (const n of this.nodes.values()) if (n.item.t === 'note') { n.el.remove(); this.nodes.delete(n.item.id); } if (this.board) { this.sync(); this.drawBar(); this.redraw(); } }
+
+  // ---- view ----------------------------------------------------------------
+  private at(e: { clientX: number; clientY: number }): [number, number] {
+    const r = this.el.getBoundingClientRect();
+    return [(e.clientX - r.left) / this.view.z + this.view.x, (e.clientY - r.top) / this.view.z + this.view.y];
+  }
+  private resize() {
+    const dpr = devicePixelRatio || 1, { clientWidth: w, clientHeight: hh } = this.el;
+    if (!w || !hh) return;
+    for (const c of [this.back, this.front, this.live]) { c.width = w * dpr; c.height = hh * dpr; c.style.width = w + 'px'; c.style.height = hh + 'px'; }
+    if (this.board) { this.sync(); if (this.needFit || this.fitted) this.fit(); this.paint(); }
+  }
+  fit() {
+    const { clientWidth: w, clientHeight: hh } = this.el, b = contentBox(this.items);
+    this.needFit = !w; this.fitted = true;
+    if (!b || !w) { this.view = { x: -w / 2, y: -hh / 2, z: 1 }; this.redraw(); return; }
+    const z = Math.max(0.1, Math.min(1.25, (w - 80) / b.w, (hh - 170) / b.h));
+    this.view = { z, x: b.x + b.w / 2 - w / 2 / z, y: b.y + b.h / 2 - (hh + 50) / 2 / z };
+    this.redraw();
+  }
+  private zoom(f: number, cx: number, cy: number) {
+    this.fitted = false;
+    const r = this.el.getBoundingClientRect(), px = cx - r.left, py = cy - r.top, v = this.view;
+    const z = Math.max(0.08, Math.min(8, v.z * f));
+    this.view = { z, x: v.x + px / v.z - px / z, y: v.y + py / v.z - py / z };
+    this.redraw();
+  }
+  private wheel(e: WheelEvent) {
+    e.preventDefault(); this.fitted = false;
+    const k = e.deltaMode === 1 ? 16 : 1;
+    if (e.ctrlKey || e.metaKey) { this.zoom(Math.exp(-e.deltaY * k * 0.0035), e.clientX, e.clientY); return; }
+    const [dx, dy] = e.shiftKey && !e.deltaX ? [e.deltaY, 0] : [e.deltaX, e.deltaY];
+    this.view = { ...this.view, x: this.view.x + (dx * k) / this.view.z, y: this.view.y + (dy * k) / this.view.z };
+    this.redraw();
+  }
+  redraw() { this.frame ||= requestAnimationFrame(() => { this.frame = 0; this.paint(); }); }
+  private paint() {
+    if (!this.board || !this.el.clientWidth) return;
+    const dpr = devicePixelRatio || 1, { x, y, z } = this.view, w = this.el.clientWidth, hh = this.el.clientHeight;
+    const prep = (c: HTMLCanvasElement) => { const g = c.getContext('2d')!; g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, c.width, c.height); g.setTransform(dpr * z, 0, 0, dpr * z, -x * z * dpr, -y * z * dpr); return g; };
+    const b = prep(this.back), view = { x, y, w: w / z, h: hh / z };
+    let s = this.board.paper === 'lines' ? 32 : 24;
+    while (s * z < 14) s *= 2;
+    b.fillStyle = b.strokeStyle = getComputedStyle(this.el).getPropertyValue('--rule');
+    const px = 1 / z, x0 = Math.floor(x / s) * s, y0 = Math.floor(y / s) * s;
+    if (this.board.paper === 'dots') for (let i = x0; i < x + view.w; i += s) for (let j = y0; j < y + view.h; j += s) b.fillRect(i - px, j - px, 2 * px, 2 * px);
+    else if (this.board.paper !== 'plain') {
+      for (let j = y0; j < y + view.h; j += s) b.fillRect(x, j, view.w, px);
+      if (this.board.paper === 'grid') for (let i = x0; i < x + view.w; i += s) b.fillRect(i, y, px, view.h);
+    }
+    this.world.style.transform = this.over.style.transform = `translate(${-x * z}px,${-y * z}px) scale(${z})`;
+    drawInk(prep(this.front), this.items, view);
+    const g = prep(this.live);
+    const box = this.selBox();
+    if (box) {
+      g.strokeStyle = g.fillStyle = inkColor('blue'); g.lineWidth = 1.5 / z;
+      g.setLineDash([5 / z, 4 / z]); g.strokeRect(box.x - 6 / z, box.y - 6 / z, box.w + 12 / z, box.h + 12 / z); g.setLineDash([]);
+      g.beginPath(); g.arc(box.x + box.w + 6 / z, box.y + box.h + 6 / z, 6 / z, 0, 7); g.fill();
+    }
+    this.overlay?.();
+    this.placeSelBar(box);
+    localStorage.setItem('inkmap.view:' + this.key, JSON.stringify(this.view));
+  }
+  private get g() { return this.live.getContext('2d')!; }
+
+  // ---- input ---------------------------------------------------------------
+  private down(e: PointerEvent) {
+    e.preventDefault(); this.fitted = false; this.commitEdit?.(); this.el.focus({ preventScroll: true });
+    if (e.pointerType === 'pen') { this.lastPen = performance.now(); this.touches.clear(); if (this.action) this.action.cancel(); this.action = null; }
+    if (e.pointerType === 'touch') {
+      // A hand resting on the screen while the pen is in use is not input.
+      if (performance.now() - this.lastPen < 600) return;
+      this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      this.live.setPointerCapture(e.pointerId);
+      if (this.touches.size > 1) { this.action?.cancel(); this.action = null; this.redraw(); return; }
+    } else if (this.action) return;
+    this.live.setPointerCapture(e.pointerId);
+    let tool = this.prefs.tool;
+    const drawing = tool !== 'select' && tool !== 'card' && tool !== 'connect';
+    if (e.button === 1 || this.space || (e.pointerType === 'touch' && drawing && !this.prefs.finger)) tool = 'pan';
+    else if (e.pointerType === 'pen' && e.buttons & 32) tool = 'eraser';
+    else if (e.button === 2) tool = 'select';
+    const [x, y] = this.at(e);
+    this.actionId = e.pointerId;
+    this.action = tool === 'pan' ? this.pan(e) : tool === 'eraser' ? this.erase(x, y) : tool === 'shape' ? this.shape(x, y)
+      : tool === 'card' ? this.newCard(x, y) : tool === 'connect' ? this.connect(x, y) : tool === 'select' ? this.select(e, x, y) : this.draw(e, tool);
+  }
+  private moved(e: PointerEvent) {
+    if (e.pointerType === 'pen') this.lastPen = performance.now();
+    const t = this.touches.get(e.pointerId);
+    if (t && this.touches.size === 2) {
+      const other = [...this.touches].find(([id]) => id !== e.pointerId)![1];
+      const d0 = Math.hypot(t.x - other.x, t.y - other.y), d1 = Math.hypot(e.clientX - other.x, e.clientY - other.y);
+      this.view.x -= (e.clientX - t.x) / 2 / this.view.z; this.view.y -= (e.clientY - t.y) / 2 / this.view.z;
+      if (d0 > 10) this.zoom(d1 / d0, (e.clientX + other.x) / 2, (e.clientY + other.y) / 2);
+    }
+    if (t) { t.x = e.clientX; t.y = e.clientY; }
+    if (this.action && e.pointerId === this.actionId) this.action.move(e, ...this.at(e));
+  }
+  private upped(e: PointerEvent) {
+    this.touches.delete(e.pointerId);
+    if (!this.action || e.pointerId !== this.actionId) return;
+    const a = this.action; this.action = null; this.overlay = null; a.up(); this.redraw();
+  }
+  private cancelled(e: PointerEvent) {
+    this.touches.delete(e.pointerId);
+    if (this.action && e.pointerId === this.actionId) { this.action.cancel(); this.action = null; this.overlay = null; this.redraw(); }
+  }
+  /** Returns true if the key was used. */
+  keydown(e: KeyboardEvent): boolean {
+    const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+    if (e.key === ' ') { this.space = true; this.el.classList.add('panning'); return true; }
+    if (mod && k === 'z') { this.undo(!e.shiftKey); return true; }
+    if (mod && k === 'y') { this.undo(false); return true; }
+    if (mod && k === 'a') { this.setTool('select'); this.sel = new Set(this.items.filter(i => i.t !== 'edge').map(i => i.id)); this.redraw(); return true; }
+    if (mod && k === 'd') { this.duplicate(); return true; }
+    if (mod || e.altKey) return false;
+    if (e.key === 'Delete' || e.key === 'Backspace') { this.remove(); return true; }
+    if (e.key === 'Escape') { this.sel.clear(); this.redraw(); return true; }
+    if (k === '0') { this.fit(); return true; }
+    const nudge = ({ arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] } as Record<string, number[]>)[k];
+    if (nudge && this.sel.size) { const s = e.shiftKey ? 24 : 2; this.commit(this.items.map(i => (this.sel.has(i.id) ? translate(i, nudge[0] * s, nudge[1] * s) : i))); return true; }
+    const t = TOOLS.find(t => t[2].toLowerCase() === k);
+    if (t) { this.setTool(t[0]); return true; }
+    return false;
+  }
+  keyup(e: KeyboardEvent) { if (e.key === ' ') { this.space = false; this.el.classList.remove('panning'); } }
+
+  // ---- tools ---------------------------------------------------------------
+  private pan(e: PointerEvent): Action {
+    let [px, py] = [e.clientX, e.clientY];
+    return { move: e => { this.view.x -= (e.clientX - px) / this.view.z; this.view.y -= (e.clientY - py) / this.view.z; px = e.clientX; py = e.clientY; this.redraw(); }, up() {}, cancel() {} };
+  }
+  private draw(first: PointerEvent, tool: 'pen' | 'marker'): Action {
+    const { c, w } = this.prefs[tool], p: number[] = [], sim = first.pointerType !== 'pen';
+    let snapped: ReturnType<typeof recognize> = null, still = 0, anchor = [first.clientX, first.clientY];
+    const push = (e: PointerEvent) => p.push(...this.at(e), sim ? 0.5 : e.pressure || 0.1);
+    const hold = () => {
+      clearTimeout(still);
+      still = window.setTimeout(() => { snapped = recognize(p); if (snapped) this.redraw(); }, 550);
+    };
+    push(first); hold();
+    this.sel.clear();
+    const mk = (): Shape => ({ id: uid(), t: 'shape', c, sw: tool === 'pen' ? Math.max(1.5, w * 0.6) : w, ...snapped! });
+    this.overlay = () => {
+      if (snapped) drawInk(this.g, [mk()]);
+      else { this.g.globalAlpha = tool === 'marker' ? 0.38 : 1; this.g.fillStyle = inkColor(c); this.g.fill(new Path2D(pathData(outline({ p, w, tool, sim }, false)))); this.g.globalAlpha = 1; }
+    };
+    this.redraw();
+    const stop = () => clearTimeout(still);
+    return {
+      move: e => {
+        if (snapped) return;
+        const all = e.getCoalescedEvents?.() ?? [];
+        for (const c of all.length ? all : [e]) push(c);
+        if (Math.hypot(e.clientX - anchor[0], e.clientY - anchor[1]) > 4) { anchor = [e.clientX, e.clientY]; hold(); }
+        this.redraw();
+      },
+      up: () => { stop(); this.add(snapped ? mk() : { id: uid(), t: 'stroke', tool, c, w, p: compact(p, 0.6 / this.view.z), ...(sim && { sim }) }); },
+      cancel: () => { stop(); this.overlay = null; },
+    };
+  }
+  private erase(x: number, y: number): Action {
+    const before = this.items, r = 9 / this.view.z;
+    let [lx, ly] = [x, y];
+    const rub = (x: number, y: number) => {
+      this.items = this.items.flatMap<Item>(i => {
+        if (i.t === 'stroke') return this.prefs.whole ? (hit(i, x, y, r) ? [] : [i]) : eraseStroke(i, x, y, r) ?? [i];
+        return i.t === 'shape' && hit(i, x, y, r) ? [] : [i];
+      });
+    };
+    this.overlay = () => { const g = this.g; g.strokeStyle = inkColor('ink'); g.lineWidth = 1 / this.view.z; g.beginPath(); g.arc(lx, ly, r, 0, 7); g.stroke(); };
+    rub(x, y); this.redraw();
+    return {
+      move: (_, x, y) => {
+        const n = Math.ceil(Math.hypot(x - lx, y - ly) / r) || 1, [sx, sy] = [lx, ly];
+        for (let k = 1; k <= n; k++) rub(sx + ((x - sx) * k) / n, sy + ((y - sy) * k) / n);
+        [lx, ly] = [x, y]; this.redraw();
+      },
+      up: () => { if (this.items.length !== before.length || this.items.some((i, k) => i !== before[k])) this.commit(this.items, before); },
+      cancel: () => { this.items = before; this.overlay = null; },
+    };
+  }
+  private shape(x: number, y: number): Action {
+    const { c, w: sw, kind } = this.prefs.shape, s: Shape = { id: uid(), t: 'shape', kind, x, y, w: 0, h: 0, c, sw };
+    this.overlay = () => drawInk(this.g, [{ ...s }]);
+    return {
+      move: (e, px, py) => {
+        s.w = px - x; s.h = py - y;
+        if (e.shiftKey) {
+          if (kind === 'line' || kind === 'arrow') { if (Math.abs(s.w) > Math.abs(s.h)) s.h = 0; else s.w = 0; }
+          else { const m = Math.max(Math.abs(s.w), Math.abs(s.h)); s.w = m * (Math.sign(s.w) || 1); s.h = m * (Math.sign(s.h) || 1); }
+        }
+        this.redraw();
+      },
+      up: () => { if (Math.hypot(s.w, s.h) > 6 / this.view.z) this.add({ ...s }); }, cancel: () => { this.overlay = null; },
+    };
+  }
+  private newCard(x: number, y: number): Action {
+    return { move() {}, cancel() {}, up: () => {
+      const on = this.hitItem(x, y);
+      if (on?.t === 'card') { this.edit(on.id); return; }
+      this.addCard(x, y);
+    } };
+  }
+  private addCard(x: number, y: number, extra: (id: string) => Item[] = () => []) {
+    const id = uid(), before = this.items;
+    this.items = [...before, { id, t: 'card', x, y, w: 240, h: 48, text: '', c: 'ink' }, ...extra(id)];
+    this.sync(); this.setTool('select'); this.edit(id, before);
+  }
+  private connect(x: number, y: number): Action {
+    const from = this.hitItem(x, y);
+    let to = [x, y];
+    if (!from) return { move() {}, up() {}, cancel() {} };
+    const b = bounds(from), c = this.prefs.pen.c;
+    this.overlay = () => { const g = this.g; g.strokeStyle = inkColor(c); g.lineWidth = 2; g.beginPath(); g.moveTo(b.x + b.w / 2, b.y + b.h / 2); g.lineTo(to[0], to[1]); g.stroke(); };
+    return {
+      move: (_, x, y) => { to = [x, y]; this.redraw(); }, cancel: () => { this.overlay = null; },
+      up: () => {
+        const [tx, ty] = to, target = this.hitItem(tx, ty), edge = (id: string): Item => ({ id: uid(), t: 'edge', from: from.id, to: id, c });
+        if (target?.id === from.id) return;
+        if (target) this.add(edge(target.id)); else this.addCard(tx, ty - 24, id => [edge(id)]);
+      },
+    };
+  }
+
+  private hitItem(x: number, y: number): Item | null {
+    const r = 6 / this.view.z;
+    const ink = this.items.findLast(i => !isBox(i) && hit(i, x, y, r));
+    return ink ?? this.items.findLast(i => isBox(i) && hit(i, x, y, 0)) ?? null;
+  }
+  private selected() { return this.items.filter(i => this.sel.has(i.id)); }
+  private selBox(): Box | null { return union(this.selected().filter(i => i.t !== 'edge').map(bounds)); }
+  private select(e: PointerEvent, x: number, y: number): Action {
+    const r = 12 / this.view.z, box = this.selBox(), before = this.items, tapAt = [e.clientX, e.clientY];
+    const far = (e: PointerEvent) => Math.hypot(e.clientX - tapAt[0], e.clientY - tapAt[1]) > 4;
+    const revert = () => { this.items = before; this.sync(); this.redraw(); };
+    if (box && Math.hypot(x - box.x - box.w, y - box.y - box.h) < r * 1.4) {
+      const orig = this.selected(), only = orig.length === 1 && (orig[0].t === 'card' || orig[0].t === 'doc') ? orig[0] : null;
+      return {
+        move: (_, px, py) => {
+          const s = Math.max(0.1, Math.max((px - box.x) / box.w, only ? 0 : (py - box.y) / box.h));
+          const next = new Map(orig.map(i => [i.id, scale(i, s, box.x, box.y)]));
+          this.items = before.map(i => next.get(i.id) ?? i); this.sync(); this.redraw();
+        },
+        up: () => { if (this.items !== before) this.commit(this.items, before); }, cancel: revert,
+      };
+    }
+    // Ctrl+click follows a link straight away.
+    const link = linkGroups(this.items).find(g => contains(g.box, x, y, r))?.link;
+    if ((e.ctrlKey || e.metaKey) && link) { return { move() {}, cancel() {}, up: () => this.hooks.open(link) }; }
+    const target = this.hitItem(x, y), inside = box && contains(box, x, y, r) && !e.shiftKey;
+    if (target || inside) {
+      let moved = false;
+      if (target && !this.sel.has(target.id) && !inside) {
+        if (!e.shiftKey) this.sel.clear();
+        for (const i of this.items) if (i.id === target.id || (target.lg && i.lg === target.lg)) this.sel.add(i.id);
+      } else if (target && e.shiftKey) this.sel.delete(target.id);
+      this.redraw();
+      return {
+        move: (e, px, py) => {
+          if (!moved && !far(e)) return;
+          moved = true;
+          this.items = before.map(i => (this.sel.has(i.id) ? translate(i, px - x, py - y) : i)); this.sync(); this.redraw();
+        },
+        up: () => {
+          if (moved) return this.commit(this.items, before);
+          if (this.doubleTap(tapAt)) { if (target) this.activate(target, e); return; }
+          if (inside && target && !e.shiftKey) { this.sel = new Set(this.items.filter(i => i.id === target.id || (target.lg && i.lg === target.lg)).map(i => i.id)); }
+          else if (inside && !target) this.sel.clear();
+          this.followIn(e);
+        }, cancel: revert,
+      };
+    }
+    const edge = edgesOf(this.items).find(c => nearCurve(c.pts, x, y, r));
+    if (edge) { return { move() {}, cancel() {}, up: () => { this.sel = new Set([edge.e.id]); this.drawBar(); } }; }
+    const poly = [x, y];
+    this.overlay = () => {
+      const g = this.g; g.beginPath(); for (let k = 0; k < poly.length; k += 2) g.lineTo(poly[k], poly[k + 1]); g.closePath();
+      g.fillStyle = g.strokeStyle = inkColor('blue'); g.globalAlpha = 0.08; g.fill(); g.globalAlpha = 1; g.lineWidth = 1.5 / this.view.z; g.setLineDash([4 / this.view.z, 4 / this.view.z]); g.stroke(); g.setLineDash([]);
+    };
+    return {
+      move: (_, x, y) => { poly.push(x, y); this.redraw(); }, cancel: () => { this.overlay = null; },
+      up: () => {
+        if (!e.shiftKey) this.sel.clear();
+        if (poly.length < 8) { if (this.doubleTap(tapAt)) this.addCard(x, y); this.drawBar(); return; }
+        for (const i of this.items) if (lassoed(poly, i)) this.sel.add(i.id);
+        this.drawBar();
+      },
+    };
+  }
+  private doubleTap([x, y]: number[]) {
+    const now = performance.now(), l = this.lastTap, yes = now - l.t < 380 && Math.hypot(x - l.x, y - l.y) < 14;
+    this.lastTap = { t: yes ? 0 : now, x, y };
+    return yes;
+  }
+  private activate(i: Item, e: PointerEvent) {
+    if (i.t === 'card') this.edit(i.id);
+    else if (i.t === 'doc') this.hooks.openPage();
+    else if (i.t === 'note') this.hooks.open(i.note);
+    else if (i.link) this.hooks.open(i.link);
+    else this.followIn(e);
+  }
+  /** Links inside cards sit under the ink layer, so look them up by position. */
+  private followIn(e: PointerEvent) {
+    const a = document.elementsFromPoint(e.clientX, e.clientY).map(n => n.closest('a')).find(Boolean);
+    if (a) { this.sel.clear(); a.click(); }
+  }
+
+  private edit(id: string, before = this.items) {
+    const i = this.items.find(i => i.id === id);
+    if (i?.t !== 'card') return;
+    this.commitEdit?.();
+    this.sel.clear();
+    const ta = h('textarea', { cls: 'card-edit', 'aria-label': 'Card text', placeholder: 'Markdown and [[links]] work here' });
+    ta.value = i.text;
+    ta.style.cssText = `left:${i.x}px;top:${i.y}px;width:${i.w}px`;
+    const grow = () => { ta.style.height = '0'; ta.style.height = Math.max(48, ta.scrollHeight) + 'px'; };
+    const node = this.nodes.get(id)?.el;
+    if (node) node.style.visibility = 'hidden';
+    const done = () => {
+      if (!this.commitEdit) return;
+      this.commitEdit = null;
+      const text = ta.value.trim();
+      ta.remove();
+      if (node) node.style.visibility = '';
+      if (text === i.text && text) return;
+      const next = text ? this.items.map(x => (x.id === id ? { ...i, text } : x)) : this.items.filter(x => x.id !== id);
+      if (!text && !before.some(x => x.id === id)) { const ids = new Set(before.map(x => x.id)); this.items = this.items.filter(x => ids.has(x.id)); this.sync(); this.redraw(); return; }
+      this.commit(next, before);
+    };
+    this.commitEdit = done;
+    ta.addEventListener('input', grow); ta.addEventListener('blur', done);
+    ta.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { done(); this.el.focus(); } });
+    this.over.append(ta); grow();
+    ta.focus({ preventScroll: true });
+    this.redraw();
+  }
+  finishEditing() { this.commitEdit?.(); }
+
+  // ---- selection commands --------------------------------------------------
+  private remove() { if (this.sel.size) this.commit(this.items.filter(i => !this.sel.has(i.id))); }
+  private clone(items: Item[], dx: number, dy: number): Item[] {
+    const ids = new Map(items.map(i => [i.id, uid()])), lgs = new Map<string, string>();
+    return items.filter(i => i.t !== 'doc').map(i => {
+      const n = { ...translate(i, dx, dy), id: ids.get(i.id)! };
+      if (n.lg) { if (!lgs.has(n.lg)) lgs.set(n.lg, uid()); n.lg = lgs.get(n.lg); }
+      if (n.t === 'edge') { n.from = ids.get(n.from) ?? ''; n.to = ids.get(n.to) ?? ''; }
+      return n;
+    });
+  }
+  /** Selected items plus the connectors that run between them. */
+  private withEdges() { return this.items.filter(i => this.sel.has(i.id) || (i.t === 'edge' && this.sel.has(i.from) && this.sel.has(i.to))); }
+  private insert(items: Item[]) { this.sel = new Set(items.map(i => i.id)); this.add(...items); }
+  private duplicate() { if (this.sel.size) this.insert(this.clone(this.withEdges(), 24, 24)); }
+  private patch(p: Partial<Item>) { this.commit(this.items.map(i => (this.sel.has(i.id) ? ({ ...i, ...p } as Item) : i))); }
+  private async linkSel() {
+    const key = this.key, ids = new Set(this.sel), to = await this.hooks.pick('Link this to a note');
+    if (to && key === this.key) { this.sel = ids; this.patch({ link: to, lg: uid() }); }
+  }
+  private async captionSel() {
+    const key = this.key, ids = new Set(this.sel), label = await this.hooks.caption(this.selected().find(i => i.label)?.label ?? '');
+    if (label !== null && key === this.key) { this.sel = ids; this.patch({ label: label || undefined }); }
+  }
+  private async extractSel() {
+    const key = this.key, items = this.withEdges().filter(i => i.t !== 'doc'), box = union(items.filter(i => i.t !== 'edge').map(bounds));
+    if (!box) return;
+    const path = await this.hooks.extract(items);
+    if (!path || key !== this.key) return;
+    const gone = new Set(items.map(i => i.id));
+    this.commit([...this.items.filter(i => !gone.has(i.id)), { id: uid(), t: 'note', x: box.x, y: box.y, w: 240, h: 170, note: path }]);
+  }
+  private placeSelBar(box: Box | null) {
+    const show = this.sel.size > 0 && !this.action && !this.commitEdit;
+    this.selBar.hidden = !show;
+    if (!show) { this.selBar.dataset.k = ''; return; }
+    const s = this.selected(), link = s.find(i => i.link)?.link ?? (s.length === 1 && s[0].t === 'note' ? s[0].note : undefined);
+    const k = s.map(i => i.id).join() + link;
+    if (this.selBar.dataset.k !== k) {
+      this.selBar.dataset.k = k;
+      const linked = s.some(i => i.link), edge = s.every(i => i.t === 'edge');
+      this.selBar.replaceChildren(...[
+        link && h('button', { type: 'button', onclick: () => this.hooks.open(link) }, icon('open'), `Open ${link.split('/').pop()}`),
+        !edge && (linked ? h('button', { type: 'button', onclick: () => this.patch({ link: undefined, lg: undefined }) }, 'Unlink') : h('button', { type: 'button', onclick: () => this.linkSel() }, icon('links'), 'Link')),
+        !edge && iconBtn('label', 'Add a caption so search can find it', () => this.captionSel()),
+        !edge && iconBtn('extract', 'Move to its own note', () => this.extractSel()),
+        !edge && iconBtn('copy', 'Duplicate', () => this.duplicate()),
+        iconBtn('trash', 'Delete', () => this.remove()),
+      ].filter((x): x is HTMLButtonElement => !!x));
+    }
+    const { x, y, z } = this.view, W = this.el.clientWidth, w = this.selBar.offsetWidth;
+    const cx = box ? (box.x + box.w / 2 - x) * z : W / 2, top = box ? (box.y - y) * z - 58 : 70, low = box ? (box.y + box.h - y) * z + 18 : 70;
+    this.selBar.style.left = `${Math.max(8, Math.min(W - w - 8, cx - w / 2))}px`;
+    this.selBar.style.top = `${Math.max(64, Math.min(this.el.clientHeight - 56, top < 64 ? low : top))}px`;
+  }
+  copy(e: ClipboardEvent, cut: boolean) {
+    if (!this.sel.size) return;
+    e.preventDefault(); e.clipboardData?.setData('text/plain', CLIP + JSON.stringify(this.withEdges()));
+    if (cut) this.remove();
+  }
+  paste(e: ClipboardEvent) {
+    const files = [...(e.clipboardData?.files ?? [])], text = e.clipboardData?.getData('text/plain') ?? '';
+    const { x, y, z } = this.view, cx = x + this.el.clientWidth / 2 / z, cy = y + this.el.clientHeight / 2 / z;
+    e.preventDefault();
+    if (files.length) { void this.addImages(files, cx, cy); return; }
+    if (text.startsWith(CLIP)) {
+      try {
+        const items: Item[] = JSON.parse(text.slice(CLIP.length)), b = contentBox(items);
+        if (b) { this.setTool('select'); this.insert(this.clone(items, cx - b.x - b.w / 2, cy - b.y - b.h / 2)); }
+      } catch { /* not ours after all */ }
+    } else if (text.trim()) this.insert([{ id: uid(), t: 'card', x: cx - 130, y: cy - 40, w: 260, h: 60, text, c: 'ink' }]);
+  }
+  private async addImages(files: File[], x: number, y: number) {
+    const key = this.key;
+    for (const f of files.filter(f => f.type.startsWith('image/'))) {
+      const src = await this.hooks.upload(f).catch(() => null);
+      if (!src) continue;
+      const im = new Image(); im.src = '/vault/' + src; await im.decode().catch(() => {});
+      if (key !== this.key) return;
+      const w = Math.min(420, im.naturalWidth || 300), hh = w * ((im.naturalHeight || 200) / (im.naturalWidth || 300));
+      this.setTool('select');
+      this.insert([{ id: uid(), t: 'image', x: x - w / 2, y: y - hh / 2, w, h: Math.round(hh), src }]);
+      x += 30; y += 30;
+    }
+  }
+
+  // ---- toolbar -------------------------------------------------------------
+  setTool(t: Tool) { this.commitEdit?.(); this.prefs.tool = t; if (t !== 'select') this.sel.clear(); this.savePrefs(); }
+  private savePrefs() { localStorage.setItem('inkmap.tools', JSON.stringify(this.prefs)); this.drawBar(); this.redraw(); }
+  private insertMenu(at: HTMLElement) {
+    const mid = (): [number, number] => [this.view.x + this.el.clientWidth / 2 / this.view.z, this.view.y + this.el.clientHeight / 2 / this.view.z];
+    menu(at, [
+      { label: 'Image…', icon: 'image', run: () => { const f = h('input', { type: 'file', accept: 'image/*', multiple: true, onchange: () => void this.addImages([...(f.files ?? [])], ...mid()) }); f.click(); } },
+      { label: 'Another note…', icon: 'note', run: async () => { const key = this.key, note = await this.hooks.pick('Place a note on the canvas'); if (note && key === this.key) { const [x, y] = mid(); this.setTool('select'); this.insert([{ id: uid(), t: 'note', x: x - 120, y: y - 85, w: 240, h: 170, note }]); } } },
+      { label: 'This note’s page', icon: 'doc', run: () => { const b = this.items; this.addDoc(true); if (this.items !== b) this.commit(this.items, b); this.fit(); } },
+    ]);
+  }
+  private drawBar() {
+    const p = this.prefs, t = p.tool, picked = this.selected().filter(i => 'c' in i);
+    const style = t === 'pen' || t === 'marker' || t === 'shape' ? p[t] : null;
+    const color = style?.c ?? (picked[0] as { c?: string } | undefined)?.c;
+    const colors = t === 'marker' ? ['yellow', 'green', 'pink', 'blue', 'orange', 'violet'] : ['ink', 'blue', 'red', 'green', 'orange', 'violet'];
+    const sep = () => h('span', { cls: 'sep' });
+    const parts: Node[] = TOOLS.map(([id, name, key]) => iconBtn(id, `${name} (${key})`, () => this.setTool(id), { 'aria-pressed': String(t === id) }));
+    parts.push(iconBtn('plus', 'Insert', e => this.insertMenu(e.currentTarget as HTMLElement)));
+    if (style || picked.length) {
+      parts.push(sep(), ...colors.map(c => { const b = h('button', { type: 'button', cls: 'swatch', title: c, 'aria-label': `Colour: ${c}`, 'aria-pressed': String(c === color), onclick: () => { if (style) { style.c = c; this.savePrefs(); } else this.patch({ c } as Partial<Item>); } }); b.style.setProperty('--sw', inkColor(c)); return b; }));
+    }
+    if (style) parts.push(sep(), ...WIDTHS[t as 'pen'].map((w, k) => { const dot = h('i'); dot.style.cssText = `width:${5 + k * 4}px;height:${5 + k * 4}px`; return h('button', { type: 'button', cls: 'ib width', title: `Width ${w}`, 'aria-label': `Width ${w}`, 'aria-pressed': String(style.w === w), onclick: () => { style.w = w; this.savePrefs(); } }, dot); }));
+    if (t === 'shape') parts.push(sep(), ...SHAPES.map(([k, n]) => iconBtn(k, n, () => { p.shape.kind = k; this.savePrefs(); }, { 'aria-pressed': String(p.shape.kind === k) })));
+    if (t === 'eraser') parts.push(sep(), ...[false, true].map(w => h('button', { type: 'button', cls: 'txt', 'aria-pressed': String(p.whole === w), onclick: () => { p.whole = w; this.savePrefs(); } }, w ? 'Whole strokes' : 'Rub out')));
+    parts.push(sep(),
+      iconBtn('undo', 'Undo (Ctrl+Z)', () => this.undo(), { disabled: !this.undos.length }), iconBtn('redo', 'Redo (Ctrl+Shift+Z)', () => this.undo(false), { disabled: !this.redos.length }),
+      iconBtn('fit', 'Fit everything (0)', () => this.fit()),
+      iconBtn('paper', 'Paper', e => menu(e.currentTarget as HTMLElement, PAPERS.map(([k, label]) => ({ label, on: this.board?.paper === k, run: () => { this.board = { ...this.board, paper: k }; this.emit(); this.redraw(); } })))),
+      iconBtn('finger', 'Draw with finger', () => { p.finger = !p.finger; this.savePrefs(); }, { 'aria-pressed': String(p.finger) }));
+    this.bar.replaceChildren(...parts);
+    this.el.dataset.tool = t;
+  }
+  current(): { board: Board; strokes: Stroke[] } { return { board: this.board, strokes: this.items.filter((i): i is Stroke => i.t === 'stroke') }; }
+  boxHTML(): Map<string, HTMLElement> { return new Map([...this.nodes].map(([id, n]) => [id, n.el])); }
+}

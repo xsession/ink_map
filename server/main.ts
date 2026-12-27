@@ -1,0 +1,123 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import http from 'node:http';
+import { homedir, networkInterfaces } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { seed } from './seed.ts';
+import { Vault, VaultError } from './vault.ts';
+
+const { values: opt } = parseArgs({ options: {
+  vault: { type: 'string', default: process.env.INKMAP_VAULT ?? path.join(homedir(), 'InkMap') },
+  port: { type: 'string', default: process.env.INKMAP_PORT ?? '4747' },
+  lan: { type: 'boolean', default: false },
+} });
+const port = Number(opt.port);
+const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
+const vault = new Vault(opt.vault!);
+await fs.mkdir(vault.root, { recursive: true });
+await seed(vault);
+
+/** With --lan every device needs this key; it changes at each start. */
+const key = opt.lan ? randomBytes(16).toString('hex') : '';
+const same = (a: string) => a.length === key.length && timingSafeEqual(Buffer.from(a), Buffer.from(key));
+
+const MIME: Record<string, string> = {
+  html: 'text/html; charset=utf-8', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', json: 'application/json',
+  webmanifest: 'application/manifest+json', woff2: 'font/woff2', woff: 'font/woff',
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif',
+};
+const MAX_BODY = 64 * 1024 * 1024;
+
+async function body(req: http.IncomingMessage): Promise<Buffer> {
+  const parts: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    if ((size += c.length) > MAX_BODY) throw new VaultError(413, 'That is too large (64 MB limit)');
+    parts.push(c);
+  }
+  return Buffer.concat(parts);
+}
+async function file(res: http.ServerResponse, abs: string, cache: string) {
+  const data = await fs.readFile(abs).catch(() => null);
+  if (!data) throw new VaultError(404, 'Not found');
+  res.writeHead(200, { 'content-type': MIME[path.extname(abs).slice(1).toLowerCase()] ?? 'application/octet-stream', 'cache-control': cache });
+  res.end(data);
+}
+
+async function api(req: http.IncomingMessage, url: URL): Promise<unknown> {
+  const q = (k: string) => url.searchParams.get(k) ?? '';
+  const route = `${req.method} ${url.pathname}`;
+  // A custom header forces a CORS preflight, so other websites cannot write to the vault.
+  if (req.method !== 'GET' && req.headers['x-inkmap'] !== '1') throw new VaultError(403, 'Forbidden');
+  if (route === 'POST /api/asset') return { src: await vault.addAsset(req.headers['content-type'] ?? '', await body(req)) };
+  let b: any = {};
+  if (req.method !== 'GET') {
+    try { b = JSON.parse((await body(req)).toString('utf8')); }
+    catch (e) { if (e instanceof VaultError) throw e; throw new VaultError(400, 'Invalid JSON'); }
+    if (b.md !== undefined && typeof b.md !== 'string') throw new VaultError(400, 'Invalid note');
+    if (b.board !== undefined && !Array.isArray(b.board?.items)) throw new VaultError(400, 'Invalid canvas');
+  }
+  switch (route) {
+    case 'GET /api/index': return vault.index();
+    case 'GET /api/search': return vault.search(q('q'));
+    case 'GET /api/note': return vault.read(q('path'));
+    case 'POST /api/note': return vault.create(b.path, b.md, b.board, b.unique);
+    case 'PUT /api/note': return vault.save(b.path, b.rev ?? {}, b.md, b.board);
+    case 'POST /api/rename': return vault.rename(b.from, b.to);
+    case 'POST /api/trash': await vault.trash(b.path); return {};
+    case 'GET /api/map': return vault.layout();
+    case 'PUT /api/map': await vault.saveLayout(b); return {};
+  }
+  throw new VaultError(404, 'Not found');
+}
+
+const server = http.createServer(async (req, res) => {
+  res.setHeader('x-content-type-options', 'nosniff');
+  res.setHeader('referrer-policy', 'no-referrer');
+  res.setHeader('content-security-policy', "default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
+  try {
+    // Refusing unknown host names stops DNS-rebinding pages from reading notes.
+    const host = (req.headers.host ?? '').replace(/:\d+$/, '');
+    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(host) && !(opt.lan && /^\d+\.\d+\.\d+\.\d+$/.test(host))) throw new VaultError(403, 'Unknown host');
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    if (key) {
+      if (same(url.searchParams.get('key') ?? '')) {
+        res.writeHead(302, { 'set-cookie': `inkmap=${key}; HttpOnly; SameSite=Strict; Path=/`, location: '/' }).end();
+        return;
+      }
+      if (!same(/(?:^|; )inkmap=([^;]*)/.exec(req.headers.cookie ?? '')?.[1] ?? '')) throw new VaultError(401, 'Open the link printed in the terminal');
+    }
+    if (url.pathname.startsWith('/api/')) {
+      const out = JSON.stringify(await api(req, url));
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(out);
+      return;
+    }
+    if (req.method !== 'GET') throw new VaultError(405, 'Method not allowed');
+    const p = decodeURIComponent(url.pathname);
+    if (p.startsWith('/vault/')) {
+      if (!/\.(png|jpe?g|webp|gif|avif|svg)$/i.test(p)) throw new VaultError(404, 'Not found');
+      if (/\.svg$/i.test(p)) res.setHeader('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'");
+      return await file(res, await vault.resolve(p.slice(7)), 'private, max-age=3600');
+    }
+    const abs = path.join(dist, path.normalize(p === '/' ? '/index.html' : p));
+    if (!abs.startsWith(dist + path.sep)) throw new VaultError(404, 'Not found');
+    await file(res, abs, p.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache');
+  } catch (e) {
+    const status = e instanceof VaultError ? e.status : e instanceof URIError ? 400 : 500;
+    if (status === 500) console.error(e);
+    if (!res.headersSent) res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: status === 500 ? 'The server could not complete that' : (e as Error).message }));
+  }
+});
+server.on('error', (e: NodeJS.ErrnoException) => {
+  console.error(e.code === 'EADDRINUSE' ? `Port ${port} is in use. Try: npm start -- --port ${port + 1}` : e);
+  process.exit(1);
+});
+server.listen(port, opt.lan ? '0.0.0.0' : '127.0.0.1', () => {
+  const suffix = key ? `/?key=${key}` : '';
+  console.log(`InkMap  http://localhost:${port}${suffix}\nVault   ${vault.root}`);
+  if (opt.lan) for (const n of Object.values(networkInterfaces()).flat())
+    if (n?.family === 'IPv4' && !n.internal) console.log(`Tablet  http://${n.address}:${port}${suffix}`);
+});
