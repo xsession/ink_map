@@ -1,0 +1,6 @@
+{
+  "name": "Flashcards",
+  "version": "1.0.0",
+  "description": "Practise lines written as “question :: answer” on pages and cards. Cards you know come back later.",
+  "permissions": ["read"]
+}

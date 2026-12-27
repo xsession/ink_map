@@ -192,11 +192,11 @@ export function recognize(p: number[]): Pick<Shape, 'kind' | 'x' | 'y' | 'w' | '
   return { kind: rect < round ? 'rect' : 'ellipse', x: r1(x0), y: r1(y0), w: r1(w), h: r1(h) };
 }
 
-/** Curve between two boxes, leaving each from the side that faces the other. */
+/** Curve between two boxes, leaving each from the side with the wider gap, so it does not run over neighbours. */
 export function edgeCurve(a: Box, b: Box): { d: string; end: [number, number]; angle: number; pts: number[] } {
   const ca = [a.x + a.w / 2, a.y + a.h / 2], cb = [b.x + b.w / 2, b.y + b.h / 2];
   const dx = cb[0] - ca[0], dy = cb[1] - ca[1];
-  const side = Math.abs(dx) / (a.w + b.w + 1) > Math.abs(dy) / (a.h + b.h + 1);
+  const side = Math.abs(dx) - (a.w + b.w) / 2 > Math.abs(dy) - (a.h + b.h) / 2;
   const sx = side ? Math.sign(dx) || 1 : 0, sy = side ? 0 : Math.sign(dy) || 1;
   const p = [ca[0] + (sx * a.w) / 2, ca[1] + (sy * a.h) / 2], q = [cb[0] - (sx * b.w) / 2, cb[1] - (sy * b.h) / 2];
   const k = Math.max(20, Math.hypot(q[0] - p[0], q[1] - p[1]) * 0.4);

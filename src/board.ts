@@ -1,5 +1,7 @@
 import { h, icon, iconBtn, menu } from './dom.ts';
 import { bounds, compact, contains, eraseStroke, hit, isBox, lassoed, nearCurve, outline, pathData, recognize, scale, translate, union } from './ink.ts';
+import { pageText } from './links.ts';
+import type { ActionId, Keys } from './keys.ts';
 import type { Imported } from './pdf.ts';
 import { contentBox, drawInk, edgesOf, INKS, inkColor, isDark, linkGroups, themeAt } from './render.ts';
 import { emptyBoard, uid, type Board, type Box, type BoxItem, type Item, type Paper, type PdfPage, type Place, type Shape, type ShapeKind, type Stroke } from './types.ts';
@@ -21,12 +23,15 @@ export interface Hooks {
   /** Handwriting to text; null if it is not set up. */
   read(items: Item[]): Promise<string | null>;
   placeName(): Promise<string | null>;
+  keys: Keys;
+  /** Open a card's table as a grid, or a new one without `text`. Undefined if the card holds more than a table; false to edit it as text. */
+  table(text?: string): Promise<string | false | null> | undefined;
 }
 interface Action { move(e: PointerEvent, x: number, y: number): void; up(): void; cancel(): void }
 interface Prefs { tool: Tool; pen: { c: string; w: number }; marker: { c: string; w: number }; shape: { c: string; w: number; kind: ShapeKind; fill: boolean }; whole: boolean; finger: boolean; saved: Preset[] }
 interface Preset { tool: 'pen' | 'marker'; c: string; w: number }
 
-const TOOLS: [Tool, string, string][] = [['select', 'Select', 'V'], ['pen', 'Pen', 'P'], ['marker', 'Highlighter', 'H'], ['eraser', 'Eraser', 'E'], ['shape', 'Shape', 'S'], ['card', 'Text card', 'T'], ['connect', 'Connect cards', 'C']];
+const TOOLS: [Tool & ActionId, string][] = [['select', 'Select'], ['pen', 'Pen'], ['marker', 'Highlighter'], ['eraser', 'Eraser'], ['shape', 'Shape'], ['card', 'Text card'], ['connect', 'Connect cards']];
 const WIDTHS = { pen: [2.5, 4, 7, 12], marker: [12, 20, 32], shape: [1.5, 2.5, 5] };
 const SHAPES: [ShapeKind, string][] = [['rect', 'Box'], ['ellipse', 'Ellipse'], ['line', 'Line'], ['arrow', 'Arrow']];
 const PAPERS: [Paper, string][] = [['dots', 'Dots'], ['grid', 'Grid'], ['lines', 'Lines'], ['plain', 'Plain']];
@@ -83,7 +88,7 @@ export class BoardView {
   // ---- content -------------------------------------------------------------
   load(key: string, board: Board, md: string) {
     this.commitEdit?.(); this.action?.cancel(); this.action = null;
-    this.key = key; this.docText = md; this.sel.clear(); this.undos = []; this.redos = [];
+    md = pageText(md); this.key = key; this.docText = md; this.sel.clear(); this.undos = []; this.redos = [];
     for (const n of this.nodes.values()) n.el.remove();
     this.nodes.clear();
     this.board = board;
@@ -95,6 +100,7 @@ export class BoardView {
     this.drawBar(); this.redraw();
   }
   setDoc(md: string) {
+    md = pageText(md);
     if (md === this.docText) return;
     this.docText = md;
     const d = this.board.items.find(i => i.t === 'doc');
@@ -307,19 +313,19 @@ export class BoardView {
     if (mod && k === 'z') { this.undo(!e.shiftKey); return true; }
     if (mod && k === 'y') { this.undo(false); return true; }
     if (mod && k === 'a') { this.setTool('select'); this.sel = new Set(this.items.filter(i => i.t !== 'edge').map(i => i.id)); this.redraw(); return true; }
-    if (mod && k === 'd') { this.duplicate(); return true; }
-    if (mod || e.altKey) return false;
-    if (e.key === 'Delete' || e.key === 'Backspace') { this.remove(); return true; }
-    if (e.key === 'Escape') { this.sel.clear(); this.redraw(); return true; }
-    if (k === '0') { this.fit(); return true; }
-    const nudge = ({ arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] } as Record<string, number[]>)[k];
-    if (nudge && this.sel.size) { const s = e.shiftKey ? 24 : 2; this.commit(this.items.map(i => (this.sel.has(i.id) ? translate(i, nudge[0] * s, nudge[1] * s) : i))); return true; }
-    const t = k === 'i' ? 'room' : TOOLS.find(t => t[2].toLowerCase() === k)?.[0];
+    const act = this.hooks.keys.action(e), t = act === 'room' ? 'room' : TOOLS.find(t => t[0] === act)?.[0];
+    if (act === 'duplicate') { this.duplicate(); return true; }
+    if (act === 'fit') { this.fit(); return true; }
     if (t) {
       // Held down, a tool key is only borrowed: letting go returns to the last tool.
       if (!e.repeat) { this.held = { key: k, back: this.prefs.tool, at: performance.now(), used: false }; this.setTool(t); }
       return true;
     }
+    if (mod || e.altKey) return false;
+    if (e.key === 'Delete' || e.key === 'Backspace') { this.remove(); return true; }
+    if (e.key === 'Escape') { this.sel.clear(); this.redraw(); return true; }
+    const nudge = ({ arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] } as Record<string, number[]>)[k];
+    if (nudge && this.sel.size) { const s = e.shiftKey ? 24 : 2; this.commit(this.items.map(i => (this.sel.has(i.id) ? translate(i, nudge[0] * s, nudge[1] * s) : i))); return true; }
     const slot = this.prefs.saved[Number(k) - 1];
     if (slot) { this.usePreset(slot); return true; }
     return false;
@@ -334,7 +340,7 @@ export class BoardView {
     return { move: e => { this.view.x -= (e.clientX - px) / this.view.z; this.view.y -= (e.clientY - py) / this.view.z; px = e.clientX; py = e.clientY; this.redraw(); }, up() {}, cancel() {} };
   }
   private draw(first: PointerEvent, tool: 'pen' | 'marker'): Action {
-    const { c, w } = this.prefs[tool], p: number[] = [], sim = first.pointerType !== 'pen';
+    const { c, w } = this.prefs[tool], began = Date.now(), p: number[] = [], sim = first.pointerType !== 'pen';
     let snapped: ReturnType<typeof recognize> = null, still = 0, anchor = [first.clientX, first.clientY];
     const push = (e: PointerEvent) => p.push(...this.at(e), sim ? 0.5 : e.pressure || 0.1);
     const hold = () => {
@@ -365,7 +371,7 @@ export class BoardView {
         if (Math.hypot(e.clientX - anchor[0], e.clientY - anchor[1]) > 4) { anchor = [e.clientX, e.clientY]; hold(); }
         this.redraw();
       },
-      up: () => { stop(); this.add(snapped ? mk() : { id: uid(), t: 'stroke', tool, c, w, p: compact(p, 0.6 / this.view.z), ...(sim && { sim }) }); },
+      up: () => { stop(); this.add(snapped ? mk() : { id: uid(), t: 'stroke', tool, c, w, p: compact(p, 0.6 / this.view.z), at: began, ...(sim && { sim }) }); },
       cancel: () => { stop(); this.overlay = null; },
     };
   }
@@ -529,10 +535,26 @@ export class BoardView {
     if (a) { this.sel.clear(); a.click(); }
   }
 
-  private edit(id: string, before = this.items) {
+  async addTable() {
+    const key = this.key, text = await this.hooks.table();
+    if (!text || key !== this.key) return;
+    const cols = text.slice(0, text.indexOf('\n')).split(/(?<!\\)\|/).length - 2, w = Math.max(260, Math.min(760, cols * 140));
+    this.setTool('select');
+    this.insert([{ id: uid(), t: 'card', x: this.view.x + this.el.clientWidth / 2 / this.view.z - w / 2, y: this.view.y + this.el.clientHeight / 2 / this.view.z - 80, w, h: 160, c: 'ink', text }]);
+  }
+  private edit(id: string, before = this.items, asText = false) {
     const i = this.items.find(i => i.id === id);
     if (i?.t !== 'card') return;
     this.commitEdit?.();
+    const key = this.key, grid = asText || !i.text ? undefined : this.hooks.table(i.text);
+    if (grid) {
+      void grid.then(text => {
+        if (key !== this.key) return;
+        if (text === false) this.edit(id, undefined, true);
+        else if (text) this.commit(this.items.map(x => (x.id === id ? { ...x, text } as Item : x)));
+      });
+      return;
+    }
     this.sel.clear();
     const ta = h('textarea', { cls: 'card-edit', 'aria-label': 'Card text', placeholder: 'Markdown and [[links]] work here' });
     ta.value = i.text;
@@ -574,6 +596,13 @@ export class BoardView {
   /** Selected items plus the connectors that run between them. */
   private withEdges() { return this.items.filter(i => this.sel.has(i.id) || (i.t === 'edge' && this.sel.has(i.from) && this.sel.has(i.to))); }
   private insert(items: Item[]) { this.sel = new Set(items.map(i => i.id)); this.add(...items); }
+  /** Put copies of items from elsewhere in the middle of the view. */
+  place(items: Item[]) {
+    const box = union(items.filter(i => i.t !== 'edge' && i.t !== 'doc').map(bounds));
+    if (!box) return;
+    const w = this.el.clientWidth / 2 / this.view.z, hh = this.el.clientHeight / 2 / this.view.z;
+    this.setTool('select'); this.insert(this.clone(items, this.view.x + w - box.x - box.w / 2, this.view.y + hh - box.y - box.h / 2));
+  }
   private duplicate() { if (this.sel.size) this.insert(this.clone(this.withEdges(), 24, 24)); }
   private patch(p: Partial<Item>) { this.commit(this.items.map(i => (this.sel.has(i.id) ? ({ ...i, ...p } as Item) : i))); }
   private async linkSel() {
@@ -672,8 +701,9 @@ export class BoardView {
     const mid = (): [number, number] => [this.view.x + this.el.clientWidth / 2 / this.view.z, this.view.y + this.el.clientHeight / 2 / this.view.z];
     menu(at, [
       { label: 'Image or PDF…', icon: 'image', run: () => { const f = h('input', { type: 'file', accept: 'image/*,application/pdf', multiple: true, onchange: () => void this.addImages([...(f.files ?? [])], ...mid()) }); f.click(); } },
+      { label: 'Table…', icon: 'table', run: () => void this.addTable() },
       { label: 'Another note…', icon: 'note', run: async () => { const key = this.key, note = await this.hooks.pick('Place a note on the canvas'); if (note && key === this.key) { const [x, y] = mid(); this.setTool('select'); this.insert([{ id: uid(), t: 'note', x: x - 120, y: y - 85, w: 240, h: 170, note }]); } } },
-      { label: 'Make room (I)', icon: 'room', on: this.prefs.tool === 'room', run: () => this.setTool('room') },
+      { label: 'Make room' + this.hooks.keys.hint('room'), icon: 'room', on: this.prefs.tool === 'room', run: () => this.setTool('room') },
       { label: 'This note’s page', icon: 'doc', run: () => { const b = this.items; this.addDoc(true); if (this.items !== b) this.commit(this.items, b); this.fit(); } },
     ]);
   }
@@ -702,7 +732,7 @@ export class BoardView {
     const color = style?.c ?? (picked[0] as { c?: string } | undefined)?.c;
     const colors = t === 'marker' ? ['yellow', 'green', 'pink', 'blue', 'orange', 'violet'] : ['ink', 'blue', 'red', 'green', 'orange', 'violet'];
     const sep = () => h('span', { cls: 'sep' });
-    const parts: Node[] = TOOLS.map(([id, name, key]) => iconBtn(id, `${name} (${key})`, () => this.setTool(id), { 'aria-pressed': String(t === id) }));
+    const parts: Node[] = TOOLS.map(([id, name]) => iconBtn(id, name + this.hooks.keys.hint(id), () => this.setTool(id), { 'aria-pressed': String(t === id) }));
     parts.push(iconBtn('plus', 'Insert', e => this.insertMenu(e.currentTarget as HTMLElement)));
     if (t === 'pen' || t === 'marker') {
       parts.push(sep(), ...p.saved.map((s, k) => {
@@ -722,13 +752,17 @@ export class BoardView {
     if (t === 'eraser') parts.push(sep(), ...[false, true].map(w => h('button', { type: 'button', cls: 'txt', 'aria-pressed': String(p.whole === w), onclick: () => { p.whole = w; this.savePrefs(); } }, w ? 'Whole strokes' : 'Rub out')));
     parts.push(sep(),
       iconBtn('undo', 'Undo (Ctrl+Z)', () => this.undo(), { disabled: !this.undos.length }), iconBtn('redo', 'Redo (Ctrl+Shift+Z)', () => this.undo(false), { disabled: !this.redos.length }),
-      iconBtn('fit', 'Fit everything (0)', () => this.fit()),
+      iconBtn('fit', 'Fit everything' + this.hooks.keys.hint('fit'), () => this.fit()),
       iconBtn('place', 'Remembered spots', e => this.placesMenu(e.currentTarget as HTMLElement)),
       iconBtn('paper', 'Paper', e => menu(e.currentTarget as HTMLElement, PAPERS.map(([k, label]) => ({ label, on: this.board?.paper === k, run: () => { this.board = { ...this.board, paper: k }; localStorage.setItem('inkmap.paper', k); this.emit(); this.redraw(); } })))),
       iconBtn('finger', 'Draw with finger', () => { p.finger = !p.finger; this.savePrefs(); }, { 'aria-pressed': String(p.finger) }));
     this.bar.replaceChildren(...parts);
     this.el.dataset.tool = t;
   }
+  /** Draw cards again, for example when a plugin that draws their blocks starts. */
+  rerender() { this.nodes.forEach(n => n.el.remove()); this.nodes.clear(); this.sync(); this.redraw(); }
+  /** Show changed shortcuts in the tooltips. */
+  relabel() { this.drawBar(); }
   /** Store recognised text without adding an undo step. */
   setOcr(ocr: Board['ocr']) { this.board = { ...this.board, ocr }; this.emit(); }
   get idle() { return !this.action; }

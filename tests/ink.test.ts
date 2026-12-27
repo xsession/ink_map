@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compact, eraseStroke, hit, lassoed, outline, pathData, recognize, scale, translate } from '../src/ink.ts';
+import { compact, edgeCurve, eraseStroke, hit, lassoed, outline, pathData, recognize, scale, translate } from '../src/ink.ts';
 import type { Stroke } from '../src/types.ts';
 
 const line = (...p: number[]): Stroke => ({ id: 's', t: 'stroke', tool: 'pen', c: 'ink', w: 4, p });
@@ -35,4 +35,8 @@ test('hit, lasso and transforms', () => {
 test('compact keeps the ends; a dot still has an outline', () => {
   assert.deepEqual(compact([0, 0, 1, 0.1, 0, 1, 0.2, 0, 1, 10, 0, 1], 1), [0, 0, 1, 10, 0, 1]);
   assert.match(pathData(outline(line(5, 5, 0.5))), /^M.*Z$/);
+});
+test('an arrow to a neighbouring column does not run over the card between', () => {
+  const at = (x: number, y: number) => ({ x, y, w: 260, h: 52 }), c = edgeCurve(at(0, 80), at(350, 0)).pts, mid = at(350, 80);
+  for (let i = 0; i < c.length; i += 2) assert.ok(!(c[i] > mid.x && c[i] < mid.x + mid.w && c[i + 1] > mid.y && c[i + 1] < mid.y + mid.h));
 });

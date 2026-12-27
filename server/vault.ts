@@ -1,13 +1,15 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { baseName, boardLinks, boardText, parseLinks, parseTags, parseTasks, resolveLink, rewriteBoard, rewriteLinks } from '../src/links.ts';
-import { emptyBoard, type Board, type Hit, type Index, type MapLayout, type NoteData, type NoteInfo, type Rev, type Task, type Trashed, type Version } from '../src/types.ts';
-import { PlainStore, SecretStore, unwrapKey, VaultError, wrapKey, type KeyFile, type Store } from './store.ts';
+import { baseName, boardLinks, boardText, parseLinks, parseTags, pageText, parseTasks, replacer, resolveLink, rewriteBoard, rewriteLinks, underTag } from '../src/links.ts';
+import { FOLDER, templateUses } from '../src/templates.ts';
+import { emptyBoard, type Board, type Change, type Clash, type Hit, type Index, type MapLayout, type NoteData, type NoteInfo, type Replace, type Rev, type Settle, type Task, type Trashed, type Version } from '../src/types.ts';
+import { mergeBoard } from './merge.ts';
+import { makeRecovery, openRecovery, parseCopy, PlainStore, SecretStore, unwrapKey, VaultError, wrapKey, type Copy, type KeyFile, type Store } from './store.ts';
 export { VaultError };
 
 const hash = (s: string | null) => (s === null ? '' : createHash('sha256').update(s).digest('hex').slice(0, 20));
-const INK = '.ink.json', KEYS = '.inkmap/vault.json', LAYOUT = '.inkmap/map.json', HISTORY = '.inkmap/history';
+const INK = '.ink.json', KEYS = '.inkmap/vault.json', LAYOUT = '.inkmap/map.json', HISTORY = '.inkmap/history', PLUGINS = '.inkmap/plugins';
 const SNAP_EVERY = 10 * 60_000, SNAP_KEEP = 60;
 const EMPTY_KEY = Buffer.alloc(0);
 interface Cached { stamp: string; info: NoteInfo; text: string; ink: string; tasks: Task[] }
@@ -76,7 +78,7 @@ export class Vault {
   }
   /** Files InkMap owns in a plain vault. Anything else in the folder is left alone. */
   private async owned(from: Store): Promise<string[]> {
-    const all = [...(await from.list()), ...(await from.list('.trash')), ...(await from.list(HISTORY))].map(e => e.rel).filter(r => r.endsWith('.md') || r.endsWith(INK) || /^assets\//.test(r) || r.startsWith(HISTORY));
+    const all = [...(await from.list()), ...(await from.list('.trash')), ...(await from.list(HISTORY)), ...(await from.list(PLUGINS))].map(e => e.rel).filter(r => r.endsWith('.md') || r.endsWith(INK) || /^assets\//.test(r) || r.startsWith(HISTORY) || r.startsWith(PLUGINS));
     return (await from.read(LAYOUT)) ? [...all, LAYOUT] : all;
   }
   private async finishEncrypting(f: KeyFile) {
@@ -99,6 +101,8 @@ export class Vault {
   }
   async encrypt(password: string) {
     if ((await this.state()) !== 'plain') throw new VaultError(400, 'The vault is already encrypted');
+    // Copies are not notes yet, so they would stay behind unencrypted.
+    if ((await this.copies()).length) throw new VaultError(409, 'Settle the conflicting copies first. They are listed in the sidebar.');
     const key = randomBytes(32), f = await wrapKey(key, password);
     return this.lock(async () => {
       const secret = new SecretStore(this.root, key);
@@ -116,7 +120,22 @@ export class Vault {
     const f = await this.keyFile();
     if (!f) throw new VaultError(400, 'The vault is not encrypted');
     const key = await unwrapKey(f, old), wrapped = await wrapKey(key, next, f.id);
-    await this.lock(() => this.plain.write(KEYS, Buffer.from(JSON.stringify(wrapped))));
+    await this.lock(() => this.plain.write(KEYS, Buffer.from(JSON.stringify({ ...f, ...wrapped }))));
+  }
+  /** Make a recovery key; an earlier one stops working. It is shown once and not stored. */
+  async newRecovery(password: string): Promise<string> {
+    const f = await this.keyFile();
+    if (!f) throw new VaultError(400, 'The vault is not encrypted');
+    const { code, recovery } = await makeRecovery(await unwrapKey(f, password), f.id);
+    await this.lock(() => this.plain.write(KEYS, Buffer.from(JSON.stringify({ ...f, recovery }))));
+    return code;
+  }
+  /** Set a new password with the recovery key. */
+  async recover(code: string, next: string) {
+    const f = await this.keyFile();
+    if (!f) throw new VaultError(400, 'The vault is not encrypted');
+    const wrapped = await wrapKey(await openRecovery(f, code), next, f.id);
+    await this.lock(() => this.plain.write(KEYS, Buffer.from(JSON.stringify({ ...f, ...wrapped }))));
   }
   async decrypt(password: string) {
     const f = await this.keyFile();
@@ -157,6 +176,7 @@ export class Vault {
       const b = JSON.parse(raw);
       if (Array.isArray(b.items)) return { ...emptyBoard(), ...b };
     } catch { /* reported below */ }
+    if (/^(<{7}|>{7}) /m.test(raw)) throw new VaultError(422, `The canvas file "${id}${INK}" has an unresolved Git conflict. Choose one side in Git.`);
     // Never fall back to an empty board here: the next save would erase the drawing.
     throw new VaultError(422, `The canvas file "${id}${INK}" is damaged`);
   }
@@ -312,7 +332,7 @@ export class Vault {
     const stamps = new Map<string, { stamp: string; mtime: number }>();
     for (const e of await (await this.store()).list()) {
       const ext = e.rel.endsWith('.md') ? '.md' : e.rel.endsWith(INK) ? INK : null;
-      if (!ext || /^assets\//i.test(e.rel)) continue;
+      if (!ext || /^assets\//i.test(e.rel) || parseCopy(e.rel)) continue;
       const id = e.rel.slice(0, -ext.length), old = stamps.get(id);
       stamps.set(id, { stamp: `${old?.stamp ?? ''}|${ext}${e.stamp}`, mtime: Math.max(old?.mtime ?? 0, e.mtime) });
     }
@@ -329,30 +349,91 @@ export class Vault {
       next.set(id, { stamp, tasks, text: `${body}\n${typed}\n${pdfText}`, ink: written, info: {
         path: id, mtime, tags: parseTags(`${body}\n${typed}`), links: [...new Set([...parseLinks(body), ...boardLinks(board)])],
         strokes: board.items.filter(i => i.t === 'stroke').length, items: board.items.length,
-        excerpt: (body.trim() || typed || written).replace(/^---\n[\s\S]*?\n---\n/, '').slice(0, 280),
+        excerpt: (pageText(body).trim() || typed || written).slice(0, 280), ...(id.startsWith(FOLDER) && { uses: templateUses(body) }),
         tasks: tasks.length, done: tasks.filter(t => t.done).length } });
     }
     return (this.cache = next);
   }
   async index(): Promise<Index> {
-    return { vault: this.root, encrypted: !!this.secret, notes: [...(await this.scan()).values()].map(e => e.info).sort((a, b) => a.path.localeCompare(b.path)) };
+    return { vault: this.root, encrypted: !!this.secret, clashes: (await this.copies()).length, notes: [...(await this.scan()).values()].map(e => e.info).sort((a, b) => a.path.localeCompare(b.path)) };
   }
   async tasks(): Promise<Task[]> { return [...(await this.scan()).values()].flatMap(e => e.tasks); }
 
   /** Ignores accents. Recognised handwriting also matches with small errors. */
   async search(q: string): Promise<Hit[]> {
-    const terms = fold(q).split(/\s+/).filter(Boolean);
-    if (!terms.length) return [];
+    const words = fold(q).split(/\s+/).filter(Boolean), tags = words.filter(w => /^#./.test(w)).map(w => w.slice(1)), terms = words.filter(w => !/^#./.test(w));
+    if (!words.length) return [];
     const out: (Hit & { score: number })[] = [];
     for (const [id, e] of await this.scan()) {
+      if (!tags.every(t => e.info.tags.some(x => underTag(fold(x), t)))) continue;
       const title = fold(id), text = fold(e.text), ink = fold(e.ink), words = ink.split(/[^\p{L}\p{N}]+/u);
       const inInk = (t: string) => ink.includes(t) || (t.length > 3 && words.some(w => close(t, w, t.length > 7 ? 2 : 1)));
       if (!terms.every(t => title.includes(t) || text.includes(t) || inInk(t))) continue;
-      const typed = terms.some(t => text.includes(t)), src = typed || !e.ink ? e.text : e.ink, low = typed || !e.ink ? text : ink;
+      const typed = !terms.length || terms.some(t => text.includes(t)), src = typed || !e.ink ? e.text : e.ink, low = typed || !e.ink ? text : ink;
       const at = Math.max(0, Math.min(...terms.map(t => { const i = low.indexOf(t); return i < 0 ? Infinity : i; }).concat(typed ? low.length : 0)) - 30);
       out.push({ path: id, snippet: src.normalize('NFC').slice(at, at + 140).replace(at ? /^\S*\s/ : /^/, '').replace(/\s+/g, ' ').trim(), score: terms.filter(t => title.includes(t)).length * 1e14 + (typed ? 1e13 : 0) + e.info.mtime });
     }
     return out.sort((a, b) => b.score - a.score).slice(0, 60).map(({ path, snippet }) => ({ path, snippet }));
+  }
+
+  /** Find and replace in many notes. Without `paths` it only reports what would change. */
+  replace(o: Replace, paths?: string[]): Promise<Change[]> {
+    let swap: ReturnType<typeof replacer>;
+    try { swap = replacer(o); } catch (e) { throw new VaultError(400, (e as Error).message); }
+    return this.lock(async () => {
+      const out: Change[] = [], only = paths && new Set(paths);
+      for (const id of [...(await this.scan()).keys()].sort((a, b) => a.localeCompare(b))) {
+        if (only && !only.has(id)) continue;
+        const disk = await this.raw(id);
+        let board: Board | null = null;
+        // A damaged canvas is left alone, page included.
+        try { board = disk.ink === null ? null : this.parseBoard(disk.ink, id); } catch { continue; }
+        let count = 0, inBoard = 0, sample: Change['sample'] = ['', '', ''];
+        const run = (s: string) => {
+          const r = swap(s);
+          if (r.count && !count) sample = [s.slice(Math.max(0, r.at - 40), r.at), s.slice(r.at, r.at + r.len), s.slice(r.at + r.len, r.at + r.len + 60)].map(x => x.replace(/\s+/g, ' ')) as Change['sample'];
+          count += r.count;
+          return r.text;
+        };
+        const md = disk.md === null ? null : run(disk.md), before = count;
+        const items = board?.items.map(i => { const n = { ...i }; if (n.t === 'card') n.text = run(n.text); if (n.label) n.label = run(n.label); return n; });
+        inBoard = count - before;
+        if (!count) continue;
+        if (only) { await this.snapshot(id, disk, true); await this.write(id, before ? md! : undefined, inBoard ? { ...board!, items: items! } : undefined); }
+        out.push({ path: id, count, sample });
+      }
+      return out;
+    });
+  }
+
+  // ---- copies left by Syncthing ----------------------------------------------------
+  private async copies(): Promise<Copy[]> { return (await (await this.store()).copies()).filter(c => /(\.md|\.ink\.json)$/.test(c.rel) && !/(^|\/)\.|^assets\//.test(c.rel)); }
+  private clash(c: Copy) { const kind = c.rel.endsWith(INK) ? 'ink' as const : 'md' as const; return { file: c.file, at: c.at, kind, path: c.rel.slice(0, kind === 'ink' ? -INK.length : -3) }; }
+  async clashes(): Promise<Clash[]> { return Promise.all((await this.copies()).map(async c => { const k = this.clash(c); return { ...k, exists: await this.exists(k.path) }; })); }
+  async clashed(file: string): Promise<{ md: string; board: Board }> {
+    const c = (await this.copies()).find(c => c.file === file);
+    if (!c) throw new VaultError(404, 'That copy is gone');
+    const raw = (await (await this.store()).readCopy(c)).toString('utf8'), k = this.clash(c);
+    return k.kind === 'md' ? { md: raw, board: emptyBoard() } : { md: '', board: this.parseBoard(raw, k.path) };
+  }
+  /** Settle one copy. Whatever loses stays in the note's version history. */
+  settle(file: string, how: Settle): Promise<{ path: string }> {
+    return this.lock(async () => {
+      const store = await this.store(), c = (await this.copies()).find(c => c.file === file);
+      if (!c) throw new VaultError(404, 'That copy is gone');
+      const { path: id, kind, at } = this.clash(c), raw = (await store.readCopy(c)).toString('utf8'), disk = await this.raw(id);
+      const theirs = kind === 'ink' && how !== 'discard' ? this.parseBoard(raw, id) : undefined, md = kind === 'md' ? raw : undefined;
+      let to = id;
+      if (how === 'both') { to = await this.freeName(`${id} (conflict ${at.slice(0, 10)})`); await this.write(to, md ?? '', theirs); }
+      else if (how === 'take') { await this.snapshot(id, disk, true); await this.write(id, md, theirs); }
+      else if (how === 'combine' && theirs) {
+        const mine = this.parseBoard(disk.ink, id);
+        await this.snapshot(id, disk, true); await this.write(id, undefined, mergeBoard(emptyBoard(), mine, theirs));
+      } else if (how === 'discard') await this.snapshot(id, { ...disk, [kind]: raw }, true);
+      else throw new VaultError(400, 'Invalid choice');
+      await store.dropCopy(c);
+      return { path: to };
+    });
   }
 
   async addAsset(type: string, data: Buffer): Promise<string> {
@@ -370,6 +451,14 @@ export class Vault {
   }
   async asset(rel: string): Promise<Buffer | null> { this.checkPath(rel); return (await this.store()).read(rel); }
 
+  /** What a plugin remembers. It can hold note text, so it is encrypted with the vault. */
+  async pluginData(id: string): Promise<unknown> { const raw = await this.text(this.pluginFile(id)); try { return raw === null ? null : JSON.parse(raw); } catch { return null; } }
+  savePluginData(id: string, data: unknown) {
+    const file = this.pluginFile(id), raw = Buffer.from(JSON.stringify(data ?? null));
+    if (raw.length > 2 * 1024 * 1024) throw new VaultError(413, 'A plugin can keep at most 2 MB');
+    return this.lock(async () => (await this.store()).write(file, raw));
+  }
+  private pluginFile(id: string) { if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id)) throw new VaultError(400, 'Invalid plugin'); return `${PLUGINS}/${id}.json`; }
   async layout(): Promise<MapLayout> { try { return JSON.parse((await this.text(LAYOUT)) ?? '{}'); } catch (e) { if (e instanceof VaultError) throw e; return {}; } }
   private async writeLayout(l: MapLayout) { await (await this.store()).write(LAYOUT, Buffer.from(JSON.stringify(l))); }
   saveLayout(l: MapLayout) { return this.lock(() => this.writeLayout(l)); }

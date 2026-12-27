@@ -1,22 +1,25 @@
 import { api, ApiError } from './api.ts';
 import { h, icon, toast } from './dom.ts';
-import type { Status, SyncResult } from './types.ts';
+import { ACTIONS, combo, type Keys } from './keys.ts';
+import type { AiShown, PluginInfo, Provider, Status, SyncResult } from './types.ts';
 
 type Child = Node | string | null | undefined | false;
 /** Modal with a title and a close button. Resolves when it closes. */
-export function modal(title: string, body: (close: () => void) => Child[], wide = false): Promise<void> {
+export function modal(title: string, body: (close: () => void) => Child[], wide = false, leave?: () => Promise<boolean>): Promise<void> {
   return new Promise(done => {
     const close = () => { d.close(); d.remove(); done(); };
-    const d = h('dialog', { cls: `ask${wide ? ' wide' : ''}`, 'aria-label': title, oncancel: (e: Event) => { e.preventDefault(); close(); }, onclick: (e: MouseEvent) => { if (e.target === d) close(); } },
-      h('div', { cls: 'modal-head' }, h('h2', {}, title), h('button', { type: 'button', cls: 'txt', onclick: close }, 'Close')), h('div', { cls: 'modal-body' }));
+    // With unsaved work, ask before closing and ignore clicks beside the window.
+    const dismiss = () => { if (leave) void leave().then(ok => { if (ok) close(); }); else close(); };
+    const d = h('dialog', { cls: `ask${wide ? ' wide' : ''}`, 'aria-label': title, oncancel: (e: Event) => { e.preventDefault(); if (e.target === d) dismiss(); }, onclick: (e: MouseEvent) => { if (e.target === d && !leave) close(); } },
+      h('div', { cls: 'modal-head' }, h('h2', {}, title), h('button', { type: 'button', cls: 'txt', onclick: dismiss }, 'Close')), h('div', { cls: 'modal-body' }));
     d.querySelector('.modal-body')!.append(...body(close).filter((x): x is Node | string => !!x));
     document.body.append(d); d.showModal();
   });
 }
 /** Ask before something that cannot be undone. */
-export function confirmBox(title: string, text: string, ok: string): Promise<boolean> {
+export function confirmBox(title: string, text: string, ok: string, danger = true): Promise<boolean> {
   let yes = false;
-  return modal(title, close => [h('p', {}, text), h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { type: 'button', cls: 'danger', onclick: () => { yes = true; close(); } }, ok))]).then(() => yes);
+  return modal(title, close => [h('p', {}, text), h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { type: 'button', cls: danger ? 'danger' : 'primary', onclick: () => { yes = true; close(); } }, ok))]).then(() => yes);
 }
 const field = (label: string, type: string, props: Record<string, unknown> = {}) => { const input = h('input', { type, ...props }); return { input, el: h('label', { cls: 'field' }, h('span', {}, label), input) }; };
 
@@ -35,6 +38,11 @@ export function lockScreen(open: () => Promise<void>): HTMLElement {
   const el = h('div', { cls: 'lock' }, h('div', {}, icon('lock'), h('h1', {}, 'This vault is locked'),
     form('Unlock', [pass.el], async () => { await api.unlock(pass.input.value); pass.input.value = ''; await open(); })));
   setTimeout(() => pass.input.focus());
+  void api.status().then(s => {
+    if (!s.recovery) return;
+    const code = field('Recovery key', 'text', { autocomplete: 'off', spellcheck: 'false', required: true }), next = field('New password', 'password', { autocomplete: 'new-password', required: true, minlength: '8' });
+    el.firstElementChild!.append(h('details', {}, h('summary', {}, 'Forgot your password?'), form('Set a new password', [code.el, next.el], async () => { await api.recover(code.input.value, next.input.value); await api.unlock(next.input.value); code.input.value = next.input.value = ''; await open(); })));
+  }).catch(() => {});
   return el;
 }
 
@@ -43,6 +51,11 @@ export interface SettingsHooks {
   /** Encryption was switched on or off, or notes came in from a sync. */
   changed(what: 'encrypted' | 'decrypted' | 'files'): Promise<void>;
   lock(): Promise<void>;
+  keys: Keys;
+  rekeyed(): void;
+  replugged(): Promise<void>;
+  /** The assistant's model was changed. */
+  retrained(): void;
   reading: { on(): boolean; set(v: boolean): void; all(progress: (n: number, of: number) => void): Promise<number> };
 }
 export const describe = (r: SyncResult) => {
@@ -61,8 +74,10 @@ export async function syncNow(k: Pick<SettingsHooks, 'flush' | 'changed'>): Prom
   await k.changed('files'); toast(describe(r));
 }
 
-export async function settings(k: SettingsHooks) {
+export async function settings(k: SettingsHooks, at = '') {
   let s: Status = await api.status();
+  const { dir, list: plugged } = await api.plugins();
+  let ai = await api.ai();
   const root = h('div', { cls: 'settings' });
   const redraw = async () => { s = await api.status(); draw(); };
   const draw = () => {
@@ -70,6 +85,9 @@ export async function settings(k: SettingsHooks) {
       h('section', {}, h('h3', {}, 'Handwriting'), ...handwriting()),
       h('section', {}, h('h3', {}, 'Encryption'), ...encryption()),
       h('section', {}, h('h3', {}, 'Sync'), ...sync()),
+      h('section', { cls: 'ai-set' }, h('h3', {}, 'Assistant'), ...assistant()),
+      h('section', {}, h('h3', {}, 'Plugins'), ...plugins()),
+      h('section', {}, h('h3', {}, 'Shortcuts'), ...shortcuts()),
       h('section', {}, h('h3', {}, 'Vault folder'), h('p', {}, s.vault)));
   };
   const handwriting = () => {
@@ -77,14 +95,103 @@ export async function settings(k: SettingsHooks) {
     const box = h('input', { type: 'checkbox', checked: k.reading.on(), onchange: () => k.reading.set(box.checked) }), note = h('p', { cls: 'muted' }, 'Expect mistakes. Search allows for small ones, and captions always work.');
     return [h('label', { cls: 'check' }, box, 'Read handwriting as I write'), note, form('Read all notes now', [], async () => { const n = await k.reading.all((i, of) => { note.textContent = `Reading note ${i} of ${of}…`; }); note.textContent = n ? `Done. ${n} ${n === 1 ? 'note' : 'notes'} updated.` : 'Every note was already read.'; })];
   };
+  const PROVIDERS: [Provider, string][] = [['off', 'Off'], ['network', 'LM Studio or another server'], ['ollama', 'Ollama'], ['llamacpp', 'llama.cpp, run by InkMap'], ['claude', 'Claude (Anthropic)']];
+  const away = (url: string) => { try { return !/^(localhost|127\..*|\[::1\])$/.test(new URL(url).hostname); } catch { return false; } };
+  const assistant = () => {
+    const kind = h('select', { 'aria-label': 'Where the model runs', onchange: () => { ai = { ...ai, provider: kind.value as Provider }; draw(); } }, ...PROVIDERS.map(([v, l]) => h('option', { value: v }, l)));
+    kind.value = ai.provider;
+    const p = ai.provider, out: HTMLElement[] = [h('label', { cls: 'field' }, h('span', {}, 'Where the model runs'), kind)];
+    const save: Record<string, () => unknown> = { provider: () => p }, note = h('p', { cls: 'muted', role: 'status' });
+    const text = (name: keyof AiShown, label: string, props: Record<string, unknown> = {}) => { const f = field(label, 'text', { value: String(ai[name] ?? ''), autocomplete: 'off', spellcheck: 'false', ...props }); save[name] = () => f.input.value; return f; };
+    const number = (name: keyof AiShown, label: string, props: Record<string, unknown> = {}) => { const f = field(label, 'number', { value: String(ai[name] ?? ''), ...props }); save[name] = () => (f.input.value === '' ? null : Number(f.input.value)); return f.el; };
+    const secret = (name: 'netKey' | 'claudeKey', label: string, saved: boolean, empty: string) => {
+      const f = field(label, 'password', { autocomplete: 'off', placeholder: saved ? 'Saved' : empty }); let drop = false; save[name] = () => (drop ? null : f.input.value);
+      return [f.el, ...(saved ? [h('button', { type: 'button', cls: 'txt', onclick: (e: Event) => { drop = true; f.input.placeholder = empty; f.input.value = ''; (e.target as HTMLElement).remove(); } }, 'Forget the saved key')] : [])];
+    };
+    /** A name to type, with what the server has as suggestions. */
+    const model = (name: 'netModel' | 'ollamaModel' | 'llamaModel', label: string, placeholder: string) => {
+      const id = 'models-' + name, all = h('datalist', { id }), f = text(name, label, { list: id, placeholder });
+      void api.ai().then(now => (now.provider === p ? api.aiModels() : [])).then(rows => all.replaceChildren(...rows.map(m => h('option', { value: m.id }, m.loaded ? 'loaded' : ''))), () => {});
+      f.el.append(all); return f.el;
+    };
+    if (p === 'network') {
+      const url = text('netUrl', 'Address');
+      out.push(url.el, h('button', { type: 'button', cls: 'txt', onclick: async () => { note.textContent = 'Looking…'; const found = await api.aiNearby().catch(() => []); if (found[0]) url.input.value = found[0]; note.textContent = found.length ? `Found ${found.join(', ')}.` : 'No model server answers on this computer. In LM Studio, start it under Developer.'; } }, 'Look on this computer'),
+        model('netModel', 'Model', 'The loaded one'), ...secret('netKey', 'Key', ai.netKeySaved, 'Only if the server wants one'));
+      if (away(ai.netUrl)) out.push(h('p', {}, h('b', {}, 'This server is not on this computer.'), ' Your questions and the notes it reads are sent there.'));
+    }
+    if (p === 'ollama') { out.push(text('ollamaUrl', 'Address').el, model('ollamaModel', 'Model', 'The first one that can use tools')); if (away(ai.ollamaUrl)) out.push(h('p', {}, h('b', {}, 'This server is not on this computer.'), ' Your questions and the notes it reads are sent there.')); }
+    if (p === 'llamacpp') out.push(text('llamaBinary', 'llama-server program', { placeholder: 'llama-server from the PATH' }).el, text('modelsDir', 'Folder with .gguf models', { placeholder: '/home/you/.lmstudio/models' }).el, model('llamaModel', 'Model file', 'Save the folder first, then choose'), number('gpuLayers', 'Layers on the graphics card', { placeholder: 'Automatic', min: '0', max: '999' }),
+      ...(ai.log.length ? [h('details', {}, h('summary', {}, 'Log of llama.cpp'), h('pre', {}, ai.log.join('\n')))] : []));
+    if (p === 'claude') {
+      const pick = h('select', {}, ...ai.claudeModels.map(m => h('option', { value: m }, m))); pick.value = ai.claudeModel; save.claudeModel = () => pick.value;
+      out.push(h('p', {}, h('b', {}, 'Your questions and the notes Claude reads are sent to Anthropic'), ', also from an encrypted vault. Use is billed to your Claude Console account.'), h('label', { cls: 'field' }, h('span', {}, 'Model'), pick), ...secret('claudeKey', 'API key', ai.claudeKeySaved, 'Empty: use “ant auth login” or ANTHROPIC_API_KEY'));
+    }
+    if (p !== 'off') {
+      const may = h('input', { type: 'checkbox', checked: ai.mayChange }), own = h('textarea', { rows: '2', maxlength: '8000', placeholder: 'For example: Answer in Hungarian.' }); own.value = ai.instructions; save.mayChange = () => may.checked; save.instructions = () => own.value;
+      out.push(h('label', { cls: 'check' }, may, h('span', {}, 'It may change notes', h('small', { cls: 'muted' }, ' It cannot delete any. Each question can be undone.'))), h('label', { cls: 'field' }, h('span', {}, 'Your instructions, sent with every conversation'), own),
+        h('details', {}, h('summary', {}, 'Fine tuning'), ...(p !== 'claude' ? [number('context', 'Context in tokens, if the server does not say', { min: '4096' }), number('temperature', 'Temperature', { min: '0', max: '2', step: '0.1' })] : []), number('maxSteps', 'Most steps for one question', { min: '1', max: '200' })));
+    }
+    return [h('p', {}, 'Ask about your notes, or let a language model sort, summarise and draw. The model can run on this computer, so nothing leaves it.'), form(p === 'off' ? 'Save' : 'Save and test', out, async () => {
+      ai = await api.setAi(Object.fromEntries(Object.entries(save).map(([n, f]) => [n, f()]))); k.retrained();
+      if (p === 'off') { draw(); return; }
+      note.textContent = 'Saved. Asking the model to use a tool. The first answer can take a while…';
+      let said: string;
+      try { const r = await api.aiTest(); said = r.note ? `Saved. ${r.note}` : `Saved. The model works (${r.seconds} seconds).`; } catch (e) { note.textContent = 'Saved, but the test failed.'; ai = await api.ai(); throw e; }
+      ai = await api.ai(); draw(); root.querySelector('.ai-set [role=status]')!.textContent = said;
+    }), note];
+  };
+  const plugins = () => {
+    const can = (p: PluginInfo) => (p.permissions.includes('write') ? 'It can read all your notes and change them.' : p.permissions.includes('read') ? 'It can read all your notes but not change them.' : 'It cannot see your notes, except the blocks it draws.');
+    return [h('p', {}, 'Plugins add commands, panels and blocks. They run closed off from the page and the web.'), h('div', { cls: 'plugin-list' }, ...plugged.map(p => {
+      const box: HTMLInputElement = h('input', { type: 'checkbox', checked: p.on, disabled: !!p.error, onchange: async () => {
+        const on = box.checked;
+        if (on && !p.bundled && !(await confirmBox(`Turn on “${p.name}”?`, `${can(p)} InkMap has not checked it, and the protection around plugins is not perfect. Turn it on only if you trust where it came from.`, 'Turn on', false))) { box.checked = false; return; }
+        try { await api.setPlugin(p.id, on); p.on = on; await k.replugged(); } catch (e) { box.checked = p.on; toast((e as Error).message); }
+      } });
+      return h('label', { cls: 'check' }, box, h('span', {}, p.name, h('small', {}, p.error ? `Cannot be used. ${p.error}` : `${p.description} ${can(p)}`)));
+    })), h('p', { cls: 'muted' }, `To add one, put its folder in ${dir} and reopen Settings.`)];
+  };
+  const shortcuts = () => {
+    const err = h('p', { cls: 'error', role: 'alert' }), rows = h('div', { cls: 'keys' });
+    const list = () => rows.replaceChildren(...ACTIONS.map(a => {
+      const b = h('button', { type: 'button', 'aria-label': `${a.label}: ${k.keys.get(a.id) || 'no shortcut'}. Change`, onclick: () => { b.textContent = 'Press keys…'; b.setAttribute('aria-pressed', 'true'); err.textContent = ''; }, onblur: () => { b.textContent = k.keys.get(a.id) || 'None'; b.setAttribute('aria-pressed', 'false'); },
+        onkeydown: (e: KeyboardEvent) => {
+          if (b.getAttribute('aria-pressed') !== 'true' || e.key === 'Tab') return;
+          e.preventDefault(); e.stopPropagation();
+          const key = combo(e);
+          if (!key) return;
+          if (key !== 'Escape') { const why = k.keys.set(a.id, key === 'Backspace' || key === 'Delete' ? '' : key); if (why) { err.textContent = why + '.'; return; } err.textContent = ''; k.rekeyed(); }
+          const n = [...rows.children].indexOf(b.parentElement!); list(); rows.children[n].querySelector('button')!.focus();
+        } }, k.keys.get(a.id) || 'None');
+      return h('div', {}, h('span', {}, a.label, a.canvas && h('small', {}, ' canvas')), b);
+    }));
+    list();
+    return [h('details', {}, h('summary', {}, 'Change shortcuts'), h('p', { cls: 'muted' }, 'Choose one and press the new keys. Backspace removes it, Escape cancels. Kept in this browser.'), err, rows, h('button', { type: 'button', cls: 'txt', onclick: () => { k.keys.reset(); err.textContent = ''; k.rekeyed(); list(); } }, 'Reset all'))];
+  };
+  const recovery = () => {
+    const pass = field('Password', 'password', { autocomplete: 'current-password', required: true }), out = h('div', {});
+    return h('details', { open: !s.recovery }, h('summary', {}, 'Recovery key'), h('p', {}, s.recovery ? 'This vault has a recovery key. A new one replaces it.' : 'Make a recovery key to get back in if you forget your password. Without one, a forgotten password means the notes are lost.'),
+      form(s.recovery ? 'Make a new recovery key' : 'Make a recovery key', [pass.el], async () => {
+        const { code } = await api.recovery(pass.input.value); pass.input.value = ''; s.recovery = true;
+        out.replaceChildren(h('p', {}, h('b', {}, 'Write this down and keep it away from this computer.'), ' It opens the vault like the password does, and it is not shown again.'), h('p', { cls: 'code' }, code),
+          h('button', { type: 'button', cls: 'txt', onclick: () => void navigator.clipboard.writeText(code).then(() => toast('Copied.'), () => toast('Copying was blocked. Select the key and copy it.')) }, 'Copy'));
+      }), out);
+  };
+  const autoLock = () => {
+    const pick = h('select', { onchange: async () => { try { await api.autoLock(Number(pick.value)); s.autoLock = Number(pick.value); } catch (e) { toast((e as Error).message); pick.value = String(s.autoLock); } } },
+      ...[...new Set([5, 15, 30, 60, 0, s.autoLock])].map(n => h('option', { value: String(n) }, n ? `After ${n} minutes` : 'Never')));
+    pick.value = String(s.autoLock);
+    return h('label', { cls: 'check' }, 'Lock when not used', pick);
+  };
   const encryption = () => {
     if (s.state === 'plain') {
       const a = field('Password', 'password', { autocomplete: 'new-password', required: true, minlength: '8' }), b = field('Password again', 'password', { autocomplete: 'new-password', required: true });
-      return [h('p', {}, 'Encrypts notes, drawings, attachments, history and names. The files can then be read only through InkMap, not by Obsidian or a text editor.'), h('p', {}, h('b', {}, 'A forgotten password cannot be recovered.'), ' The unencrypted files are deleted afterwards; copies in your backups or on a sync server’s version history stay as they are.'),
+      return [h('p', {}, 'Encrypts notes, drawings, attachments, history and names. The files can then be read only through InkMap, not by Obsidian or a text editor.'), h('p', {}, h('b', {}, 'A forgotten password cannot be recovered'), ' unless you make a recovery key, which InkMap offers next. The unencrypted files are deleted afterwards; copies in your backups or on a sync server’s version history stay as they are.'),
         form('Encrypt this vault', [a.el, b.el], async () => { if (a.input.value !== b.input.value) throw new Error('The passwords do not match'); await k.flush(); await api.encrypt(a.input.value); await k.changed('encrypted'); toast('The vault is encrypted.'); await redraw(); })];
     }
     const old = field('Current password', 'password', { autocomplete: 'current-password', required: true }), next = field('New password', 'password', { autocomplete: 'new-password', required: true, minlength: '8' }), off = field('Current password', 'password', { autocomplete: 'current-password', required: true });
-    return [h('p', {}, 'This vault is encrypted. It locks when InkMap’s server stops.'), h('div', { cls: 'row' }, h('button', { type: 'button', cls: 'primary', onclick: () => void k.lock() }, 'Lock now')),
+    return [h('p', {}, 'This vault is encrypted. It also locks when InkMap’s server stops.'), autoLock(), h('div', { cls: 'row' }, h('button', { type: 'button', cls: 'primary', onclick: () => void k.lock() }, 'Lock now')), recovery(),
       h('details', {}, h('summary', {}, 'Change password'), form('Change password', [old.el, next.el], async () => { await api.password(old.input.value, next.input.value); toast('Password changed.'); draw(); })),
       h('details', {}, h('summary', {}, 'Turn encryption off'), h('p', {}, 'Writes all notes back as ordinary files.'), form('Decrypt this vault', [off.el], async () => { await k.flush(); await api.decrypt(off.input.value); await k.changed('decrypted'); toast('The vault is no longer encrypted.'); await redraw(); }, true))];
   };
@@ -100,5 +207,6 @@ export async function settings(k: SettingsHooks) {
       h('details', {}, h('summary', {}, 'Connection'), setup, h('button', { type: 'button', cls: 'txt', onclick: async () => { await api.syncOff().catch(e => toast(e.message)); await redraw(); } }, 'Stop syncing on this computer'))];
   };
   draw();
+  if (at) setTimeout(() => root.querySelector(at)?.scrollIntoView());
   await modal('Settings', () => [root], true);
 }

@@ -9,7 +9,9 @@ interface Base {
   label?: string;
 }
 /** `p` is flat: x, y, pressure, x, y, pressure... in world units. */
-export interface Stroke extends Base { t: 'stroke'; tool: 'pen' | 'marker'; c: string; w: number; p: number[]; sim?: boolean }
+export interface Stroke extends Base { t: 'stroke'; tool: 'pen' | 'marker'; c: string; w: number; p: number[]; sim?: boolean;
+  /** When it was drawn, in milliseconds since 1970. */
+  at?: number }
 export type ShapeKind = 'rect' | 'ellipse' | 'line' | 'arrow';
 /** For line and arrow, w/h are the signed vector to the end point. */
 export interface Shape extends Base { t: 'shape'; kind: ShapeKind; x: number; y: number; w: number; h: number; c: string; sw: number; fill?: boolean }
@@ -36,16 +38,47 @@ export interface NoteData { path: string; md: string; board: Board; rev: Rev }
 export interface NoteInfo {
   path: string; mtime: number; tags: string[]; links: string[];
   strokes: number; items: number; excerpt: string; done: number; tasks: number;
+  /** For a template: the notebooks whose new notes start from it. */
+  uses?: string[];
 }
-export interface Index { vault: string; encrypted: boolean; notes: NoteInfo[] }
+export interface Index { vault: string; encrypted: boolean; notes: NoteInfo[]; clashes: number }
+/** A copy Syncthing set aside because a note changed on two devices. */
+export interface Clash { file: string; path: string; kind: 'md' | 'ink'; at: string; exists: boolean }
+export type Settle = 'both' | 'take' | 'combine' | 'discard';
+export interface Replace { find: string; to: string; kind: 'text' | 'tag'; matchCase?: boolean; word?: boolean }
+/** What replacing does to one note; `sample` is the text before, at and after the first match. */
+export interface Change { path: string; count: number; sample: [string, string, string] }
 export interface Task { path: string; n: number; text: string; done: boolean; due?: string }
 export interface Version { at: number }
 export interface Trashed { at: number; path: string }
 export interface SyncState { url: string; user: string; auto: boolean; last?: number; error?: string; running: boolean }
-export interface Status { vault: string; state: 'plain' | 'locked' | 'open'; model: boolean; sync: SyncState | null }
+export interface Status { vault: string; state: 'plain' | 'locked' | 'open'; model: boolean; sync: SyncState | null; recovery: boolean;
+  /** Minutes without use before an encrypted vault locks; 0 is never. */
+  autoLock: number }
 export interface SyncResult { sent: number; received: number; removed: number; merged: number; conflicts: string[] }
 export interface Hit { path: string; snippet: string }
 export type MapLayout = Record<string, [number, number]>;
 
 export const emptyBoard = (): Board => ({ version: 1, paper: 'dots', items: [] });
 export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-3);
+
+/** What a plugin may do: see notes, or change them. */
+export type Permission = 'read' | 'write';
+export interface PluginInfo { id: string; name: string; version: string; description: string; permissions: Permission[]; on: boolean; bundled: boolean; error?: string }
+
+export type Provider = 'off' | 'network' | 'llamacpp' | 'ollama' | 'claude';
+export interface AiSettings {
+  provider: Provider; netUrl: string; netModel: string; ollamaUrl: string; ollamaModel: string; claudeModel: string;
+  /** Tokens the model can hold, where its server does not say. */
+  context: number; temperature: number; maxSteps: number; instructions: string; mayChange: boolean;
+  llamaBinary: string; modelsDir: string; llamaModel: string;
+  /** Layers on the graphics card; null leaves it to llama.cpp. */
+  gpuLayers: number | null;
+}
+/** What the page may see: of a key only that there is one. */
+export interface AiShown extends AiSettings { netKeySaved: boolean; claudeKeySaved: boolean; claudeModels: string[]; log: string[] }
+export interface ModelRow { id: string; loaded?: boolean; context?: number; tools?: boolean }
+export interface Skill { name: string; about: string; own: boolean }
+/** One line of the conversation as the page shows it. */
+export interface Entry { id: number; version: number; kind: 'user' | 'assistant' | 'tool' | 'note' | 'problem'; text: string; thinking?: string; name?: string; args?: string; result?: string; state?: 'running' | 'done' | 'failed' }
+export interface Talk { version: number; fresh: boolean; working: boolean; entries: Entry[]; changes: number; undo: boolean; on: boolean }

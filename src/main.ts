@@ -1,28 +1,37 @@
 import '@fontsource-variable/instrument-sans';
 import '@fontsource-variable/literata';
 import './style.css';
-import { api, ApiError } from './api.ts';
+import { AssistantPanel } from './assistant.ts';
+import { api, ApiError, presence } from './api.ts';
 import { BoardView } from './board.ts';
 import { ask, h, icon, iconBtn, menu, toast, type Choice } from './dom.ts';
 import { Editor } from './editor.ts';
-import { baseName, folderOf, resolveLink, toggleTask } from './links.ts';
+import { Keys } from './keys.ts';
+import { baseName, cleanTag, folderOf, frontTags, pageText, parseTags, resolveLink, setFrontList, toggleTask, underTag } from './links.ts';
+import { JournalView } from './journal.ts';
+import { ACTIONS, type ActionId } from './keys.ts';
+import { PluginHost } from './plugins.ts';
+import { dayName, DAYS, EVERYWHERE, fill, FOLDER, FOR, JOURNAL, journalDate, questions, templateFor, templateUses, weekName, WEEKS } from './templates.ts';
 import { MapView } from './map.ts';
-import { renderMarkdown } from './markdown.ts';
+import { renderMarkdown, tablesIn } from './markdown.ts';
+import { clashDialog, replaceDialog } from './notes.ts';
 import { readItems, recogniseBoard } from './ocr.ts';
 import { closePdfs, importPdf, renderPdf } from './pdf.ts';
 import { confirmBox, lockScreen, modal, settings, syncNow, type SettingsHooks } from './settings.ts';
 import { exportPDF, exportSVG, svgToPNG } from './export.ts';
 import { INKS, thumbnail } from './render.ts';
-import { emptyBoard, type Board, type Index, type Item, type NoteInfo, type Rev, type Task } from './types.ts';
+import { blankTable, gridEditor } from './table.ts';
+import { emptyBoard, type Board, type Index, type Item, type NoteInfo, type Replace, type Rev, type Task } from './types.ts';
 
 type Mode = 'page' | 'both' | 'canvas';
 interface Current { path: string; md: string; board: Board; rev: Rev; mdDirty: boolean; inkDirty: boolean }
 
-let index: Index = { vault: '', encrypted: false, notes: [] };
+let index: Index = { vault: '', encrypted: false, notes: [], clashes: 0 };
+const keys = new Keys(localStorage);
 let cur: Current | null = null;
 let mode: Mode = (localStorage.getItem('inkmap.mode') as Mode) || 'canvas';
 let reading = localStorage.getItem('inkmap.reading') !== '0';
-let screen: 'note' | 'map' | 'tasks' = 'note';
+let screen: 'note' | 'map' | 'tasks' | 'journal' = 'note';
 let hasModel = false;
 let filter: { tag?: string; q?: string } = {};
 let hits: { path: string; snippet: string }[] = [];
@@ -45,7 +54,7 @@ function applyTheme() {
   for (const [k, v] of Object.entries(INKS)) root.style.setProperty(`--c-${k}`, v[dark ? 1 : 0]);
 }
 applyTheme();
-const rethemed = () => { applyTheme(); board.retheme(); map.retheme(); drawPage(); };
+const rethemed = () => { applyTheme(); board.retheme(); map.retheme(); drawPage(); plugins.retheme(); if (screen === 'journal') journalView.show(...journalArgs()); };
 media.addEventListener('change', () => rethemed());
 
 // ---- shared rendering --------------------------------------------------------
@@ -59,9 +68,9 @@ async function thumb(target: string, w = 236, hh = 130): Promise<HTMLCanvasEleme
   else await Promise.all(n.board.items.filter(i => i.t === 'image').slice(0, 12).map(async i => { const im = new Image(); im.src = '/vault/' + i.src; await im.decode().then(() => pics.set(i.id, im)).catch(() => {}); }));
   return thumbnail(n.board, n.md, w, hh, pics);
 }
-const render = (md: string, check?: (n: number) => void, resized?: () => void) => renderMarkdown(md, {
+const render = (md: string, check?: (n: number) => void, resized?: () => void, table?: (n: number) => void) => renderMarkdown(md, {
   exists: t => !!resolve(t), open: t => openTarget(t), tag: t => { filter = { tag: t }; search.value = ''; showSide(true); drawSide(); },
-  embed: t => thumb(t, 560, 300).catch(() => null), check, resized });
+  embed: t => thumb(t, 560, 300).catch(() => null), check, resized, table, block: (l, c) => plugins.block(l, c) });
 
 // ---- saving ------------------------------------------------------------------
 let timer = 0, saving: Promise<void> | null = null;
@@ -86,7 +95,7 @@ async function flush(): Promise<void> {
         const copy = r.conflict;
         toast(`“${baseName(n.path)}” was changed by another program. Your version was saved as “${baseName(copy)}”.`, { label: 'Open mine', run: () => openTarget(copy) });
         await refresh(); show(await api.read(n.path));
-      } else refreshSoon();
+      } else { refreshSoon(); plugins.event('save', n.path); }
     } catch (e) {
       n.mdDirty ||= md !== undefined; n.inkDirty ||= ink !== undefined;
       status.textContent = 'Not saved. Retrying…';
@@ -131,7 +140,8 @@ function show(n: { path: string; md: string; board: Board; rev: Rev }) {
   editor.load(n.md);
   // load() may place the page on the canvas; that alone is not an edit.
   board.load(n.path, n.board, n.md); status.textContent = '';
-  drawPage(); drawSide(); drawPanel();
+  drawPage(); drawSide(); drawPanel(); drawTags();
+  plugins.event('open', n.path);
 }
 async function openNote(path: string) {
   board.finishEditing();
@@ -153,14 +163,22 @@ async function make(path: string, o: { md?: string; board?: Board; unique?: bool
   await refresh(); show(n);
 }
 const newNote = run(async (folder?: string) => {
-  const f = folder ?? (cur ? folderOf(cur.path) : '');
+  let f = folder ?? (cur ? folderOf(cur.path) : '');
+  // Templates and journal days are made in their own way, so do not add there by accident.
+  if (folder === undefined && (f === JOURNAL || (f + '/').startsWith(FOLDER))) f = '';
+  const t = (f + '/').startsWith(FOLDER) ? null : templateFor(f, templates());
+  if (t) { await fromTemplate(t, f); return; }
   await make((f ? f + '/' : '') + 'Untitled', { unique: true });
   title.focus(); title.select();
 });
-const journal = run(async () => {
-  const d = new Date(), day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, p = `Journal/${day}`;
-  if (info(p)) await openNote(p); else await make(p, { board: { ...emptyBoard(), paper: 'lines' } });
-});
+/** Open a journal note, starting it from the template set for days or weeks. */
+async function openDay(date: Date, week = false) {
+  const name = week ? weekName(date) : dayName(date), p = `${JOURNAL}/${name}`;
+  if (info(p)) { await openNote(p); return; }
+  const t = templateFor(week ? WEEKS : DAYS, templates());
+  if (t) await fromTemplate(t, JOURNAL, name, date); else await make(p, { board: { ...emptyBoard(), paper: 'lines' } });
+}
+const journal = run(() => openDay(new Date()));
 async function rename(to: string) {
   const n = cur;
   if (!n || to === n.path) return;
@@ -277,6 +295,12 @@ const board = new BoardView({
     try { const t = await readItems(items); if (!t) toast('No writing was recognised.'); return t || null; } catch (e) { console.error(e); toast('The handwriting could not be read.'); return null; }
   },
   placeName: () => ask({ title: 'Name this spot', placeholder: 'For example: Budget sketch' }),
+  keys,
+  table: text => {
+    if (text === undefined) return gridEditor(blankTable(), 'New table');
+    const { src, tables: [t, more] } = tablesIn(text);
+    return t && !more && !src.slice(0, t.at).trim() && !src.slice(t.end).trim() ? gridEditor(t, 'Table', true) : undefined;
+  },
   render: md => render(md, undefined, () => board.remeasure()), thumb: t => thumb(t).catch(() => null),
 });
 const editor = new Editor({
@@ -291,13 +315,43 @@ const openMap = run(async () => { board.finishEditing(); await flush(); const [,
 const pageBody = h('div', { cls: 'page-body' });
 const page = h('section', { cls: 'page', 'aria-label': 'Page' }, pageBody);
 function drawPage() {
+  drawTags();
   if (!cur || screen !== 'note' || mode === 'canvas') return;
   readBtn.textContent = reading ? 'Edit' : 'Done';
   if (!reading) { pageBody.replaceChildren(editor.view.dom); editor.view.requestMeasure(); return; }
-  const view = cur.md.trim() ? render(cur.md, n => { if (!cur) return; cur.md = toggleTask(cur.md, n); cur.mdDirty = true; editor.load(cur.md); board.setDoc(cur.md); drawPage(); touch(); })
+  const view = pageText(cur.md).trim() ? render(cur.md, n => { if (cur) setMd(toggleTask(cur.md, n)); }, undefined, n => run(editTable)(n))
     : h('button', { type: 'button', cls: 'empty', onclick: () => setReading(false) }, 'Nothing typed yet. Click to write.');
   view.addEventListener('dblclick', e => { if (!(e.target as HTMLElement).closest('a,input')) setReading(false); });
   pageBody.replaceChildren(view);
+}
+function setMd(md: string) { if (!cur) return; cur.md = md; cur.mdDirty = true; editor.load(md); board.setDoc(md); drawPage(); touch(); }
+/** Edit a table in the text through the grid. */
+async function editTable(n: number) {
+  const c = cur, was = c?.md ?? '', { src, tables } = tablesIn(was), t = tables[n];
+  if (!t) return;
+  const out = await gridEditor(t, 'Table', true);
+  if (out === false && cur === c) { setReading(false); return; }
+  if (!out) return;
+  if (cur !== c || cur?.md !== was) { toast('The page changed meanwhile, so the table was not saved.'); return; }
+  setMd(src.slice(0, t.at) + out + src.slice(t.end));
+}
+/** Add Markdown at the cursor, or at the end when the page is not being edited. */
+function addText(text: string) {
+  if (!cur) return;
+  if (mode !== 'canvas' && !reading) editor.block(text); else setMd(cur.md.trim() ? `${cur.md.trimEnd()}\n\n${text}\n` : text + '\n');
+}
+async function insertTable() {
+  const c = cur;
+  if (!c || screen !== 'note') return;
+  if (mode === 'canvas') { await board.addTable(); return; }
+  if (!reading) {
+    // With the cursor in a table, edit that one.
+    const was = editor.text, at = editor.cursor, t = tablesIn(was).tables.find(t => at >= t.at && at <= t.end), out = await gridEditor(t ?? blankTable(), t ? 'Table' : 'New table');
+    if (out && cur === c && editor.text === was) editor.block(out, t?.at, t?.end);
+    return;
+  }
+  const out = await gridEditor(blankTable(), 'New table');
+  if (out && cur === c) addText(out);
 }
 function setReading(v: boolean) { reading = v; localStorage.setItem('inkmap.reading', v ? '1' : '0'); drawPage(); if (!v) editor.view.focus(); }
 function setMode(m: Mode) { board.finishEditing(); mode = m; localStorage.setItem('inkmap.mode', m); screen = 'note'; layout(); drawPage(); drawSide(); }
@@ -305,8 +359,33 @@ function setMode(m: Mode) { board.finishEditing(); mode = m; localStorage.setIte
 const title = h('input', { cls: 'title', 'aria-label': 'Note name', spellcheck: 'false',
   onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') title.blur(); if (e.key === 'Escape') { title.value = baseName(cur?.path ?? ''); title.blur(); } },
   onblur: () => { const v = title.value.trim(), f = cur ? folderOf(cur.path) : ''; if (!v && cur) title.value = baseName(cur.path); else if (cur && v !== baseName(cur.path)) run(rename)((f ? f + '/' : '') + v); } });
-const crumb = h('span', { cls: 'crumb' });
-const readBtn = h('button', { type: 'button', cls: 'txt read', title: 'Edit or read (Ctrl+E)', onclick: () => setReading(!reading) }, 'Edit');
+const crumb = h('span', { cls: 'crumb' }), tagRow = h('div', { cls: 'tag-row' }), days = h('div', { cls: 'days' });
+/** Tags of the open note, and arrows between journal notes. */
+function drawTags() {
+  const c = cur;
+  if (!c) { tagRow.replaceChildren(); days.replaceChildren(); return; }
+  const own = frontTags(c.md), low = new Set(own.map(t => t.toLowerCase())), typed = parseTags(pageText(c.md)).filter(t => !low.has(t));
+  const show = (t: string) => { filter = { tag: t.toLowerCase() }; search.value = ''; showSide(true); drawSide(); };
+  tagRow.replaceChildren(...own.map(t => h('span', {}, h('button', { type: 'button', onclick: () => show(t) }, '#' + t), h('button', { type: 'button', cls: 'x', title: `Remove #${t}`, 'aria-label': `Remove #${t}`, onclick: () => setTags(own.filter(x => x !== t)) }, '×'))),
+    ...typed.map(t => h('span', {}, h('button', { type: 'button', onclick: () => show(t) }, '#' + t))), iconBtn('tag', 'Add or remove a tag', () => editTags()));
+  const at = journalDate(c.path), same = at && index.notes.map(n => n.path).filter(p => journalDate(p) && baseName(p).includes('W') === baseName(c.path).includes('W')).sort();
+  const go = (p: string | undefined, icon: string, label: string) => iconBtn(icon, p ? `${label}: ${baseName(p)}` : label, () => run(openNote)(p!), { disabled: !p });
+  days.replaceChildren(...(same ? [go(same.filter(p => p < c.path).at(-1), 'prev', 'Earlier'), go(same.find(p => p > c.path), 'next', 'Later'), iconBtn('calendar', 'Journal calendar', () => openJournal(at!))] : []));
+}
+function setTags(tags: string[]) { if (cur) setMd(setFrontList(cur.md, 'tags', tags)); }
+const editTags = run(async () => {
+  const c = cur;
+  if (!c) return;
+  const own = frontTags(c.md), has = (t: string) => own.some(o => o.toLowerCase() === t.toLowerCase());
+  const t = await ask({ title: 'Add or remove a tag', placeholder: 'Tag, such as work/plans', choices: q => {
+    const tag = cleanTag(q), known = tagCounts().map(x => x[0]).filter(x => !has(x));
+    const list = [...own, ...known].filter(x => !q || fuzzy(q.replace(/^#/, ''), x) > 0).map(x => ({ label: '#' + x, value: x, hint: has(x) ? 'Remove' : '' }));
+    // A tag typed in full comes first, so Enter adds it.
+    return tag && !list.some(x => x.value.toLowerCase() === tag.toLowerCase()) ? [{ label: `Add #${tag}`, value: tag }, ...list] : list;
+  } });
+  if (t && cur === c) setTags(has(t) ? own.filter(o => o.toLowerCase() !== t.toLowerCase()) : [...own, t]);
+});
+const readBtn = h('button', { type: 'button', cls: 'txt read', title: 'Edit or read' + keys.hint('page'), onclick: () => setReading(!reading) }, 'Edit');
 const seg = h('div', { cls: 'seg', role: 'group', 'aria-label': 'View' }, ...(['page', 'both', 'canvas'] as Mode[]).map(m => h('button', { type: 'button', 'data-m': m, onclick: () => setMode(m) }, { page: 'Page', both: 'Both', canvas: 'Canvas' }[m])));
 const panel = h('aside', { cls: 'panel', 'aria-label': 'Links' });
 let panelOpen = localStorage.getItem('inkmap.panel') === '1';
@@ -315,8 +394,10 @@ function noteMenu(at: HTMLElement) {
   if (!cur) return;
   menu(at, [
     { label: 'Move or rename…', icon: 'note', run: run(async () => { const v = await ask({ title: 'Move or rename', value: cur!.path, placeholder: 'Notebook/Name', ok: 'Move' }); if (v) await rename(v); }) },
+    { label: 'Insert table…', icon: 'table', run: run(insertTable) },
     { label: 'Version history…', icon: 'history', run: run(versions) },
-    { label: 'New note from this template', icon: 'template', run: run(() => fromTemplate(cur!.path)) },
+    { label: 'Tags…', icon: 'tag', run: () => editTags() },
+    ...(cur.path.startsWith(FOLDER) ? [{ label: 'New note from this template', icon: 'template', run: run(() => fromTemplate(cur!.path)) }, { label: 'Use for new notes in…', icon: 'template', run: run(assignTemplate) }] : []),
     { label: 'Export canvas as PDF', icon: 'doc', run: run(() => exportCanvas('pdf')) }, { label: 'Export canvas as PNG', icon: 'image', run: run(() => exportCanvas('png')) }, { label: 'Export canvas as SVG', icon: 'shape', run: run(() => exportCanvas('svg')) },
     { label: 'Print page or save as PDF', icon: 'doc', run: () => { setMode('page'); setReading(true); setTimeout(print, 100); } },
     { label: 'Move to trash', icon: 'trash', run: trash },
@@ -336,19 +417,61 @@ async function exportCanvas(kind: 'png' | 'svg' | 'pdf') {
 }
 
 // ---- templates, history, trash, tasks ------------------------------------------------
-const FOLDER = 'Templates/';
-const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-async function fromTemplate(path: string) {
-  const name = await ask({ title: `New note from “${baseName(path)}”`, value: today(), placeholder: 'Note name', ok: 'Create' });
+const today = () => dayName(new Date());
+const templates = () => index.notes.filter(n => n.path.startsWith(FOLDER)).map(n => ({ path: n.path, uses: n.uses ?? [] }));
+/** Fill in a template, asking its questions first. Null if the user stops. */
+async function filled(path: string, title: string, date: Date): Promise<{ md: string; board: Board } | null> {
+  const t = await api.read(path), md = setFrontList(t.md, FOR, []), answers = new Map<string, string>();
+  for (const q of questions([md, ...t.board.items.map(i => (i.t === 'card' ? i.text : ''))].join('\n'))) { const a = await ask({ title: q, ok: 'Next' }); if (a === null) return null; answers.set(q, a); }
+  const put = (s: string) => fill(s, { title, date, answers });
+  return { md: put(md), board: { ...t.board, ocr: undefined, items: t.board.items.map(i => (i.t === 'card' ? { ...i, text: put(i.text) } : i)) } };
+}
+async function fromTemplate(path: string, folder = '', name?: string, day?: Date) {
+  name ??= (await ask({ title: `New note from “${baseName(path)}”`, value: folder ? '' : today(), placeholder: 'Note name', ok: 'Create' })) ?? undefined;
   if (!name) return;
   board.finishEditing(); await flush();
-  const t = await api.read(path), fill = (s: string) => s.replace(/\{\{\s*(date|time|title)\s*\}\}/gi, (_, k) => ({ date: today(), time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), title: baseName(name) })[k.toLowerCase() as 'date']);
-  await make(name, { md: fill(t.md), board: { ...t.board, ocr: undefined, items: t.board.items.map(i => (i.t === 'card' ? { ...i, text: fill(i.text) } : i)) } });
+  const now = new Date(), date = day ? new Date(day.getFullYear(), day.getMonth(), day.getDate(), now.getHours(), now.getMinutes()) : now, t = await filled(path, baseName(name), date);
+  if (t) await make((folder && !name.includes('/') ? folder + '/' : '') + name, t);
 }
+/** Add a template's text and drawing to the open note. */
+async function insertTemplate() {
+  const c = cur, all = templates();
+  if (!c) return;
+  const p = await ask({ title: 'Insert a template', choices: q => all.filter(t => !q || fuzzy(q, baseName(t.path)) > 0).map(t => ({ label: baseName(t.path), value: t.path })) });
+  if (!p) return;
+  const t = await filled(p, baseName(c.path), new Date());
+  if (!t || cur !== c) return;
+  if (pageText(t.md).trim()) addText(pageText(t.md).trim());
+  board.place(t.board.items);
+}
+async function saveTemplate() {
+  if (!cur) return;
+  const name = await ask({ title: 'Save as a template', value: baseName(cur.path), ok: 'Save' });
+  if (!name) return;
+  await flush();
+  await api.create(FOLDER + name, { md: cur.md, board: { ...cur.board, ocr: undefined }, unique: true });
+  await refresh(); toast(`“${name}” is now a template.`, { label: 'Open', run: () => openTarget(FOLDER + name) });
+}
+/** Choose which new notes start from the open template. */
+async function assignTemplate() {
+  const c = cur;
+  if (!c) return;
+  const folders = new Set<string>();
+  for (const n of index.notes) if (!n.path.startsWith(FOLDER)) for (let f = folderOf(n.path); f; f = folderOf(f)) if (f !== JOURNAL) folders.add(f);
+  const uses = templateUses(c.md), all: [string, string][] = [[DAYS, 'Journal days'], [WEEKS, 'Journal weeks'], [EVERYWHERE, 'All notebooks without their own template'], ...[...folders].sort().map((f): [string, string] => [f, f])];
+  const has = (v: string) => uses.some(u => u.toLowerCase() === v.toLowerCase());
+  const v = await ask({ title: 'New notes that start from this template', choices: q => all.filter(x => !q || fuzzy(q, x[1]) > 0).map(([value, label]) => ({ label, value, hint: has(value) ? 'On. Choose to turn off' : '' })) });
+  if (!v || cur !== c) return;
+  setMd(setFrontList(c.md, FOR, has(v) ? uses.filter(u => u.toLowerCase() !== v.toLowerCase()) : [...uses, v]));
+  await flush(); await refresh();
+  toast(has(v) ? 'This template is no longer used there.' : 'New notes there now start from this template.');
+}
+const useName = (u: string) => ({ [EVERYWHERE]: 'all notebooks' })[u] ?? u;
 function newMenu(at: HTMLElement) {
-  const all = index.notes.filter(n => n.path.startsWith(FOLDER));
-  menu(at, [...all.map(n => ({ label: baseName(n.path), icon: 'template', run: run(() => fromTemplate(n.path)) })),
-    { label: all.length ? 'Add a template' : 'Create your first template', icon: 'plus', run: run(async () => { await make(FOLDER + 'Template', { unique: true, md: all.length ? '' : '# {{title}}\n\n{{date}} {{time}}\n\n- [ ] ' }); toast('Notes in the Templates folder are templates. {{title}}, {{date}} and {{time}} are filled in.'); }) }]);
+  const all = templates();
+  menu(at, [...all.map(n => ({ label: baseName(n.path) + (n.uses.length ? ` (${n.uses.map(useName).join(', ')})` : ''), icon: 'template', run: run(() => fromTemplate(n.path)) })),
+    ...(cur && all.length ? [{ label: 'Insert into this note…', icon: 'keep', run: run(insertTemplate) }] : []), ...(cur ? [{ label: 'Save this note as a template…', icon: 'copy', run: run(saveTemplate) }] : []),
+    { label: all.length ? 'Add a template' : 'Create your first template', icon: 'plus', run: run(async () => { await make(FOLDER + 'Template', { unique: true, md: all.length ? '' : '# {{title}}\n\n{{date}} {{time}}\n\n- [ ] ' }); toast('Notes in the Templates folder are templates. {{title}}, {{date}}, {{time}} and {{prompt:Question}} are filled in.'); }) }]);
 }
 async function versions() {
   if (!cur) return;
@@ -390,16 +513,56 @@ function taskRow(t: Task) {
   }) });
   return h('div', { cls: 'task-row' }, box, text, t.due && h('time', {}, t.due), h('button', { type: 'button', cls: 'txt', onclick: () => run(openNote)(t.path) }, baseName(t.path)));
 }
+// ---- journal, plugins, commands --------------------------------------------------------------
+const journalView = new JournalView({ open: d => run(openDay)(d), openWeek: d => run(openDay)(d, true), thumb: p => thumb(p, 150, 92) });
+let dueDays = new Map<string, number>();
+const journalArgs = (): [string[], Map<string, number>] => [index.notes.map(n => n.path).filter(journalDate), dueDays];
+const openJournal = run(async (at?: Date) => {
+  board.finishEditing(); await flush();
+  const [tasks] = await Promise.all([api.tasks(), refresh()]);
+  dueDays = new Map(); for (const t of tasks) if (!t.done && t.due && !t.path.startsWith(FOLDER)) dueDays.set(t.due, (dueDays.get(t.due) ?? 0) + 1);
+  screen = 'journal'; layout(); journalView.show(...journalArgs(), at ?? new Date()); drawSide();
+  if (innerWidth < 800) showSide(false);
+});
+const plugins = new PluginHost({
+  notes: () => index.notes, current: () => cur?.path ?? null, before: () => hooks.flush(), after: () => reload(), open: p => { if (info(p)) run(openNote)(p); },
+  insert: md => { if (!cur) throw new Error('No note is open'); addText(md); }, place: items => { if (!cur) throw new Error('No note is open'); if (mode === 'page') setMode('both'); board.place(items); },
+  changed: () => { drawPage(); board.rerender(); },
+});
+const talk = new AssistantPanel({
+  note: () => (cur && screen === 'note' ? cur.path : ''), before: () => hooks.flush(), after: () => reload(), fail,
+  render: md => renderMarkdown(md, { closed: true, exists: t => !!resolve(t), open: t => { if (resolve(t)) openTarget(t); else toast('There is no such note.'); }, tag: t => { filter = { tag: t }; search.value = ''; showSide(true); drawSide(); }, embed: t => thumb(t, 280, 160).catch(() => null) }),
+  settings: () => openSettings('.ai-set'), toggled: on => aiBtn.setAttribute('aria-pressed', String(on)),
+});
+const goes: Partial<Record<ActionId, () => void>> = {
+  switcher: () => switcher(), commands: () => openCommands(), map: () => openMap(), new: () => newNote(), tasks: () => openTasks(), today: () => journal(), journal: () => openJournal(), tag: () => editTags(), assistant: () => talk.toggle(),
+  replace: () => openReplace(), table: run(insertTable), lock: () => { if (index.encrypted) run(hooks.lock)(); }, page: () => { if (mode === 'canvas') setMode('page'); setReading(!reading); },
+};
+const openCommands = run(async () => {
+  const all: { label: string; hint?: string; run: () => void }[] = [
+    ...plugins.commands(), ...ACTIONS.filter(a => goes[a.id] && a.id !== 'commands' && (a.id !== 'lock' || index.encrypted)).map(a => ({ label: a.label, hint: keys.get(a.id), run: goes[a.id]! })),
+    ...templates().map(t => ({ label: `New note from “${baseName(t.path)}”`, hint: 'Template', run: run(() => fromTemplate(t.path)) })),
+    ...(cur ? [{ label: 'Insert a template', run: run(insertTemplate) }, { label: 'Save this note as a template', run: run(saveTemplate) }, { label: 'Version history', run: run(versions) }] : []),
+    ...(cur?.path.startsWith(FOLDER) ? [{ label: 'Use this template for new notes in…', run: run(assignTemplate) }] : []),
+    { label: 'Settings', run: () => openSettings() }, { label: 'Sync now', run: run(async () => { if ((await api.status()).sync) await syncNow(hooks); else openSettings(); }) }, { label: 'Trash', run: () => openTrash() },
+  ];
+  const v = await ask({ title: 'All commands', placeholder: 'Find a command', choices: q => (q ? all.map((a, i) => ({ a, i, s: fuzzy(q, a.label) })).filter(x => x.s > 0).sort((x, y) => y.s - x.s) : all.map((a, i) => ({ a, i }))).map(({ a, i }) => ({ label: a.label, hint: a.hint, value: String(i) })) });
+  if (v) all[Number(v)].run();
+});
 const openTasks = run(async () => { board.finishEditing(); await flush(); await drawTasks(); screen = 'tasks'; layout(); drawSide(); });
 
 // ---- settings and locking ---------------------------------------------------------------
 let locked: HTMLElement | null = null;
+/** Writing that could not be saved before the vault locked. It is saved after unlocking. */
+let unsaved: Current | null = null;
 function showLock() {
   if (locked) return;
+  board.finishEditing();
+  if (dirty()) unsaved = cur;
   clearTimeout(timer); clearTimeout(readTimer);
-  cur = null; index = { vault: '', encrypted: true, notes: [] }; hits = []; filter = {}; search.value = '';
+  cur = null; index = { vault: '', encrypted: true, notes: [], clashes: 0 }; hits = []; filter = {}; search.value = '';
   // Clear what was on screen, not just cover it.
-  editor.load(''); board.load('', emptyBoard(), ''); pageBody.replaceChildren(); panel.replaceChildren(); tasksEl.replaceChildren(); map.show([], {}, ''); closePdfs();
+  editor.load(''); board.load('', emptyBoard(), ''); pageBody.replaceChildren(); panel.replaceChildren(); tasksEl.replaceChildren(); map.show([], {}, ''); journalView.clear(); plugins.stop(); talk.forget(); drawTags(); closePdfs();
   title.value = ''; crumb.textContent = ''; document.title = 'InkMap'; document.querySelectorAll('dialog').forEach(d => d.remove());
   screen = 'note'; layout(); drawSide();
   locked = lockScreen(async () => { locked?.remove(); locked = null; await start(); });
@@ -423,9 +586,31 @@ const hooks: SettingsHooks = {
     await reload();
     if (cur) named(cur.path);
   },
+  replugged: () => plugins.start(), retrained: () => talk.restart(),
+  keys, rekeyed: () => { board.relabel(); readBtn.title = 'Edit or read' + keys.hint('page'); },
   reading: { on: readingOn, set: v => { localStorage.setItem('inkmap.read', v ? '1' : '0'); void api.status().then(s => { hasModel = s.model; readSoon(0); }); }, all: readAll },
 };
-const openSettings = run(async () => { await settings(hooks); });
+const openSettings = run(async (at?: string) => { await settings(hooks, at); });
+const editing = { before: () => hooks.flush(), after: () => reload() };
+const openReplace = (o: Partial<Replace> = {}) => run(() => replaceDialog(o, editing))();
+const openClashes = run(() => clashDialog({ ...editing, view: n => h('div', {}, n.board.items.length ? thumbnail(n.board, n.md, 420, 240) : '', n.md && render(n.md)) }));
+
+// The server locks an unused vault. Tell it about use that needs no request, such as reading.
+let lastUse = Date.now(), lastPing = 0;
+presence.away = () => Date.now() - lastUse > 60_000;
+const used = () => {
+  const now = lastUse = Date.now();
+  if (!index.encrypted || locked || now - lastPing < 30_000) return;
+  lastPing = now; void api.ping().then(async () => { if ((await api.status()).state === 'locked') showLock(); }).catch(() => {});
+};
+for (const k of ['pointerdown', 'pointermove', 'keydown', 'wheel']) addEventListener(k, used, { capture: true, passive: true });
+setInterval(() => void (async () => {
+  const idle = Date.now() - lastUse;
+  if (!index.encrypted || locked || idle < 20_000) return;
+  const s = await api.status();
+  if (s.state === 'locked') showLock();
+  else if (s.autoLock && idle > s.autoLock * 60_000 - 30_000) { board.finishEditing(); await flush(); }
+})().catch(() => {}), 10_000);
 
 // ---- sidebar -----------------------------------------------------------------------
 const tagCounts = () => { const m = new Map<string, number>(); for (const n of index.notes) for (const t of n.tags) m.set(t, (m.get(t) ?? 0) + 1); return [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])); };
@@ -438,12 +623,15 @@ const search = h('input', { type: 'search', placeholder: 'Search notes', 'aria-l
 const tree = h('nav', { cls: 'tree', 'aria-label': 'Notes' }), tags = h('div', { cls: 'tags' });
 const mapBtn = h('button', { type: 'button', cls: 'nav', onclick: () => (screen === 'map' && cur ? (screen = 'note', layout(), drawPage(), drawSide()) : openMap()) }, icon('map'), 'Map');
 const tasksBtn = h('button', { type: 'button', cls: 'nav', onclick: () => openTasks() }, icon('tasks'), 'Tasks');
+const calBtn = iconBtn('calendar', 'Journal calendar', () => openJournal());
+const aiBtn = h('button', { type: 'button', cls: 'nav', title: 'Ask about your notes' + keys.hint('assistant'), onclick: () => talk.toggle() }, icon('ai'), 'Assistant');
+const clashBtn = h('button', { type: 'button', cls: 'nav clash', onclick: () => openClashes() });
 const side = h('aside', { cls: 'side', 'aria-label': 'Sidebar' },
   h('div', { cls: 'brand' }, h('img', { src: '/icon.svg', alt: '', width: '26', height: '26' }), h('b', {}, 'InkMap'), iconBtn('theme', 'Light or dark', () => { localStorage.setItem('inkmap.theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); rethemed(); })),
   h('div', { cls: 'nav-row' }, h('button', { type: 'button', cls: 'nav new', onclick: () => newNote() }, icon('plus'), 'New note'), iconBtn('template', 'New from a template', e => newMenu(e.currentTarget as HTMLElement))),
-  mapBtn, h('button', { type: 'button', cls: 'nav', onclick: () => journal() }, icon('journal'), 'Today'), tasksBtn,
-  h('div', { cls: 'search' }, icon('search'), search), tree, tags,
-  h('div', { cls: 'foot' }, iconBtn('gear', 'Settings: handwriting, encryption, sync', () => openSettings()), iconBtn('sync', 'Sync now', run(async () => { if ((await api.status()).sync) await syncNow(hooks); else openSettings(); })), iconBtn('trash', 'Trash', () => openTrash())));
+  mapBtn, h('div', { cls: 'nav-row' }, h('button', { type: 'button', cls: 'nav', onclick: () => journal() }, icon('journal'), 'Today'), calBtn), tasksBtn, aiBtn,
+  h('div', { cls: 'search-row' }, h('div', { cls: 'search' }, icon('search'), search), iconBtn('replace', 'Find and replace in all notes', () => openReplace({ find: search.value.trim() }))), clashBtn, tree, tags,
+  h('div', { cls: 'foot' }, iconBtn('command', 'All commands' + keys.hint('commands'), () => openCommands()), iconBtn('gear', 'Settings: handwriting, encryption, sync, assistant, plugins, shortcuts', () => openSettings()), iconBtn('sync', 'Sync now', run(async () => { if ((await api.status()).sync) await syncNow(hooks); else openSettings(); })), iconBtn('trash', 'Trash', () => openTrash())));
 function showSide(v: boolean) { document.body.classList.toggle('side-off', !v); localStorage.setItem('inkmap.side', v ? '1' : '0'); }
 
 function row(path: string, depth = 0, snippet = '') {
@@ -456,10 +644,11 @@ function row(path: string, depth = 0, snippet = '') {
   return b;
 }
 function drawSide() {
-  mapBtn.setAttribute('aria-pressed', String(screen === 'map')); tasksBtn.setAttribute('aria-pressed', String(screen === 'tasks'));
+  calBtn.setAttribute('aria-pressed', String(screen === 'journal')); mapBtn.setAttribute('aria-pressed', String(screen === 'map')); tasksBtn.setAttribute('aria-pressed', String(screen === 'tasks'));
   const top = tree.scrollTop;
+  clashBtn.hidden = !index.clashes; clashBtn.replaceChildren(icon('warn'), `${index.clashes} conflicting ${index.clashes === 1 ? 'copy' : 'copies'}`);
   if (filter.q) tree.replaceChildren(...(hits.length ? hits.map(x => row(x.path, 0, x.snippet || folderOf(x.path))) : [h('p', { cls: 'muted' }, hasModel ? 'No notes match.' : 'No notes match. To search handwriting, set it up in Settings.')]));
-  else if (filter.tag) tree.replaceChildren(h('button', { type: 'button', cls: 'nav', onclick: () => { filter = {}; drawSide(); } }, `#${filter.tag}  ×`), ...index.notes.filter(n => n.tags.includes(filter.tag!)).map(n => row(n.path)));
+  else if (filter.tag) tree.replaceChildren(h('button', { type: 'button', cls: 'nav', onclick: () => { filter = {}; drawSide(); } }, `#${filter.tag}  ×`), h('button', { type: 'button', cls: 'nav', onclick: () => openReplace({ kind: 'tag', find: filter.tag, to: filter.tag }) }, icon('replace'), 'Rename this tag…'), ...index.notes.filter(n => n.tags.some(t => underTag(t, filter.tag!))).map(n => row(n.path)));
   else {
     const out: HTMLElement[] = [];
     const walk = (dir: string, depth: number) => {
@@ -476,7 +665,11 @@ function drawSide() {
     walk('', 0); tree.replaceChildren(...out);
   }
   tree.scrollTop = top;
-  tags.replaceChildren(...tagCounts().slice(0, 24).map(([t, n]) => h('button', { type: 'button', 'aria-pressed': String(filter.tag === t), onclick: () => { filter = filter.tag === t ? {} : { tag: t }; search.value = ''; drawSide(); } }, `#${t}`, h('small', {}, ` ${n}`))));
+  // Top-level tags, or the tags directly below the chosen one.
+  const under = filter.tag ? filter.tag + '/' : '', level = new Map<string, number>();
+  for (const n of index.notes) for (const t of new Set(n.tags.filter(t => t.startsWith(under)).map(t => under + t.slice(under.length).split('/')[0]))) level.set(t, (level.get(t) ?? 0) + 1);
+  const chip = (t: string, label: string, n: number | null) => h('button', { type: 'button', 'aria-pressed': String(filter.tag === t), onclick: () => { filter = { tag: t }; search.value = ''; drawSide(); } }, label, n !== null && h('small', {}, ` ${n}`));
+  tags.replaceChildren(...(filter.tag?.includes('/') ? [chip(folderOf(filter.tag), `‹ #${folderOf(filter.tag)}`, null)] : []), ...[...level].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 60).map(([t, n]) => chip(t, `#${t}`, n)));
 }
 function drawPanel() {
   if (!cur || !panelOpen) return;
@@ -491,13 +684,13 @@ function drawPanel() {
 const linksBtn = iconBtn('links', 'Links and backlinks', () => { panelOpen = !panelOpen; localStorage.setItem('inkmap.panel', panelOpen ? '1' : '0'); layout(); drawPanel(); });
 const blank = h('div', { cls: 'blank' }, h('p', {}, 'No note is open.'), h('button', { type: 'button', cls: 'primary', onclick: () => newNote('') }, 'New note'));
 const head = h('header', { cls: 'head' }, iconBtn('menu', 'Show or hide the sidebar', () => showSide(document.body.classList.contains('side-off'))),
-  h('div', { cls: 'names' }, crumb, title), status, readBtn, seg, linksBtn, iconBtn('more', 'Note actions', e => noteMenu(e.currentTarget as HTMLElement)));
-const mainEl = h('main', {}, page, board.el, map.el, tasksEl, blank, panel);
+  h('div', { cls: 'names' }, crumb, title, days), tagRow, status, readBtn, seg, linksBtn, iconBtn('more', 'Note actions', e => noteMenu(e.currentTarget as HTMLElement)));
+const mainEl = h('main', {}, page, board.el, map.el, tasksEl, journalView.el, blank, panel, plugins.el, talk.el);
 document.getElementById('app')!.append(side, h('div', { cls: 'work' }, head, mainEl));
 function layout() {
   const note = screen === 'note' && !!cur;
   page.hidden = !note || mode === 'canvas'; board.el.hidden = !note || mode === 'page';
-  map.el.hidden = screen !== 'map'; tasksEl.hidden = screen !== 'tasks'; blank.hidden = screen !== 'note' || !!cur; panel.hidden = !note || !panelOpen;
+  map.el.hidden = screen !== 'map'; tasksEl.hidden = screen !== 'tasks'; journalView.el.hidden = screen !== 'journal'; blank.hidden = screen !== 'note' || !!cur; panel.hidden = !note || !panelOpen;
   head.classList.toggle('bare', !note); readBtn.hidden = !note || mode === 'canvas';
   linksBtn.setAttribute('aria-pressed', String(panelOpen));
   for (const b of seg.children) b.setAttribute('aria-pressed', String((b as HTMLElement).dataset.m === mode));
@@ -507,11 +700,10 @@ const onBoard = () => screen === 'note' && !!cur && mode !== 'page' && !document
 addEventListener('keydown', e => {
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
   if (locked || document.querySelector('dialog[open]')) return;
-  if (mod && (k === 'k' || k === 'p')) { e.preventDefault(); switcher(); return; }
-  if (mod && k === 'e') { e.preventDefault(); if (mode === 'canvas') setMode('page'); setReading(!reading); return; }
-  if (mod && k === 'm') { e.preventDefault(); openMap(); return; }
   if (mod && k === 's') { e.preventDefault(); board.finishEditing(); run(flush)(); return; }
-  if (e.altKey && k === 'n') { e.preventDefault(); newNote(); return; }
+  const act = keys.action(e), go = act && goes[act];
+  if (go) { e.preventDefault(); if (!e.repeat) go(); return; }
+  if (!act && mod && k === 'p') { e.preventDefault(); switcher(); return; }
   if (typing(e) || !onBoard()) return;
   // Space must still press a focused button.
   if (e.key === ' ' && (e.target as HTMLElement).closest('button')) return;
@@ -530,9 +722,16 @@ async function start() {
   const st = await api.status();
   hasModel = st.model;
   if (st.state === 'locked') { showLock(); return; }
+  if (unsaved) {
+    const u = unsaved, r = await api.save(u.path, u.rev, u.mdDirty ? u.md : undefined, u.inkDirty ? u.board : undefined);
+    unsaved = null;
+    if (r.conflict) toast(`Your last changes were saved as “${baseName(r.conflict)}”.`);
+  }
   await refresh();
   const want = [history.state?.note, decodeURIComponent(location.hash.slice(1)), memory().getItem('inkmap.last') ?? '', 'Welcome'].find(p => p && info(p)) ?? index.notes[0]?.path;
   if (want) await openNote(want);
   await document.fonts.ready; board.remeasure(); readSoon();
+  await plugins.start();
+  talk.start();
 }
 run(start)();

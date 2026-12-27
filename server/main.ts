@@ -7,7 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { seed } from './seed.ts';
 import { fetchModel, modelFile, modelReady } from './model.ts';
+import { Ai } from './ai.ts';
+import { Assistant } from './assistant.ts';
+import { Idle } from './idle.ts';
+import { frame, Plugins } from './plugins.ts';
 import { Sync } from './sync.ts';
+import { Tools } from './tools.ts';
 import { Vault, VaultError } from './vault.ts';
 
 const { values: opt } = parseArgs({ options: {
@@ -23,6 +28,12 @@ await fs.mkdir(vault.root, { recursive: true });
 if (!opt['no-examples'] && (await vault.state()) === 'plain') await seed(vault);
 const sync = new Sync(vault);
 await sync.load();
+const ai = new Ai(), assistant = new Assistant(ai, vault);
+const idle = new Idle(vault, () => !!sync.state()?.running || assistant.working);
+await idle.load();
+const plugins = new Plugins();
+// Leave through 'exit', which also ends a model server that InkMap started.
+for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, () => process.exit(0));
 const pdfjs = path.join(path.dirname(fileURLToPath(import.meta.resolve('pdfjs-dist/package.json'))));
 
 /** With --lan every device needs this key; it changes at each start. */
@@ -57,6 +68,11 @@ async function api(req: http.IncomingMessage, url: URL): Promise<unknown> {
   const route = `${req.method} ${url.pathname}`;
   // A custom header forces a CORS preflight, so other websites cannot write to the vault.
   if (req.method !== 'GET' && req.headers['x-inkmap'] !== '1') throw new VaultError(403, 'Forbidden');
+  await idle.check();
+  // The conversation quotes notes, so it must not outlive the lock.
+  if (!assistant.empty && (await vault.state()) === 'locked') await assistant.clear();
+  // Asking whether the vault is open must not keep it open, nor must work done while nobody is there.
+  if (route !== 'GET /api/status' && !req.headers['x-inkmap-background']) idle.touch();
   if (route === 'POST /api/pdftext') { await vault.addPdfText(q('src'), (await body(req)).toString('utf8')); return {}; }
   if (route === 'POST /api/asset') return { src: await vault.addAsset(req.headers['content-type'] ?? '', await body(req)) };
   let b: any = {};
@@ -74,6 +90,37 @@ async function api(req: http.IncomingMessage, url: URL): Promise<unknown> {
     case 'PUT /api/note': return vault.save(b.path, b.rev ?? {}, b.md, b.board);
     case 'POST /api/rename': return vault.rename(b.from, b.to);
     case 'POST /api/trash': await vault.trash(b.path); return {};
+    case 'POST /api/ping': return {};
+    case 'POST /api/replace': return vault.replace({ find: String(b.find ?? ''), to: String(b.to ?? ''), kind: b.kind === 'tag' ? 'tag' : 'text', matchCase: b.matchCase === true, word: b.word === true }, Array.isArray(b.paths) ? b.paths : undefined);
+    case 'GET /api/plugins': return { dir: plugins.dir, list: await plugins.list() };
+    case 'PUT /api/plugin': await plugins.set(String(b.id), b.on === true); return {};
+    case 'GET /api/plugin-code': return { code: await plugins.code(q('id')) };
+    case 'GET /api/plugin-data': return { data: await vault.pluginData(q('id')) };
+    case 'PUT /api/plugin-data': await vault.savePluginData(String(b.id), b.data); return {};
+    case 'GET /api/ai': return ai.shown();
+    case 'PUT /api/ai': {
+      // These settings can start a program, so other devices may not change them.
+      if (!/^(::ffff:)?127\.|^::1$/.test(req.socket.remoteAddress ?? '')) throw new VaultError(403, 'Change this on the computer where InkMap runs');
+      await ai.save(b); await assistant.clear(); return ai.shown();
+    }
+    case 'GET /api/ai/models': return ai.listed();
+    case 'GET /api/ai/nearby': return ai.nearby();
+    case 'POST /api/ai/test': return ai.test();
+    case 'GET /api/skills': return (await new Tools(vault).skills()).map(({ name, about, own }) => ({ name, about, own }));
+    case 'GET /api/assistant': return assistant.poll(Number(q('since')) || 0);
+    case 'POST /api/assistant/ask': await assistant.ask(String(b.text ?? ''), typeof b.note === 'string' ? b.note : ''); return {};
+    case 'POST /api/assistant/stop': assistant.stop(); return {};
+    case 'POST /api/assistant/clear': await assistant.clear(); return {};
+    case 'POST /api/assistant/undo': return assistant.undo();
+    case 'POST /api/tool': {
+      if (b.vault !== vault.root) throw new VaultError(409, `InkMap has another vault open: ${vault.root}`);
+      // Reports a locked vault with its own status.
+      await vault.index();
+      return new Tools(vault).call(String(b.name), b.args);
+    }
+    case 'GET /api/clashes': return vault.clashes();
+    case 'GET /api/clash': return vault.clashed(q('file'));
+    case 'POST /api/settle': return vault.settle(b.file, b.how);
     case 'GET /api/map': return vault.layout();
     case 'GET /api/tasks': return vault.tasks();
     case 'GET /api/versions': return vault.versions(q('path'));
@@ -82,12 +129,15 @@ async function api(req: http.IncomingMessage, url: URL): Promise<unknown> {
     case 'GET /api/trash': return vault.trashed();
     case 'POST /api/restore': return { path: await vault.restore(b) };
     case 'POST /api/empty-trash': return { count: await vault.emptyTrash() };
-    case 'GET /api/status': return { vault: vault.root, state: await vault.state(), model: await modelReady(), sync: sync.state() };
+    case 'GET /api/status': return { vault: vault.root, state: await vault.state(), model: await modelReady(), sync: sync.state(), recovery: !!(await vault.keyFile())?.recovery, autoLock: idle.minutes };
     case 'POST /api/unlock': await vault.unlock(String(b.password)); return {};
-    case 'POST /api/lock': vault.forget(); return {};
+    case 'POST /api/lock': vault.forget(); await assistant.clear(); return {};
     case 'POST /api/encrypt': await vault.encrypt(b.password); await sync.forgetBase(); return {};
     case 'POST /api/decrypt': await vault.decrypt(b.password); return {};
     case 'POST /api/password': await vault.changePassword(b.old, b.password); return {};
+    case 'POST /api/recovery': return { code: await vault.newRecovery(String(b.password)) };
+    case 'POST /api/recover': await vault.recover(String(b.code), b.password); return {};
+    case 'PUT /api/autolock': await idle.set(b.minutes); return {};
     case 'POST /api/model': await fetchModel(); return {};
     case 'PUT /api/sync': await sync.configure(b); return {};
     case 'POST /api/sync': return sync.run(b.confirm === true);
@@ -120,6 +170,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method !== 'GET') throw new VaultError(405, 'Method not allowed');
     const p = decodeURIComponent(url.pathname);
+    if (p === '/plugin-frame') {
+      const f = frame();
+      res.writeHead(200, { 'content-type': MIME.html, 'content-security-policy': f.csp, 'cache-control': 'no-store' }).end(f.html);
+      return;
+    }
     if (p.startsWith('/vault/')) {
       const ext = /\.(png|jpe?g|webp|gif|avif|svg|pdf)$/i.exec(p)?.[1].toLowerCase(), data = ext && (await vault.asset(p.slice(7)));
       if (!data) throw new VaultError(404, 'Not found');

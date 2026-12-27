@@ -1,8 +1,9 @@
-import type { Board, Task } from './types.ts';
+import type { Board, Replace, Task } from './types.ts';
 
 // Group 1 swallows code so links and tags inside it are ignored.
+// Inside a table the bar before a link's alias is written \|.
 const CODE = '(```[\\s\\S]*?(?:```|$)|`[^`\\n]*`)';
-const wiki = () => new RegExp(`${CODE}|(!?)\\[\\[([^\\[\\]|#\\n]+)(#[^\\[\\]|\\n]*)?(\\|[^\\[\\]\\n]*)?\\]\\]`, 'g');
+const wiki = () => new RegExp(`${CODE}|(!?)\\[\\[([^\\[\\]|#\\\\\\n]+)(#[^\\[\\]|\\\\\\n]*)?(\\\\?\\|[^\\[\\]\\n]*)?\\]\\]`, 'g');
 const IMAGE = /\.(png|jpe?g|gif|webp|avif|svg)$/i;
 
 export const isImage = (s: string) => IMAGE.test(s);
@@ -15,9 +16,33 @@ export function parseLinks(md: string): string[] {
   return [...out];
 }
 
+/** Properties at the top of a page, between two lines of dashes. */
+export const FRONT = /^---\r?\n(?:[\s\S]*?\r?\n)?---[^\S\n]*(?:\r?\n|$)/;
+export const pageText = (md: string) => md.replace(FRONT, '');
+const property = (key: string) => new RegExp(`^${key}[^\\S\\n]*:(.*(?:\\n[^\\S\\n]*-[^\\S\\n]+.*)*)(?:\\n|$)`, 'im');
+/** Read a list property written as `a, b`, `[a, b]` or one `- a` per line. */
+export function frontList(md: string, key: string): string[] {
+  // Leave the closing dashes out, or they would read as one more entry.
+  const v = property(key).exec((FRONT.exec(md)?.[0] ?? '').replace(/---\s*$/, ''))?.[1];
+  if (!v) return [];
+  const [head, ...more] = v.split('\n'), items = more.length ? more.map(l => l.replace(/^\s*-\s+/, '')) : head.trim().replace(/^\[|\]$/g, '').match(/"(?:\\.|[^"\\])*"|'[^']*'|[^,]+/g) ?? [];
+  return items.map(s => { s = s.trim(); if (/^".*"$/.test(s)) try { return String(JSON.parse(s)); } catch { /* keep as written */ } return s.replace(/^'(.*)'$/, '$1'); }).filter(s => s.trim());
+}
+/** Set a list property; an empty list removes it, and the block too once nothing is left. */
+export function setFrontList(md: string, key: string, list: string[]): string {
+  const front = FRONT.exec(md)?.[0], body = front ? md.slice(front.length) : md, inner = (front ?? '').replace(/^---\r?\n/, '').replace(/---\s*$/, '');
+  const line = list.length ? `${key}: [${list.map(s => (/^[\p{L}\p{N}_/][\p{L}\p{N}_/ -]*$/u.test(s) ? s : JSON.stringify(s))).join(', ')}]\n` : '';
+  const next = property(key).test(inner) ? inner.replace(property(key), () => line) : inner + line;
+  return (next.trim() ? `---\n${next}---\n` : '') + body;
+}
+/** Tags kept in a page's properties, so a purely handwritten note can have some. */
+export const frontTags = (md: string) => frontList(md, 'tags').flatMap(t => cleanTag(t) ?? []);
+/** True if `tag` is `want` or lies below it. */
+export const underTag = (tag: string, want: string) => tag === want || tag.startsWith(want + '/');
+
 export function parseTags(md: string): string[] {
-  const text = md.replace(new RegExp(CODE, 'g'), ' ');
-  const out = new Set<string>();
+  const text = pageText(md).replace(new RegExp(CODE, 'g'), ' ');
+  const out = new Set(frontTags(md).map(t => t.toLowerCase()));
   for (const m of text.matchAll(/(?:^|\s)#([\p{L}\p{N}_/-]*\p{L}[\p{L}\p{N}_/-]*)/gu)) out.add(m[1].toLowerCase());
   return [...out];
 }
@@ -95,4 +120,40 @@ export function parseTasks(md: string, path = ''): Task[] {
 export function toggleTask(md: string, n: number): string {
   let at = -1;
   return md.replace(TASK(), (all, code, head, mark, tail, text) => (code !== undefined || ++at !== n ? all : head + (mark === ' ' ? 'x' : ' ') + tail + text));
+}
+
+const TAG = '\\p{L}\\p{N}_/-';
+export const cleanTag = (s: string) => { const t = s.trim().replace(/^#/, ''); return /^[\p{L}\p{N}_/-]*\p{L}[\p{L}\p{N}_/-]*$/u.test(t) ? t : null; };
+export interface Replaced { text: string; count: number; at: number; len: number }
+/**
+ * Build a function that replaces in one text. Note links and addresses are left alone, since
+ * changing them would break them. Renaming a tag also renames the tags below it.
+ */
+export function replacer(o: Replace): (s: string) => Replaced {
+  const quote = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+  let re: RegExp, to = o.to, front = (s: string): Replaced => ({ text: s, count: 0, at: -1, len: 0 });
+  if (o.kind === 'tag') {
+    const from = cleanTag(o.find), next = cleanTag(o.to);
+    if (!from || !next) throw new Error('Tags can contain letters, numbers, _, - and /');
+    re = new RegExp(`${CODE}|(?<=^|\\s)#${quote(from)}(?=$|/|[^${TAG}])`, 'giu'); to = '#' + next;
+    front = s => {
+      const all = frontTags(s), low = from.toLowerCase(), hits = all.filter(t => underTag(t.toLowerCase(), low));
+      if (!hits.length) return { text: s, count: 0, at: -1, len: 0 };
+      const at = s.toLowerCase().indexOf(low);
+      return { text: setFrontList(s, 'tags', [...new Set(all.map(t => (hits.includes(t) ? next + t.slice(from.length) : t)))]), count: hits.length, at, len: from.length };
+    };
+  } else {
+    if (!o.find) throw new Error('Type what to find');
+    const q = quote(o.find);
+    re = new RegExp(`(\\[\\[[^\\[\\]|#\\n]+|\\]\\([^)\\n]*\\))|${o.word ? `(?<![\\p{L}\\p{N}_])${q}(?![\\p{L}\\p{N}_])` : q}`, o.matchCase ? 'gu' : 'giu');
+  }
+  return s => {
+    let { text, count, at, len } = front(s);
+    text = text.replace(re, (all: string, kept: string | undefined, pos: number) => {
+      if (kept !== undefined) return all;
+      if (!count++) { at = pos; len = all.length; }
+      return to;
+    });
+    return { text, count, at, len };
+  };
 }

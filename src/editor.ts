@@ -62,5 +62,18 @@ export class Editor {
     this.make = doc => EditorState.create({ doc, extensions: ext });
     this.view = new EditorView({ state: this.make('') });
   }
+  get text() { return this.view.state.doc.toString(); }
+  get cursor() { return this.view.state.selection.main.head; }
+  /** Put a block at the cursor's line, with empty lines around it, or in place of `from`-`to`. */
+  block(text: string, from?: number, to?: number) {
+    const doc = this.view.state.doc;
+    if (from === undefined) {
+      const l = doc.lineAt(this.cursor), blank = !l.text.trim(), prev = l.number > 1 && doc.line(l.number - 1).text.trim(), next = l.number < doc.lines && doc.line(l.number + 1).text.trim();
+      from = blank ? l.from : l.to; to = l.to;
+      text = (blank ? (prev ? '\n' : '') : '\n\n') + text + (next ? '\n' : '');
+    }
+    this.view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, scrollIntoView: true });
+    this.view.focus();
+  }
   load(md: string) { this.view.setState(this.make(md)); }
 }

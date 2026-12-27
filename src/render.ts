@@ -1,3 +1,4 @@
+import { pageText } from './links.ts';
 import { arrowHead, bounds, contains, edgeCurve, isBox, outline, overlaps, pathData, shapePath, union } from './ink.ts';
 import type { Board, Box, Item } from './types.ts';
 
@@ -106,7 +107,7 @@ export function thumbnail(board: Board, text: string, w: number, h: number, pics
   if (!box) {
     ctx.fillStyle = ink; ctx.globalAlpha = 0.75;
     ctx.font = '11px "Literata Variable", serif';
-    lines(ctx, text, 12, 10, w - 24, h - 24, 11);
+    lines(ctx, pageText(text), 12, 10, w - 24, h - 24, 11);
     return cv;
   }
   const z = Math.min((w - 16) / box.w, (h - 16) / box.h, 1.2);

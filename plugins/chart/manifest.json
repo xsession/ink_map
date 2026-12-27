@@ -1,0 +1,6 @@
+{
+  "name": "Bar chart",
+  "version": "1.0.0",
+  "description": "Draws a chart from a code block named chart, with one “Label: number” on each line.",
+  "permissions": []
+}

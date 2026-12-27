@@ -1,11 +1,13 @@
-import type { Board, Hit, Index, MapLayout, NoteData, Rev, Status, SyncResult, Task, Trashed, Version } from './types.ts';
+import type { AiShown, Board, Change, Clash, Hit, Index, MapLayout, ModelRow, NoteData, PluginInfo, Replace, Rev, Settle, Skill, Status, SyncResult, Talk, Task, Trashed, Version } from './types.ts';
 
 export class ApiError extends Error { status: number; constructor(status: number, m: string) { super(m); this.status = status; } }
 
+/** Tells the server when nobody is using InkMap, so such requests do not keep a vault unlocked. */
+export const presence = { away: () => false };
 async function call<T>(method: string, url: string, body?: unknown, keepalive = false): Promise<T> {
   const raw = body instanceof Blob;
   const res = await fetch(url, {
-    method, keepalive, headers: { 'x-inkmap': '1', 'content-type': raw ? body.type : 'application/json' },
+    method, keepalive, headers: { 'x-inkmap': '1', ...(presence.away() && { 'x-inkmap-background': '1' }), 'content-type': raw ? body.type : 'application/json' },
     body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
   }).catch(() => { throw new ApiError(0, 'InkMap’s server is not running'); });
   const data = await res.json().catch(() => ({}));
@@ -37,6 +39,30 @@ export const api = {
   encrypt: (password: string) => call('POST', '/api/encrypt', { password }),
   decrypt: (password: string) => call('POST', '/api/decrypt', { password }),
   password: (old: string, password: string) => call('POST', '/api/password', { old, password }),
+  recovery: (password: string) => call<{ code: string }>('POST', '/api/recovery', { password }),
+  recover: (code: string, password: string) => call('POST', '/api/recover', { code, password }),
+  autoLock: (minutes: number) => call('PUT', '/api/autolock', { minutes }),
+  ping: () => call('POST', '/api/ping', {}),
+  /** Without `paths` this only lists what would change. */
+  replace: (o: Replace, paths?: string[]) => call<Change[]>('POST', '/api/replace', { ...o, paths }),
+  plugins: () => call<{ dir: string; list: PluginInfo[] }>('GET', '/api/plugins'),
+  setPlugin: (id: string, on: boolean) => call('PUT', '/api/plugin', { id, on }),
+  pluginCode: (id: string) => call<{ code: string }>('GET', `/api/plugin-code?id=${q(id)}`),
+  pluginData: (id: string) => call<{ data: unknown }>('GET', `/api/plugin-data?id=${q(id)}`),
+  savePluginData: (id: string, data: unknown) => call('PUT', '/api/plugin-data', { id, data }),
+  ai: () => call<AiShown>('GET', '/api/ai'),
+  setAi: (o: Record<string, unknown>) => call<AiShown>('PUT', '/api/ai', o),
+  aiModels: () => call<ModelRow[]>('GET', '/api/ai/models'),
+  aiNearby: () => call<string[]>('GET', '/api/ai/nearby'),
+  aiTest: () => call<{ seconds: number; note: string }>('POST', '/api/ai/test', {}),
+  skills: () => call<Skill[]>('GET', '/api/skills'),
+  talk: (since: number) => call<Talk>('GET', `/api/assistant?since=${since}`),
+  askAssistant: (text: string, note?: string) => call('POST', '/api/assistant/ask', { text, note }),
+  assistant: (what: 'stop' | 'clear') => call('POST', `/api/assistant/${what}`, {}),
+  undoAssistant: () => call<{ undone: number; kept: string[] }>('POST', '/api/assistant/undo', {}),
+  clashes: () => call<Clash[]>('GET', '/api/clashes'),
+  clash: (file: string) => call<{ md: string; board: Board }>('GET', `/api/clash?file=${q(file)}`),
+  settle: (file: string, how: Settle) => call<{ path: string }>('POST', '/api/settle', { file, how }),
   fetchModel: () => call('POST', '/api/model', {}),
   setSync: (o: { url: string; user: string; pass: string; auto: boolean }) => call('PUT', '/api/sync', o),
   sync: (confirm = false) => call<SyncResult>('POST', '/api/sync', { confirm }),

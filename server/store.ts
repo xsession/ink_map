@@ -15,6 +15,17 @@ export interface Store {
   /** Does nothing when `from` is missing. */
   rename(from: string, to: string): Promise<void>;
   remove(rel: string): Promise<void>;
+  /** Copies Syncthing set aside after a conflict. */
+  copies(): Promise<Copy[]>;
+  readCopy(c: Copy): Promise<Buffer>;
+  dropCopy(c: Copy): Promise<void>;
+}
+/** `file` is where the copy is on disk, `rel` the file it is a copy of. */
+export interface Copy { file: string; rel: string; at: string }
+const COPY = /^(.+)\.sync-conflict-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)\d\d-[A-Z0-9]+(\.[^./]+)$/;
+export function parseCopy(file: string): Copy | null {
+  const m = COPY.exec(file);
+  return m && { file, rel: m[1] + m[7], at: `${m[2]}-${m[3]}-${m[4]} ${m[5]}:${m[6]}` };
 }
 
 const missing = (e: NodeJS.ErrnoException) => { if (e.code === 'ENOENT') return null; throw e; };
@@ -68,6 +79,9 @@ export class PlainStore implements Store {
     await fs.rename(a, b);
   }
   async remove(rel: string) { await fs.rm(await this.abs(rel), { force: true }); }
+  async copies() { return (await this.list()).flatMap(e => parseCopy(e.rel) ?? []); }
+  async readCopy(c: Copy) { const d = await this.read(c.file); if (!d) throw new VaultError(404, 'That copy is gone'); return d; }
+  async dropCopy(c: Copy) { await this.remove(c.file); }
 }
 
 // ---- encryption ---------------------------------------------------------------
@@ -94,24 +108,42 @@ function gcmOpen(key: Buffer, nonce: Buffer, aad: Buffer, data: Buffer) {
 const fileKey = (key: Buffer, salt: Buffer) => Buffer.from(hkdfSync('sha256', key, salt, 'inkmap file v1', 32));
 const aad = (id: string, part: string) => Buffer.from(`inkmap:${id}:${part}`);
 
-export interface KeyFile { v: 1; id: string; kdf: { name: 'scrypt'; N: number; r: number; p: number; salt: string }; wrapped: string; migrating?: boolean }
-function kdf(password: string, k: KeyFile['kdf']): Promise<Buffer> {
+interface Wrapped { kdf: { name: 'scrypt'; N: number; r: number; p: number; salt: string }; wrapped: string }
+/** `recovery` holds the same vault key again, wrapped by the recovery key. */
+export interface KeyFile extends Wrapped { v: 1; id: string; recovery?: Wrapped; migrating?: boolean }
+function kdf(password: string, k: Wrapped['kdf']): Promise<Buffer> {
   // Limits stop a tampered key file from exhausting memory or weakening the hash.
   if (k?.name !== 'scrypt' || !(k.N >= 2 ** 17 && k.N <= 2 ** 20) || k.r !== 8 || !(k.p >= 1 && k.p <= 4)) throw new VaultError(422, 'The vault’s key file is damaged');
   return new Promise((ok, no) => scryptCb(password.normalize('NFKC'), Buffer.from(k.salt, 'base64'), 32, { N: k.N, r: k.r, p: k.p, maxmem: 256 * k.N * k.r },
     (e, key) => (e ? no(e) : ok(key))));
 }
+async function wrap(key: Buffer, secret: string, id: string, part: string): Promise<Wrapped> {
+  const k: Wrapped['kdf'] = { name: 'scrypt', N: 2 ** 17, r: 8, p: 1, salt: randomBytes(16).toString('base64') }, nonce = randomBytes(12);
+  return { kdf: k, wrapped: Buffer.concat([nonce, gcmSeal(await kdf(secret, k), nonce, aad(id, part), key)]).toString('base64') };
+}
+async function unwrap(f: Wrapped, secret: string, id: string, part: string, wrong: string): Promise<Buffer> {
+  const w = Buffer.from(f.wrapped, 'base64'), pk = await kdf(secret, f.kdf);
+  try { return gcmOpen(pk, w.subarray(0, 12), aad(id, part), w.subarray(12)); }
+  catch { throw new VaultError(403, wrong); }
+}
 export async function wrapKey(key: Buffer, password: string, id = randomBytes(8).toString('hex')): Promise<KeyFile> {
   if (typeof password !== 'string' || [...password].length < 8) throw new VaultError(400, 'Use at least 8 characters');
-  const k: KeyFile['kdf'] = { name: 'scrypt', N: 2 ** 17, r: 8, p: 1, salt: randomBytes(16).toString('base64') };
-  const nonce = randomBytes(12);
-  return { v: 1, id, kdf: k, wrapped: Buffer.concat([nonce, gcmSeal(await kdf(password, k), nonce, aad(id, 'key'), key)]).toString('base64') };
+  return { v: 1, id, ...(await wrap(key, password, id, 'key')) };
 }
-export async function unwrapKey(f: KeyFile, password: string): Promise<Buffer> {
-  const w = Buffer.from(f.wrapped, 'base64'), pk = await kdf(String(password), f.kdf);
-  try { return gcmOpen(pk, w.subarray(0, 12), aad(f.id, 'key'), w.subarray(12)); }
-  catch { throw new VaultError(403, 'Wrong password'); }
+export const unwrapKey = (f: KeyFile, password: string) => unwrap(f, String(password), f.id, 'key', 'Wrong password');
+
+// No I, L, O or U, so a key copied by hand is hard to misread.
+const LETTERS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const plainCode = (s: string) => String(s).toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/[^0-9A-Z]/g, '');
+/** A new random recovery key (125 bits) and the vault key wrapped by it. */
+export async function makeRecovery(key: Buffer, id: string): Promise<{ code: string; recovery: Wrapped }> {
+  const raw = [...randomBytes(25)].map(b => LETTERS[b & 31]).join('');
+  return { code: raw.match(/.{5}/g)!.join('-'), recovery: await wrap(key, raw, id, 'recovery') };
 }
+export const openRecovery = (f: KeyFile, code: string) => {
+  if (!f.recovery) throw new VaultError(400, 'This vault has no recovery key');
+  return unwrap(f.recovery, plainCode(code), f.id, 'recovery', 'Wrong recovery key');
+};
 
 interface Known { rel: string; name: string; stamp: string; mtime: number }
 export class SecretStore implements Store {
@@ -186,4 +218,20 @@ export class SecretStore implements Store {
     const id = this.find(rel);
     if (id) { await this.disk.remove(SecretStore.file(id)); this.files.delete(id); }
   }
+  async copies() {
+    const out: Copy[] = [];
+    for (const e of await this.disk.list('data')) {
+      const c = parseCopy(e.rel), id = c && SecretStore.idOf(c.rel);
+      if (!c || !id) continue;
+      try { out.push({ ...c, rel: this.open(id, (await this.disk.read(c.file))!, true).name }); }
+      catch { console.error(`Skipped a damaged file: ${c.file}`); }
+    }
+    return out;
+  }
+  async readCopy(c: Copy) {
+    const raw = await this.disk.read(c.file);
+    if (!raw) throw new VaultError(404, 'That copy is gone');
+    return this.open(SecretStore.idOf(parseCopy(c.file)!.rel)!, raw).data;
+  }
+  async dropCopy(c: Copy) { await this.disk.remove(c.file); }
 }

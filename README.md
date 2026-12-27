@@ -51,8 +51,8 @@ you trust.
 - Drag a note from the sidebar onto the canvas to place it there.
 - `![[Note]]` on a page shows that note's drawing. `$x^2$` and `$$…$$` are formulas.
 - `- [ ] call Anna @2027-01-31` is a task with a due date. **Tasks** lists all open ones.
-- Notes in the `Templates` folder are templates. `{{title}}`, `{{date}}` and `{{time}}`
-  are filled in.
+- Tables on a page or card have an *Edit table* grid. You can paste cells from a spreadsheet.
+- **Alt+P** lists every command. Settings → Shortcuts changes the keys.
 
 | Key | Action | Key | Action |
 | --- | --- | --- | --- |
@@ -62,6 +62,30 @@ you trust.
 | 1–6 | Saved pens | Ctrl+E | Edit or read the page |
 | Space+drag | Move around | Ctrl+Z / Ctrl+Shift+Z | Undo, redo on the canvas |
 | Ctrl+wheel | Zoom | 0 | Fit everything |
+| Alt+P | All commands | Alt+A | Assistant |
+| Ctrl+Shift+F | Find and replace in all notes | Alt+T | Insert a table |
+
+### Tags, templates and journal
+
+- Write `#work/plans` in the text, or use the tag button above a note, which also works for purely handwritten
+  notes. `#work` finds `#work/plans` too. Choose a tag in the sidebar to rename it everywhere.
+- Notes in the `Templates` folder are templates, drawings included. In the note menu, *Use for new notes in…* makes a
+  notebook, or your journal days or weeks, start from one.
+- These are filled in: `{{title}}`, `{{date}}`, `{{date:D MMMM YYYY}}`, `{{time}}`, `{{weekday}}`, `{{week}}`, `{{yesterday}}`,
+  `{{tomorrow}}` and `{{prompt:Your question}}`, which asks you.
+- **Today** opens the note of the day. The calendar beside it shows each day as a picture of its note, with the number of
+  tasks due. Click a week number for a weekly note.
+
+### Assistant, skills and MCP
+
+The assistant (Alt+A) answers from your notes, and can sort, summarise and draw. The model can run on this computer
+with LM Studio, Ollama or llama.cpp, or be Claude. Other AI programs can use your notes through an MCP server.
+See [docs/assistant.md](docs/assistant.md).
+
+### Plugins
+
+Settings → Plugins turns on *Flashcards* (lines written as `question :: answer`) and *Bar chart* (a code block named
+`chart`). [docs/plugins.md](docs/plugins.md) explains how to write one, and what protects you.
 
 ### PDFs
 
@@ -81,7 +105,8 @@ errors. To get text you can edit, select ink and choose *Turn handwriting into t
 Settings → Encryption encrypts notes, drawings, attachments, history and names with
 AES-256-GCM. The key is protected by your password through scrypt.
 
-- **A forgotten password cannot be recovered.**
+- **A forgotten password cannot be recovered**, unless you made a recovery key in Settings and still have it.
+- The vault locks after 15 minutes without use. Settings changes that.
 - It protects the files on disk and on a sync server while the vault is locked. It does
   not protect against someone using your computer while it is unlocked.
 - File sizes, the number of files and change times remain visible.
@@ -101,7 +126,8 @@ To join an encrypted vault from a second computer, start with an empty folder:
 npm start -- --vault /path/to/new-folder --no-examples
 ```
 
-Syncthing and Git also work on the vault folder. Use one method per vault.
+Syncthing and Git also work on the vault folder. Use one method per vault. When Syncthing sets a copy aside because a
+note changed on two devices, the sidebar shows it and lets you keep both, choose one or combine the drawings.
 
 ## Files
 
@@ -109,13 +135,13 @@ Syncthing and Git also work on the vault folder. Use one method per vault.
 Notebook/Note.md         the page
 Notebook/Note.ink.json   the canvas
 assets/                  images and PDFs
-Templates/               templates
+Templates/  Journal/  Skills/   templates, days and weeks, your own skills
 .trash/                  deleted notes
 .inkmap/                 history, map positions, encryption key file
 data/                    everything, when the vault is encrypted
 ```
 
-Sync settings, including the WebDAV password in a file only you can read, and the
+Settings for sync and the assistant, with their password and keys in files only you can read, your plugins and the
 handwriting model are in `~/.local/share/inkmap`.
 
 ## Limits
@@ -123,7 +149,7 @@ handwriting model are in `~/.local/share/inkmap`.
 - Handwriting recognition makes mistakes, more so with joined-up writing. Its makers report
   61% on English handwriting; there is no published figure for Hungarian.
 - Password-protected PDFs have to be saved without the password first.
-- No audio recording, reminders, layers or plugins.
+- No audio recording, reminders or layers. Obsidian plugins do not work.
 
 ## Develop
 
@@ -136,4 +162,5 @@ npm run build   # typecheck and bundle
 
 `server/` is a small Node server that owns the files. In `src/`, `ink.ts`
 is pure geometry, `render.ts` draws, `board.ts` is the canvas, `editor.ts` the page,
-`map.ts` the map, `ocr.ts` and `pdf.ts` handwriting and PDFs, and `main.ts` ties them together.
+`map.ts` the map, `ocr.ts` and `pdf.ts` handwriting and PDFs, and `main.ts` ties them together. `server/tools.ts` has the
+tools that the assistant (`assistant.ts`, `ai.ts`) and the MCP server (`mcp.ts`) share.
