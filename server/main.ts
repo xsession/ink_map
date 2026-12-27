@@ -6,35 +6,41 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { seed } from './seed.ts';
+import { fetchModel, modelFile, modelReady } from './model.ts';
+import { Sync } from './sync.ts';
 import { Vault, VaultError } from './vault.ts';
 
 const { values: opt } = parseArgs({ options: {
   vault: { type: 'string', default: process.env.INKMAP_VAULT ?? path.join(homedir(), 'InkMap') },
   port: { type: 'string', default: process.env.INKMAP_PORT ?? '4747' },
   lan: { type: 'boolean', default: false },
+  'no-examples': { type: 'boolean', default: false },
 } });
 const port = Number(opt.port);
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 const vault = new Vault(opt.vault!);
 await fs.mkdir(vault.root, { recursive: true });
-await seed(vault);
+if (!opt['no-examples'] && (await vault.state()) === 'plain') await seed(vault);
+const sync = new Sync(vault);
+await sync.load();
+const pdfjs = path.join(path.dirname(fileURLToPath(import.meta.resolve('pdfjs-dist/package.json'))));
 
 /** With --lan every device needs this key; it changes at each start. */
 const key = opt.lan ? randomBytes(16).toString('hex') : '';
 const same = (a: string) => a.length === key.length && timingSafeEqual(Buffer.from(a), Buffer.from(key));
 
 const MIME: Record<string, string> = {
-  html: 'text/html; charset=utf-8', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', json: 'application/json',
+  html: 'text/html; charset=utf-8', js: 'text/javascript', mjs: 'text/javascript', wasm: 'application/wasm', pdf: 'application/pdf', css: 'text/css', svg: 'image/svg+xml', json: 'application/json',
   webmanifest: 'application/manifest+json', woff2: 'font/woff2', woff: 'font/woff',
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif',
 };
-const MAX_BODY = 64 * 1024 * 1024;
+const MAX_BODY = 200 * 1024 * 1024;
 
 async function body(req: http.IncomingMessage): Promise<Buffer> {
   const parts: Buffer[] = [];
   let size = 0;
   for await (const c of req) {
-    if ((size += c.length) > MAX_BODY) throw new VaultError(413, 'That is too large (64 MB limit)');
+    if ((size += c.length) > MAX_BODY) throw new VaultError(413, 'That is too large (200 MB limit)');
     parts.push(c);
   }
   return Buffer.concat(parts);
@@ -51,6 +57,7 @@ async function api(req: http.IncomingMessage, url: URL): Promise<unknown> {
   const route = `${req.method} ${url.pathname}`;
   // A custom header forces a CORS preflight, so other websites cannot write to the vault.
   if (req.method !== 'GET' && req.headers['x-inkmap'] !== '1') throw new VaultError(403, 'Forbidden');
+  if (route === 'POST /api/pdftext') { await vault.addPdfText(q('src'), (await body(req)).toString('utf8')); return {}; }
   if (route === 'POST /api/asset') return { src: await vault.addAsset(req.headers['content-type'] ?? '', await body(req)) };
   let b: any = {};
   if (req.method !== 'GET') {
@@ -68,6 +75,23 @@ async function api(req: http.IncomingMessage, url: URL): Promise<unknown> {
     case 'POST /api/rename': return vault.rename(b.from, b.to);
     case 'POST /api/trash': await vault.trash(b.path); return {};
     case 'GET /api/map': return vault.layout();
+    case 'GET /api/tasks': return vault.tasks();
+    case 'GET /api/versions': return vault.versions(q('path'));
+    case 'GET /api/version': return vault.version(q('path'), Number(q('at')));
+    case 'POST /api/revert': return vault.revert(b.path, Number(b.at));
+    case 'GET /api/trash': return vault.trashed();
+    case 'POST /api/restore': return { path: await vault.restore(b) };
+    case 'POST /api/empty-trash': return { count: await vault.emptyTrash() };
+    case 'GET /api/status': return { vault: vault.root, state: await vault.state(), model: await modelReady(), sync: sync.state() };
+    case 'POST /api/unlock': await vault.unlock(String(b.password)); return {};
+    case 'POST /api/lock': vault.forget(); return {};
+    case 'POST /api/encrypt': await vault.encrypt(b.password); await sync.forgetBase(); return {};
+    case 'POST /api/decrypt': await vault.decrypt(b.password); return {};
+    case 'POST /api/password': await vault.changePassword(b.old, b.password); return {};
+    case 'POST /api/model': await fetchModel(); return {};
+    case 'PUT /api/sync': await sync.configure(b); return {};
+    case 'POST /api/sync': return sync.run(b.confirm === true);
+    case 'POST /api/sync-off': await sync.disconnect(); return {};
     case 'PUT /api/map': await vault.saveLayout(b); return {};
   }
   throw new VaultError(404, 'Not found');
@@ -76,7 +100,7 @@ async function api(req: http.IncomingMessage, url: URL): Promise<unknown> {
 const server = http.createServer(async (req, res) => {
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('referrer-policy', 'no-referrer');
-  res.setHeader('content-security-policy', "default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
+  res.setHeader('content-security-policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; object-src 'none'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
   try {
     // Refusing unknown host names stops DNS-rebinding pages from reading notes.
     const host = (req.headers.host ?? '').replace(/:\d+$/, '');
@@ -97,10 +121,15 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== 'GET') throw new VaultError(405, 'Method not allowed');
     const p = decodeURIComponent(url.pathname);
     if (p.startsWith('/vault/')) {
-      if (!/\.(png|jpe?g|webp|gif|avif|svg)$/i.test(p)) throw new VaultError(404, 'Not found');
-      if (/\.svg$/i.test(p)) res.setHeader('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'");
-      return await file(res, await vault.resolve(p.slice(7)), 'private, max-age=3600');
+      const ext = /\.(png|jpe?g|webp|gif|avif|svg|pdf)$/i.exec(p)?.[1].toLowerCase(), data = ext && (await vault.asset(p.slice(7)));
+      if (!data) throw new VaultError(404, 'Not found');
+      if (ext === 'svg') res.setHeader('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'");
+      // Decrypted files must not end up in the browser's disk cache.
+      res.writeHead(200, { 'content-type': MIME[ext!], 'cache-control': vault.secret ? 'no-store' : 'private, max-age=3600' }).end(data);
+      return;
     }
+    if (p.startsWith('/models/')) return await file(res, modelFile(p.slice(8)) ?? '', 'private, max-age=86400');
+    if (/^\/pdfjs\/(cmaps|standard_fonts|wasm|iccs)\/[\w.-]+$/.test(p)) return await file(res, path.join(pdfjs, p.slice(7)), 'public, max-age=86400');
     const abs = path.join(dist, path.normalize(p === '/' ? '/index.html' : p));
     if (!abs.startsWith(dist + path.sep)) throw new VaultError(404, 'Not found');
     await file(res, abs, p.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache');

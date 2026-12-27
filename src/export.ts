@@ -1,0 +1,192 @@
+import literataExt from '@fontsource-variable/literata/files/literata-latin-ext-wght-normal.woff2?url';
+import literata from '@fontsource-variable/literata/files/literata-latin-wght-normal.woff2?url';
+import { arrowHead, bounds, isBox, outline, overlaps, pathData, shapePath } from './ink.ts';
+import { pageMatrix, renderPdf } from './pdf.ts';
+import { contentBox, edgesOf, inkColor, INKS, isDark, themeAt } from './render.ts';
+import type { Board, Box, BoxItem, Item, PdfPage } from './types.ts';
+
+const esc = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+const n = (v: number) => Math.round(v * 100) / 100;
+
+export async function dataURL(url: string): Promise<string> {
+  const b = await (await fetch(url)).blob();
+  return new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result as string); f.onerror = () => no(f.error); f.readAsDataURL(b); });
+}
+
+/** Turn laid-out HTML into plain SVG, so any vector editor can open it. */
+async function flatten(el: HTMLElement, ox: number, oy: number): Promise<string> {
+  const out: string[] = [], o = el.getBoundingClientRect(), g = document.createElement('canvas').getContext('2d')!;
+  const X = (v: number) => n(v - o.left + ox), Y = (v: number) => n(v - o.top + oy);
+  const text = (s: string, r: DOMRect, css: CSSStyleDeclaration, fit = true) => {
+    const size = parseFloat(css.fontSize);
+    g.font = `${css.fontStyle} ${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
+    const m = g.measureText('x'), mid = (r.top + r.bottom) / 2, base = mid + (m.fontBoundingBoxAscent - m.fontBoundingBoxDescent) / 2;
+    const deco = [css.textDecorationLine.includes('underline') && 'underline', css.textDecorationLine.includes('line-through') && 'line-through'].filter(Boolean).join(' ');
+    const family = /mono/i.test(css.fontFamily) ? 'monospace' : /instrument/i.test(css.fontFamily) ? 'sans-serif' : 'Literata, Georgia, serif';
+    out.push(`<text x="${X(r.left)}" y="${Y(base)}" font-family="${family}" font-size="${n(size)}" font-weight="${css.fontWeight}"${css.fontStyle === 'italic' ? ' font-style="italic"' : ''}${deco ? ` text-decoration="${deco}"` : ''} fill="${css.color}"${fit && s.length > 1 ? ` textLength="${n(r.width)}" lengthAdjust="spacingAndGlyphs"` : ''} xml:space="preserve">${esc(s)}</text>`);
+  };
+  const walk = async (node: Node): Promise<void> => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const css = getComputedStyle(node.parentElement!), s = node.nodeValue!, range = document.createRange();
+      // One <text> per visual line: gather characters until the line changes.
+      let from = -1, line: DOMRect | null = null;
+      const flush = (to: number) => {
+        if (from < 0 || !line) return;
+        range.setStart(node, from); range.setEnd(node, to);
+        const t = s.slice(from, to).replace(/\s+/g, ' ');
+        if (t.trim()) text(t.trimEnd(), new DOMRect(line.left, line.top, line.width, line.height), css);
+        from = -1; line = null;
+      };
+      for (let i = 0; i < s.length; i++) {
+        range.setStart(node, i); range.setEnd(node, i + 1);
+        const r = range.getClientRects()[0];
+        if (!r || !r.width) continue;
+        if (line && Math.abs(r.top - line.top) > r.height / 2) flush(i);
+        if (from < 0) { if (!s[i].trim()) continue; from = i; line = new DOMRect(r.left, r.top, r.width, r.height); }
+        else if (s[i].trim()) line!.width = r.right - line!.left;
+      }
+      flush(s.length);
+      return;
+    }
+    if (node instanceof MathMLElement) {
+      const r = node.getBoundingClientRect(), ink = getComputedStyle(node).color;
+      if (node.localName === 'mfrac') { const top = node.firstElementChild!.getBoundingClientRect(), low = node.lastElementChild!.getBoundingClientRect(); out.push(`<rect x="${X(r.left)}" y="${Y((top.bottom + low.top) / 2)}" width="${n(r.width)}" height="1" fill="${ink}"/>`); }
+      if (node.localName === 'msqrt') out.push(`<path d="M${X(r.left)} ${Y(r.top + r.height * 0.6)}l4 0l4 ${n(r.height * 0.35)}L${X(r.left + 12)} ${Y(r.top + 1)}H${X(r.right)}" fill="none" stroke="${ink}"/>`);
+      for (const k of node.childNodes) await walk(k);
+      return;
+    }
+    if (!(node instanceof HTMLElement)) {
+      if (node instanceof SVGElement) {
+        const r = node.getBoundingClientRect(), css = getComputedStyle(node.parentElement!);
+        if (r.width) out.push(`<svg x="${X(r.left)}" y="${Y(r.top)}" width="${n(r.width)}" height="${n(r.height)}" viewBox="${esc(node.getAttribute('viewBox') ?? '0 0 24 24')}" fill="none" stroke="${css.color}" stroke-width="1.7">${[...node.querySelectorAll('path')].map(p => `<path d="${esc(p.getAttribute('d') ?? '')}"/>`).join('')}</svg>`);
+      }
+      return;
+    }
+    const r = node.getBoundingClientRect(), css = getComputedStyle(node), at = `x="${X(r.left)}" y="${Y(r.top)}" width="${n(r.width)}" height="${n(r.height)}"`;
+    if (css.display === 'none' || css.visibility === 'hidden') return;
+    if (node instanceof HTMLInputElement) {
+      out.push(`<rect ${at} rx="3" fill="none" stroke="${css.color}" stroke-width="1.3"/>`);
+      if (node.checked) out.push(`<path d="M${X(r.left + r.width * 0.22)} ${Y(r.top + r.height * 0.52)}l${n(r.width * 0.2)} ${n(r.height * 0.22)}l${n(r.width * 0.38)} ${n(-r.height * 0.46)}" fill="none" stroke="${css.color}" stroke-width="2"/>`);
+      return;
+    }
+    if (node instanceof HTMLImageElement) {
+      const src = node.src.startsWith('data:') ? node.src : new URL(node.src).origin === location.origin ? await dataURL(node.src).catch(() => '') : '';
+      if (src && r.width) out.push(`<image ${at} href="${esc(src)}"/>`);
+      return;
+    }
+    if (node !== el && r.width) {
+      if (css.backgroundColor !== 'rgba(0, 0, 0, 0)') out.push(`<rect ${at} rx="${parseFloat(css.borderTopLeftRadius) || 0}" fill="${css.backgroundColor}"/>`);
+      if (node.matches('td,th')) out.push(`<rect ${at} fill="none" stroke="${css.borderTopColor}"/>`);
+      if (node.matches('blockquote')) out.push(`<rect x="${X(r.left)}" y="${Y(r.top)}" width="3" height="${n(r.height)}" fill="${css.borderLeftColor}"/>`);
+      if (node.matches('hr')) out.push(`<rect x="${X(r.left)}" y="${Y(r.top)}" width="${n(r.width)}" height="1" fill="${css.color}"/>`);
+      if (node.matches('li:not(.task)')) {
+        const list = node.parentElement as HTMLOListElement, mark = list.tagName === 'OL' ? `${(list.start || 1) + [...list.children].indexOf(node)}.` : '•';
+        const h = parseFloat(css.lineHeight) || 24, size = parseFloat(css.fontSize);
+        text(mark, new DOMRect(r.left - size * (mark === '•' ? 0.95 : 0.6 + mark.length * 0.5), r.top, size, h), css, false);
+      }
+    }
+    for (const k of node.childNodes) await walk(k);
+  };
+  await walk(el);
+  return out.join('');
+}
+
+/** Lay boxes out off screen at full size, whatever the canvas is showing. */
+async function boxes(board: Board, live: Map<string, HTMLElement>, dark: boolean): Promise<string> {
+  const host = document.createElement('div'), out: string[] = [];
+  host.style.cssText = 'position:fixed;left:-30000px;top:0;visibility:visible';
+  if (!dark) {
+    for (const [k, v] of Object.entries({ text: '#17203a', muted: '#5a647c', faint: '#8b94a8', line: '#d3d9e0', hover: '#dde3e9', raised: '#ffffff', paper: '#fbfcfa' })) host.style.setProperty(`--${k}`, v);
+    for (const [k, v] of Object.entries(INKS)) host.style.setProperty(`--c-${k}`, v[0]);
+    host.style.color = '#17203a';
+  }
+  document.body.append(host);
+  try {
+    for (const i of board.items) {
+      if (!isBox(i)) continue;
+      const at = `x="${i.x}" y="${i.y}" width="${i.w}" height="${i.h}"`;
+      if (i.t === 'image') { out.push(`<image ${at} preserveAspectRatio="none" href="${esc(await dataURL('/vault/' + i.src).catch(() => ''))}"/>`); continue; }
+      if (i.t === 'pdf') { out.push(`<image ${at} href="${(await renderPdf(i.src, i.page, Math.min(2000, i.w * 2))).toDataURL('image/jpeg', 0.9)}"/>`); continue; }
+      const from = live.get(i.id);
+      if (!from) continue;
+      out.push(`<rect ${at} rx="9" fill="${inkColor(tint(i), dark)}" fill-opacity="0.09"/>`);
+      const el = from.cloneNode(true) as HTMLElement, pics = from.querySelectorAll('canvas');
+      el.querySelectorAll('canvas').forEach((c, k) => { const im = new Image(); im.src = pics[k].toDataURL(); im.style.cssText = 'width:100%;height:100%;object-fit:contain'; c.replaceWith(im); });
+      el.style.cssText = `position:relative;box-sizing:border-box;width:${i.w}px;height:${i.t === 'note' ? i.h + 'px' : 'auto'}`;
+      host.replaceChildren(el);
+      await Promise.all([...el.querySelectorAll('img')].map(im => im.decode().catch(() => {})));
+      out.push(await flatten(el, i.x, i.y));
+    }
+  } finally { host.remove(); }
+  return out.join('');
+}
+const tint = (i: BoxItem) => (i.t === 'card' ? i.c : 'ink');
+
+export async function exportSVG(board: Board, live: Map<string, HTMLElement>, o: { bare?: boolean } = {}): Promise<string> {
+  const box = contentBox(board.items) ?? { x: 0, y: 0, w: 100, h: 100 }, pad = o.bare ? 0 : 24, dark = !o.bare && isDark();
+  const [latin, ext] = await Promise.all([dataURL(literata), dataURL(literataExt)]);
+  const face = (src: string, range: string) => `@font-face{font-family:Literata;font-weight:200 900;src:url(${src}) format('woff2');unicode-range:${range}}`;
+  const out = [await boxes(board, live, dark)], at = themeAt(board.items, dark);
+  for (const marker of [true, false]) for (const i of board.items) {
+    if (i.t === 'stroke' && (i.tool === 'marker') === marker) out.push(`<path d="${pathData(outline(i))}" fill="${inkColor(i.c, at(bounds(i)))}"${marker ? ' fill-opacity="0.38"' : ''}/>`);
+    if (i.t === 'shape' && !marker) out.push(`<path d="${shapePath(i)}" fill="${i.fill ? inkColor(i.c, at(bounds(i))) : 'none'}" fill-opacity="0.18" stroke="${inkColor(i.c, at(bounds(i)))}" stroke-width="${i.sw}" stroke-linecap="round" stroke-linejoin="round"/>`);
+  }
+  for (const { e, d, end, angle } of edgesOf(board.items)) out.push(`<path d="${d}${arrowHead(end[0], end[1], angle, 11)}" fill="none" stroke="${inkColor(e.c, dark)}" stroke-width="2" stroke-linecap="round"/>`);
+  const [x, y, w, h] = [box.x - pad, box.y - pad, box.w + pad * 2, box.h + pad * 2].map(Math.round);
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="${x} ${y} ${w} ${h}"><style>${face(latin, 'U+0-FF,U+2000-206F')}${face(ext, 'U+100-2AF')}</style>${o.bare ? '' : `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${dark ? '#121722' : '#fbfcfa'}"/>`}${out.join('')}</svg>`;
+}
+
+export async function svgToPNG(svg: string, scale = 2): Promise<Blob> {
+  const im = new Image(); im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); await im.decode();
+  const z = Math.min(scale, 8000 / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas');
+  c.width = im.naturalWidth * z; c.height = im.naturalHeight * z;
+  c.getContext('2d')!.drawImage(im, 0, 0, c.width, c.height);
+  return new Promise((ok, no) => c.toBlob(b => (b ? ok(b) : no(new Error('PNG export failed'))), 'image/png'));
+}
+
+/**
+ * PDF with the original pages untouched and ink drawn on top as vectors. Without
+ * imported pages the whole canvas becomes one page. Cards are added as pictures.
+ */
+export async function exportPDF(board: Board, live: Map<string, HTMLElement>): Promise<Blob> {
+  const { PDFDocument, concatTransformationMatrix, popGraphicsState, pushGraphicsState, rgb, LineCapStyle } = await import('@cantoo/pdf-lib');
+  const out = await PDFDocument.create(), pages = board.items.filter((i): i is PdfPage => i.t === 'pdf'), sources = new Map<string, Awaited<ReturnType<typeof PDFDocument.load>>>();
+  const color = (c: string) => { const v = parseInt(inkColor(c, false).slice(1), 16); return rgb((v >> 16) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255); };
+  type Page = ReturnType<typeof out.addPage>;
+  /** `m` maps canvas points relative to `box` to PDF units. */
+  const paint = async (page: Page, items: Item[], box: Box, m: number[]) => {
+    const [a, b, c, d] = m, e = m[4] - a * box.x - c * box.y, f = m[5] - b * box.x - d * box.y;
+    page.pushOperators(pushGraphicsState(), concatTransformationMatrix(a, b, -c, -d, e, f));
+    for (const i of items) if (isBox(i) && i.t !== 'pdf') {
+      const png = await out.embedPng(await (await svgToPNG(await exportSVG({ ...board, items: [i] }, live, { bare: true }), 3)).arrayBuffer());
+      if (i.t !== 'image') page.drawRectangle({ x: i.x, y: -i.y - i.h, width: i.w, height: i.h, color: rgb(1, 1, 1) });
+      page.drawImage(png, { x: i.x, y: -i.y - i.h, width: i.w, height: i.h });
+    }
+    for (const marker of [true, false]) for (const i of items) {
+      if (i.t === 'stroke' && (i.tool === 'marker') === marker) page.drawSvgPath(pathData(outline(i)), { x: 0, y: 0, color: color(i.c), opacity: marker ? 0.38 : 1 });
+      if (i.t === 'shape' && !marker) page.drawSvgPath(shapePath(i), { x: 0, y: 0, borderColor: color(i.c), borderWidth: i.sw, borderLineCap: LineCapStyle.Round, ...(i.fill && { color: color(i.c), opacity: 0.18 }) });
+    }
+    for (const x of edgesOf(board.items)) if (items.includes(x.e)) page.drawSvgPath(x.d + arrowHead(x.end[0], x.end[1], x.angle, 11), { x: 0, y: 0, borderColor: color(x.e.c), borderWidth: 2 });
+    page.pushOperators(popGraphicsState());
+  };
+  // Something lying across two pages is drawn on both.
+  const all = board.items.filter(i => i.t !== 'pdf'), rest = new Set(all);
+  const edgeBoxes = new Map(edgesOf(board.items).map(x => { const X = x.pts.filter((_, k) => k % 2 === 0), Y = x.pts.filter((_, k) => k % 2); return [x.e.id, { x: Math.min(...X), y: Math.min(...Y), w: Math.max(...X) - Math.min(...X) + 1, h: Math.max(...Y) - Math.min(...Y) + 1 }]; }));
+  const boxOf = (i: Item) => (i.t === 'edge' ? edgeBoxes.get(i.id) : bounds(i));
+  for (const p of pages) {
+    let src = sources.get(p.src);
+    if (!src) sources.set(p.src, (src = await PDFDocument.load(await (await fetch('/vault/' + p.src)).arrayBuffer())));
+    const [page] = await out.copyPages(src, [p.page - 1]);
+    out.addPage(page);
+    const on = all.filter(i => { const b = boxOf(i); return b && overlaps(b, p); });
+    await paint(page, on, p, await pageMatrix(p.src, p.page, p.w));
+    for (const i of on) rest.delete(i);
+  }
+  const box = contentBox([...rest]);
+  if (box) {
+    // PDF pages are limited to 14400 units.
+    const z = Math.min(0.75, 14000 / (box.w + 48), 14000 / (box.h + 48)), page = out.addPage([(box.w + 48) * z, (box.h + 48) * z]);
+    await paint(page, [...rest], box, [z, 0, 0, -z, 24 * z, (box.h + 24) * z]);
+  }
+  return new Blob([(await out.save()) as BlobPart], { type: 'application/pdf' });
+}

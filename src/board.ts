@@ -1,9 +1,10 @@
 import { h, icon, iconBtn, menu } from './dom.ts';
 import { bounds, compact, contains, eraseStroke, hit, isBox, lassoed, nearCurve, outline, pathData, recognize, scale, translate, union } from './ink.ts';
-import { contentBox, drawInk, edgesOf, INKS, inkColor, linkGroups } from './render.ts';
-import { emptyBoard, uid, type Board, type Box, type BoxItem, type Item, type Paper, type Shape, type ShapeKind, type Stroke } from './types.ts';
+import type { Imported } from './pdf.ts';
+import { contentBox, drawInk, edgesOf, INKS, inkColor, isDark, linkGroups, themeAt } from './render.ts';
+import { emptyBoard, uid, type Board, type Box, type BoxItem, type Item, type Paper, type PdfPage, type Place, type Shape, type ShapeKind, type Stroke } from './types.ts';
 
-export type Tool = 'select' | 'pen' | 'marker' | 'eraser' | 'shape' | 'card' | 'connect' | 'pan';
+export type Tool = 'select' | 'pen' | 'marker' | 'eraser' | 'shape' | 'card' | 'connect' | 'pan' | 'room';
 export interface Hooks {
   changed(b: Board): void;
   open(target: string): void;
@@ -15,16 +16,22 @@ export interface Hooks {
   upload(f: Blob): Promise<string>;
   render(md: string): HTMLElement;
   thumb(target: string): Promise<HTMLCanvasElement | null>;
+  importPdf(f: Blob): Promise<Imported | null>;
+  pdfPage(p: PdfPage, width: number): Promise<HTMLCanvasElement>;
+  /** Handwriting to text; null if it is not set up. */
+  read(items: Item[]): Promise<string | null>;
+  placeName(): Promise<string | null>;
 }
 interface Action { move(e: PointerEvent, x: number, y: number): void; up(): void; cancel(): void }
-interface Prefs { tool: Tool; pen: { c: string; w: number }; marker: { c: string; w: number }; shape: { c: string; w: number; kind: ShapeKind }; whole: boolean; finger: boolean }
+interface Prefs { tool: Tool; pen: { c: string; w: number }; marker: { c: string; w: number }; shape: { c: string; w: number; kind: ShapeKind; fill: boolean }; whole: boolean; finger: boolean; saved: Preset[] }
+interface Preset { tool: 'pen' | 'marker'; c: string; w: number }
 
 const TOOLS: [Tool, string, string][] = [['select', 'Select', 'V'], ['pen', 'Pen', 'P'], ['marker', 'Highlighter', 'H'], ['eraser', 'Eraser', 'E'], ['shape', 'Shape', 'S'], ['card', 'Text card', 'T'], ['connect', 'Connect cards', 'C']];
 const WIDTHS = { pen: [2.5, 4, 7, 12], marker: [12, 20, 32], shape: [1.5, 2.5, 5] };
 const SHAPES: [ShapeKind, string][] = [['rect', 'Box'], ['ellipse', 'Ellipse'], ['line', 'Line'], ['arrow', 'Arrow']];
 const PAPERS: [Paper, string][] = [['dots', 'Dots'], ['grid', 'Grid'], ['lines', 'Lines'], ['plain', 'Plain']];
 const CLIP = 'inkmap-items:';
-const load = <T,>(k: string, d: T): T => { try { return { ...d, ...JSON.parse(localStorage.getItem(k) ?? '{}') }; } catch { return d; } };
+const load = <T extends { shape: object },>(k: string, d: T): T => { try { const v = JSON.parse(localStorage.getItem(k) ?? '{}'); return { ...d, ...v, shape: { ...d.shape, ...v.shape } }; } catch { return d; } };
 
 export class BoardView {
   el = h('div', { cls: 'board', tabindex: '0', 'aria-label': 'Canvas' });
@@ -47,8 +54,12 @@ export class BoardView {
   private action: Action | null = null; private actionId = -1;
   private touches = new Map<number, { x: number; y: number }>();
   private lastPen = -1e9; private space = false; private frame = 0; private overlay: (() => void) | null = null;
+  /** Where view positions are remembered; session-only for encrypted vaults, since keys hold note names. */
+  memory: Storage = localStorage;
+  private held: { key: string; back: Tool; at: number; used: boolean } | null = null;
+  private pdfTimer = 0; private pdfBusy = false;
   private lastTap = { t: 0, x: 0, y: 0 }; private commitEdit: (() => void) | null = null;
-  private prefs = load<Prefs>('inkmap.tools', { tool: 'pen', pen: { c: 'ink', w: 4 }, marker: { c: 'yellow', w: 20 }, shape: { c: 'ink', w: 2.5, kind: 'rect' }, whole: false, finger: false });
+  private prefs = load<Prefs>('inkmap.tools', { tool: 'pen', pen: { c: 'ink', w: 4 }, marker: { c: 'yellow', w: 20 }, shape: { c: 'ink', w: 2.5, kind: 'rect', fill: false }, whole: false, finger: false, saved: [{ tool: 'pen', c: 'ink', w: 2.5 }, { tool: 'pen', c: 'red', w: 4 }, { tool: 'marker', c: 'yellow', w: 20 }] });
 
   constructor(hooks: Hooks) {
     this.hooks = hooks;
@@ -78,9 +89,9 @@ export class BoardView {
     this.board = board;
     this.addDoc();
     this.sync();
-    const saved = localStorage.getItem('inkmap.view:' + key);
+    const saved = this.memory.getItem('inkmap.view:' + key);
     this.fitted = false;
-    if (saved) try { this.view = JSON.parse(saved); } catch { this.fit(); } else this.fit();
+    if (saved) try { this.view = JSON.parse(saved); } catch { this.fit(true); } else this.fit(true);
     this.drawBar(); this.redraw();
   }
   setDoc(md: string) {
@@ -147,6 +158,7 @@ export class BoardView {
     if (i.t === 'card') { const el = h('div', { cls: 'card' }, this.hooks.render(i.text)); el.style.setProperty('--tint', `var(--c-${INKS[i.c] ? i.c : 'ink'})`); return el; }
     if (i.t === 'doc') return h('div', { cls: 'card doc' }, this.hooks.render(this.docText));
     if (i.t === 'image') return h('img', { cls: 'pic', src: '/vault/' + i.src, alt: i.label ?? '', draggable: 'false' });
+    if (i.t === 'pdf') return h('div', { cls: 'pdf' });
     const pic = h('div', { cls: 'pic-slot' });
     void this.hooks.thumb(i.note).then(c => pic.replaceChildren(c ?? h('span', { cls: 'muted' }, 'Not created yet')));
     return h('div', { cls: 'portal' }, pic, h('div', { cls: 'portal-name' }, icon('note'), h('span', {}, i.note.split('/').pop()!)));
@@ -164,10 +176,11 @@ export class BoardView {
     const dpr = devicePixelRatio || 1, { clientWidth: w, clientHeight: hh } = this.el;
     if (!w || !hh) return;
     for (const c of [this.back, this.front, this.live]) { c.width = w * dpr; c.height = hh * dpr; c.style.width = w + 'px'; c.style.height = hh + 'px'; }
-    if (this.board) { this.sync(); if (this.needFit || this.fitted) this.fit(); this.paint(); }
+    if (this.board) { this.sync(); if (this.needFit || this.fitted) this.fit(true); this.paint(); }
   }
-  fit() {
-    const { clientWidth: w, clientHeight: hh } = this.el, b = contentBox(this.items);
+  /** With `start`, a long document opens on its first page. */
+  fit(start = false) {
+    const { clientWidth: w, clientHeight: hh } = this.el, page = start && this.items.find(i => i.t === 'pdf'), b = page ? bounds(page) : contentBox(this.items);
     this.needFit = !w; this.fitted = true;
     if (!b || !w) { this.view = { x: -w / 2, y: -hh / 2, z: 1 }; this.redraw(); return; }
     const z = Math.max(0.1, Math.min(1.25, (w - 80) / b.w, (hh - 170) / b.h));
@@ -215,7 +228,31 @@ export class BoardView {
     }
     this.overlay?.();
     this.placeSelBar(box);
-    localStorage.setItem('inkmap.view:' + this.key, JSON.stringify(this.view));
+    clearTimeout(this.pdfTimer); this.pdfTimer = window.setTimeout(() => void this.paintPdf(), 90);
+    if (this.key) this.memory.setItem('inkmap.view:' + this.key, JSON.stringify(this.view));
+  }
+  /** Render the PDF pages in view at the current zoom and drop those far away. */
+  private async paintPdf() {
+    if (this.pdfBusy) return;
+    this.pdfBusy = true;
+    try {
+      for (let again = true; again;) {
+        again = false;
+        const { x, y, z } = this.view, w = this.el.clientWidth / z, hh = this.el.clientHeight / z, dpr = devicePixelRatio || 1;
+        for (const { item: i, el } of [...this.nodes.values()]) {
+          if (i.t !== 'pdf') continue;
+          const near = i.x < x + w && i.x + i.w > x && i.y < y + hh * 1.5 && i.y + i.h > y - hh * 0.5;
+          if (!near) { if (i.y > y + hh * 4 || i.y + i.h < y - hh * 3) { el.replaceChildren(); el.dataset.px = ''; } continue; }
+          // Round up in steps so small zooms do not re-render.
+          const px = Math.min(2600, Math.round(300 * 1.5 ** Math.ceil(Math.log(Math.max(1, i.w * z * dpr) / 300) / Math.log(1.5))));
+          if (el.dataset.px === String(px)) continue;
+          el.dataset.px = String(px);
+          try { const c = await this.hooks.pdfPage(i, px); if (el.dataset.px === String(px)) el.replaceChildren(c); }
+          catch { el.replaceChildren(h('span', { cls: 'muted' }, 'This page could not be shown')); }
+          again = true; break;
+        }
+      }
+    } finally { this.pdfBusy = false; }
   }
   private get g() { return this.live.getContext('2d')!; }
 
@@ -236,10 +273,11 @@ export class BoardView {
     if (e.button === 1 || this.space || (e.pointerType === 'touch' && drawing && !this.prefs.finger)) tool = 'pan';
     else if (e.pointerType === 'pen' && e.buttons & 32) tool = 'eraser';
     else if (e.button === 2) tool = 'select';
+    if (this.held) this.held.used = true;
     const [x, y] = this.at(e);
     this.actionId = e.pointerId;
     this.action = tool === 'pan' ? this.pan(e) : tool === 'eraser' ? this.erase(x, y) : tool === 'shape' ? this.shape(x, y)
-      : tool === 'card' ? this.newCard(x, y) : tool === 'connect' ? this.connect(x, y) : tool === 'select' ? this.select(e, x, y) : this.draw(e, tool);
+      : tool === 'card' ? this.newCard(x, y) : tool === 'connect' ? this.connect(x, y) : tool === 'room' ? this.room(y) : tool === 'select' ? this.select(e, x, y) : this.draw(e, tool);
   }
   private moved(e: PointerEvent) {
     if (e.pointerType === 'pen') this.lastPen = performance.now();
@@ -276,11 +314,19 @@ export class BoardView {
     if (k === '0') { this.fit(); return true; }
     const nudge = ({ arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] } as Record<string, number[]>)[k];
     if (nudge && this.sel.size) { const s = e.shiftKey ? 24 : 2; this.commit(this.items.map(i => (this.sel.has(i.id) ? translate(i, nudge[0] * s, nudge[1] * s) : i))); return true; }
-    const t = TOOLS.find(t => t[2].toLowerCase() === k);
-    if (t) { this.setTool(t[0]); return true; }
+    const t = k === 'i' ? 'room' : TOOLS.find(t => t[2].toLowerCase() === k)?.[0];
+    if (t) {
+      // Held down, a tool key is only borrowed: letting go returns to the last tool.
+      if (!e.repeat) { this.held = { key: k, back: this.prefs.tool, at: performance.now(), used: false }; this.setTool(t); }
+      return true;
+    }
+    const slot = this.prefs.saved[Number(k) - 1];
+    if (slot) { this.usePreset(slot); return true; }
     return false;
   }
-  keyup(e: KeyboardEvent) { if (e.key === ' ') { this.space = false; this.el.classList.remove('panning'); } }
+  keyup(e: KeyboardEvent) {
+    if (this.held && (e.key.toLowerCase() === this.held.key || e.key === ' ')) { const l = this.held; this.held = null; if (l.used && performance.now() - l.at > 250 && !this.commitEdit) this.setTool(l.back); }
+    if (e.key === ' ') { this.space = false; this.el.classList.remove('panning'); } }
 
   // ---- tools ---------------------------------------------------------------
   private pan(e: PointerEvent): Action {
@@ -297,16 +343,23 @@ export class BoardView {
     };
     push(first); hold();
     this.sel.clear();
+    const dark = themeAt(this.items, isDark())({ x: p[0], y: p[1], w: 0, h: 0 });
     const mk = (): Shape => ({ id: uid(), t: 'shape', c, sw: tool === 'pen' ? Math.max(1.5, w * 0.6) : w, ...snapped! });
     this.overlay = () => {
-      if (snapped) drawInk(this.g, [mk()]);
-      else { this.g.globalAlpha = tool === 'marker' ? 0.38 : 1; this.g.fillStyle = inkColor(c); this.g.fill(new Path2D(pathData(outline({ p, w, tool, sim }, false)))); this.g.globalAlpha = 1; }
+      if (snapped) drawInk(this.g, [mk()], undefined, this.items);
+      else { this.g.globalAlpha = tool === 'marker' ? 0.38 : 1; this.g.fillStyle = inkColor(c, dark); this.g.fill(new Path2D(pathData(outline({ p, w, tool, sim }, false)))); this.g.globalAlpha = 1; }
     };
     this.redraw();
     const stop = () => clearTimeout(still);
     return {
       move: e => {
         if (snapped) return;
+        if (e.shiftKey) {
+          // Shift gives a straight line, level or upright when close to it.
+          let [x, y] = this.at(e); const dx = Math.abs(x - p[0]), dy = Math.abs(y - p[1]);
+          if (dy < dx * 0.06) y = p[1]; else if (dx < dy * 0.06) x = p[0];
+          p.splice(3, Infinity, x, y, p[2]); clearTimeout(still); this.redraw(); return;
+        }
         const all = e.getCoalescedEvents?.() ?? [];
         for (const c of all.length ? all : [e]) push(c);
         if (Math.hypot(e.clientX - anchor[0], e.clientY - anchor[1]) > 4) { anchor = [e.clientX, e.clientY]; hold(); }
@@ -338,8 +391,8 @@ export class BoardView {
     };
   }
   private shape(x: number, y: number): Action {
-    const { c, w: sw, kind } = this.prefs.shape, s: Shape = { id: uid(), t: 'shape', kind, x, y, w: 0, h: 0, c, sw };
-    this.overlay = () => drawInk(this.g, [{ ...s }]);
+    const { c, w: sw, kind, fill } = this.prefs.shape, s: Shape = { id: uid(), t: 'shape', kind, x, y, w: 0, h: 0, c, sw, ...(fill && (kind === 'rect' || kind === 'ellipse') && { fill }) };
+    this.overlay = () => drawInk(this.g, [{ ...s }], undefined, this.items);
     return {
       move: (e, px, py) => {
         s.w = px - x; s.h = py - y;
@@ -350,6 +403,17 @@ export class BoardView {
         this.redraw();
       },
       up: () => { if (Math.hypot(s.w, s.h) > 6 / this.view.z) this.add({ ...s }); }, cancel: () => { this.overlay = null; },
+    };
+  }
+  /** Drag to push everything below a line down, or pull it up. */
+  private room(y0: number): Action {
+    const before = this.items, low = new Set(before.filter(i => i.t !== 'edge' && bounds(i).y + bounds(i).h / 2 > y0).map(i => i.id));
+    let y = y0;
+    this.overlay = () => { const g = this.g, v = this.view, w = this.el.clientWidth / v.z; g.strokeStyle = g.fillStyle = inkColor('blue'); g.lineWidth = 1.5 / v.z; g.globalAlpha = 0.1; g.fillRect(v.x, Math.min(y0, y), w, Math.abs(y - y0)); g.globalAlpha = 1; g.beginPath(); g.moveTo(v.x, y); g.lineTo(v.x + w, y); g.stroke(); };
+    this.redraw();
+    return {
+      move: (_, __, py) => { y = py; this.items = before.map(i => (low.has(i.id) ? translate(i, 0, y - y0) : i)); this.sync(); this.redraw(); },
+      up: () => { if (this.items !== before) this.commit(this.items, before); }, cancel: () => { this.items = before; this.overlay = null; this.sync(); },
     };
   }
   private newCard(x: number, y: number): Action {
@@ -405,7 +469,9 @@ export class BoardView {
     // Ctrl+click follows a link straight away.
     const link = linkGroups(this.items).find(g => contains(g.box, x, y, r))?.link;
     if ((e.ctrlKey || e.metaKey) && link) { return { move() {}, cancel() {}, up: () => this.hooks.open(link) }; }
-    const target = this.hitItem(x, y), inside = box && contains(box, x, y, r) && !e.shiftKey;
+    const hitAt = this.hitItem(x, y), page = hitAt?.t === 'pdf' && !this.sel.has(hitAt.id) ? hitAt : null;
+    // A PDF page is background: dragging on it circles ink, a click picks the page.
+    const target = page ? null : hitAt, inside = box && contains(box, x, y, r) && !e.shiftKey;
     if (target || inside) {
       let moved = false;
       if (target && !this.sel.has(target.id) && !inside) {
@@ -439,7 +505,7 @@ export class BoardView {
       move: (_, x, y) => { poly.push(x, y); this.redraw(); }, cancel: () => { this.overlay = null; },
       up: () => {
         if (!e.shiftKey) this.sel.clear();
-        if (poly.length < 8) { if (this.doubleTap(tapAt)) this.addCard(x, y); this.drawBar(); return; }
+        if (poly.length < 8) { if (this.doubleTap(tapAt)) this.addCard(x, y); else if (page) for (const i of this.items) { const b = bounds(i); if (i === page || (i.t !== 'edge' && i.t !== 'pdf' && contains(page, b.x + b.w / 2, b.y + b.h / 2))) this.sel.add(i.id); } this.drawBar(); return; }
         for (const i of this.items) if (lassoed(poly, i)) this.sel.add(i.id);
         this.drawBar();
       },
@@ -526,6 +592,11 @@ export class BoardView {
     const gone = new Set(items.map(i => i.id));
     this.commit([...this.items.filter(i => !gone.has(i.id)), { id: uid(), t: 'note', x: box.x, y: box.y, w: 240, h: 170, note: path }]);
   }
+  private async readSel() {
+    const key = this.key, items = this.selected(), box = this.selBox(), text = await this.hooks.read(items);
+    if (!text || !box || key !== this.key) return;
+    this.insert([{ id: uid(), t: 'card', x: box.x, y: box.y + box.h + 24, w: Math.max(240, Math.min(520, box.w)), h: 60, text, c: 'ink' }]);
+  }
   private placeSelBar(box: Box | null) {
     const show = this.sel.size > 0 && !this.action && !this.commitEdit;
     this.selBar.hidden = !show;
@@ -539,6 +610,7 @@ export class BoardView {
         link && h('button', { type: 'button', onclick: () => this.hooks.open(link) }, icon('open'), `Open ${link.split('/').pop()}`),
         !edge && (linked ? h('button', { type: 'button', onclick: () => this.patch({ link: undefined, lg: undefined }) }, 'Unlink') : h('button', { type: 'button', onclick: () => this.linkSel() }, icon('links'), 'Link')),
         !edge && iconBtn('label', 'Add a caption so search can find it', () => this.captionSel()),
+        s.some(i => i.t === 'stroke' && i.tool === 'pen') && iconBtn('text', 'Turn handwriting into text', () => this.readSel()),
         !edge && iconBtn('extract', 'Move to its own note', () => this.extractSel()),
         !edge && iconBtn('copy', 'Duplicate', () => this.duplicate()),
         iconBtn('trash', 'Delete', () => this.remove()),
@@ -566,8 +638,21 @@ export class BoardView {
       } catch { /* not ours after all */ }
     } else if (text.trim()) this.insert([{ id: uid(), t: 'card', x: cx - 130, y: cy - 40, w: 260, h: 60, text, c: 'ink' }]);
   }
+  /** Place every page of a PDF in a column, underneath everything else. */
+  private async addPdf(f: File, x: number, y: number) {
+    const key = this.key, got = await this.hooks.importPdf(f);
+    if (!got || key !== this.key) return;
+    const old = contentBox(this.items.filter(i => i.t === 'pdf'));
+    let top = old ? old.y + old.h + 24 : y;
+    const pages: PdfPage[] = got.pages.map((p, k) => { const it: PdfPage = { id: uid(), t: 'pdf', x: old ? old.x : x - p.w / 2, y: top, w: p.w, h: p.h, src: got.src, page: k + 1 }; top += p.h + 24; return it; });
+    const n = this.items.filter(i => i.t === 'pdf').length;
+    this.commit([...this.items.slice(0, n), ...pages, ...this.items.slice(n)]);
+    const b = bounds(pages[0]), w = this.el.clientWidth, z = Math.min(1.5, (w - 60) / b.w);
+    this.view = { z, x: b.x + b.w / 2 - w / 2 / z, y: b.y - 80 / z }; this.redraw();
+  }
   private async addImages(files: File[], x: number, y: number) {
     const key = this.key;
+    for (const f of files) if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) await this.addPdf(f, x, y);
     for (const f of files.filter(f => f.type.startsWith('image/'))) {
       const src = await this.hooks.upload(f).catch(() => null);
       if (!src) continue;
@@ -586,9 +671,29 @@ export class BoardView {
   private insertMenu(at: HTMLElement) {
     const mid = (): [number, number] => [this.view.x + this.el.clientWidth / 2 / this.view.z, this.view.y + this.el.clientHeight / 2 / this.view.z];
     menu(at, [
-      { label: 'Image…', icon: 'image', run: () => { const f = h('input', { type: 'file', accept: 'image/*', multiple: true, onchange: () => void this.addImages([...(f.files ?? [])], ...mid()) }); f.click(); } },
+      { label: 'Image or PDF…', icon: 'image', run: () => { const f = h('input', { type: 'file', accept: 'image/*,application/pdf', multiple: true, onchange: () => void this.addImages([...(f.files ?? [])], ...mid()) }); f.click(); } },
       { label: 'Another note…', icon: 'note', run: async () => { const key = this.key, note = await this.hooks.pick('Place a note on the canvas'); if (note && key === this.key) { const [x, y] = mid(); this.setTool('select'); this.insert([{ id: uid(), t: 'note', x: x - 120, y: y - 85, w: 240, h: 170, note }]); } } },
+      { label: 'Make room (I)', icon: 'room', on: this.prefs.tool === 'room', run: () => this.setTool('room') },
       { label: 'This note’s page', icon: 'doc', run: () => { const b = this.items; this.addDoc(true); if (this.items !== b) this.commit(this.items, b); this.fit(); } },
+    ]);
+  }
+  private usePreset(s: Preset) { this.prefs[s.tool] = { c: s.c, w: s.w }; this.setTool(s.tool); }
+  private presetMenu(at: HTMLElement, k: number) {
+    const p = this.prefs, t = p.tool === 'marker' ? 'marker' : 'pen';
+    menu(at, [
+      { label: 'Replace with the current pen', icon: t, run: () => { p.saved[k] = { tool: t, ...p[t] }; this.savePrefs(); } },
+      { label: 'Remove', icon: 'trash', run: () => { p.saved.splice(k, 1); this.savePrefs(); } },
+    ]);
+  }
+  private placesMenu(at: HTMLElement) {
+    const places = this.board.places ?? [], set = (v: Place[]) => { this.board = { ...this.board, places: v }; this.emit(); };
+    menu(at, [
+      ...places.map(p => ({ label: p.name, icon: 'place', run: () => { const w = this.el.clientWidth, hh = this.el.clientHeight; this.fitted = false; this.view = { z: p.z, x: p.x - w / 2 / p.z, y: p.y - hh / 2 / p.z }; this.redraw(); } })),
+      { label: 'Remember this spot…', icon: 'plus', run: async () => {
+        const key = this.key, { x, y, z } = this.view, at = { x: x + this.el.clientWidth / 2 / z, y: y + this.el.clientHeight / 2 / z, z }, name = await this.hooks.placeName();
+        if (name && key === this.key) set([...(this.board.places ?? []).filter(p => p.name !== name), { name, ...at }]);
+      } },
+      ...(places.length ? [{ label: 'Forget a spot…', icon: 'trash', run: () => menu(at, places.map(p => ({ label: `Forget “${p.name}”`, run: () => set(places.filter(x => x !== p)) }))) }] : []),
     ]);
   }
   private drawBar() {
@@ -599,20 +704,34 @@ export class BoardView {
     const sep = () => h('span', { cls: 'sep' });
     const parts: Node[] = TOOLS.map(([id, name, key]) => iconBtn(id, `${name} (${key})`, () => this.setTool(id), { 'aria-pressed': String(t === id) }));
     parts.push(iconBtn('plus', 'Insert', e => this.insertMenu(e.currentTarget as HTMLElement)));
+    if (t === 'pen' || t === 'marker') {
+      parts.push(sep(), ...p.saved.map((s, k) => {
+        const b = h('button', { type: 'button', cls: 'preset', title: `Saved ${s.tool} (${k + 1}). Right-click to change it.`, 'aria-label': `Saved ${s.tool} ${k + 1}: ${s.c}, width ${s.w}`, 'aria-pressed': String(s.tool === t && s.c === p[t].c && s.w === p[t].w),
+          onclick: () => this.usePreset(s), oncontextmenu: (e: Event) => { e.preventDefault(); this.presetMenu(b, k); } }, h('i'));
+        b.style.setProperty('--sw', inkColor(s.c)); b.style.setProperty('--pw', `${Math.max(2, Math.min(12, s.tool === 'marker' ? s.w / 2 : s.w))}px`); b.style.setProperty('--po', s.tool === 'marker' ? '.45' : '1');
+        return b;
+      }));
+      if (p.saved.length < 6 && !p.saved.some(s => s.tool === t && s.c === p[t].c && s.w === p[t].w)) parts.push(iconBtn('keep', 'Save this pen', () => { p.saved.push({ tool: t, ...p[t] }); this.savePrefs(); }));
+    }
     if (style || picked.length) {
       parts.push(sep(), ...colors.map(c => { const b = h('button', { type: 'button', cls: 'swatch', title: c, 'aria-label': `Colour: ${c}`, 'aria-pressed': String(c === color), onclick: () => { if (style) { style.c = c; this.savePrefs(); } else this.patch({ c } as Partial<Item>); } }); b.style.setProperty('--sw', inkColor(c)); return b; }));
     }
     if (style) parts.push(sep(), ...WIDTHS[t as 'pen'].map((w, k) => { const dot = h('i'); dot.style.cssText = `width:${5 + k * 4}px;height:${5 + k * 4}px`; return h('button', { type: 'button', cls: 'ib width', title: `Width ${w}`, 'aria-label': `Width ${w}`, 'aria-pressed': String(style.w === w), onclick: () => { style.w = w; this.savePrefs(); } }, dot); }));
     if (t === 'shape') parts.push(sep(), ...SHAPES.map(([k, n]) => iconBtn(k, n, () => { p.shape.kind = k; this.savePrefs(); }, { 'aria-pressed': String(p.shape.kind === k) })));
+    if (t === 'shape') parts.push(iconBtn('fill', 'Fill', () => { p.shape.fill = !p.shape.fill; this.savePrefs(); }, { 'aria-pressed': String(p.shape.fill) }));
     if (t === 'eraser') parts.push(sep(), ...[false, true].map(w => h('button', { type: 'button', cls: 'txt', 'aria-pressed': String(p.whole === w), onclick: () => { p.whole = w; this.savePrefs(); } }, w ? 'Whole strokes' : 'Rub out')));
     parts.push(sep(),
       iconBtn('undo', 'Undo (Ctrl+Z)', () => this.undo(), { disabled: !this.undos.length }), iconBtn('redo', 'Redo (Ctrl+Shift+Z)', () => this.undo(false), { disabled: !this.redos.length }),
       iconBtn('fit', 'Fit everything (0)', () => this.fit()),
-      iconBtn('paper', 'Paper', e => menu(e.currentTarget as HTMLElement, PAPERS.map(([k, label]) => ({ label, on: this.board?.paper === k, run: () => { this.board = { ...this.board, paper: k }; this.emit(); this.redraw(); } })))),
+      iconBtn('place', 'Remembered spots', e => this.placesMenu(e.currentTarget as HTMLElement)),
+      iconBtn('paper', 'Paper', e => menu(e.currentTarget as HTMLElement, PAPERS.map(([k, label]) => ({ label, on: this.board?.paper === k, run: () => { this.board = { ...this.board, paper: k }; localStorage.setItem('inkmap.paper', k); this.emit(); this.redraw(); } })))),
       iconBtn('finger', 'Draw with finger', () => { p.finger = !p.finger; this.savePrefs(); }, { 'aria-pressed': String(p.finger) }));
     this.bar.replaceChildren(...parts);
     this.el.dataset.tool = t;
   }
+  /** Store recognised text without adding an undo step. */
+  setOcr(ocr: Board['ocr']) { this.board = { ...this.board, ocr }; this.emit(); }
+  get idle() { return !this.action; }
   current(): { board: Board; strokes: Stroke[] } { return { board: this.board, strokes: this.items.filter((i): i is Stroke => i.t === 'stroke') }; }
   boxHTML(): Map<string, HTMLElement> { return new Map([...this.nodes].map(([id, n]) => [id, n.el])); }
 }

@@ -1,4 +1,4 @@
-import { arrowHead, bounds, edgeCurve, isBox, outline, overlaps, pathData, shapePath, union } from './ink.ts';
+import { arrowHead, bounds, contains, edgeCurve, isBox, outline, overlaps, pathData, shapePath, union } from './ink.ts';
 import type { Board, Box, Item } from './types.ts';
 
 /** Inks are stored by name so drawings stay readable when the theme changes. */
@@ -40,9 +40,14 @@ export function linkGroups(items: Item[]): { link: string; box: Box }[] {
   return [...groups.values()].map(g => ({ link: g.link, box: union(g.boxes)! }));
 }
 
-/** Draw ink, shapes and connectors in world coordinates. */
-export function drawInk(ctx: CanvasRenderingContext2D, items: Item[], view?: Box, fade?: Set<string>) {
-  const dark = isDark();
+/** PDF pages are always white, so ink on them uses the light theme's colours. */
+export function themeAt(items: Item[], dark: boolean): (b: Box) => boolean {
+  const pages = dark ? items.filter(i => i.t === 'pdf').map(bounds) : [];
+  return b => dark && !pages.some(p => contains(p, b.x + b.w / 2, b.y + b.h / 2));
+}
+/** Draw ink, shapes and connectors in world coordinates. `under` holds the pages they lie on. */
+export function drawInk(ctx: CanvasRenderingContext2D, items: Item[], view?: Box, under = items) {
+  const dark = isDark(), at = themeAt(under, dark);
   ctx.lineCap = ctx.lineJoin = 'round';
   // Highlighter goes first so it never covers pen ink.
   for (const pass of ['marker', 'rest']) for (const i of items) {
@@ -50,9 +55,10 @@ export function drawInk(ctx: CanvasRenderingContext2D, items: Item[], view?: Box
     const marker = i.t === 'stroke' && i.tool === 'marker';
     if (marker !== (pass === 'marker') || (view && !overlaps(bounds(i), view))) continue;
     const p = pathOf(i)!;
-    ctx.globalAlpha = (marker ? 0.38 : 1) * (fade?.has(i.id) ? 0.25 : 1);
-    if (i.t === 'stroke') { ctx.fillStyle = inkColor(i.c, dark); ctx.fill(p); }
-    else { ctx.strokeStyle = inkColor(i.c, dark); ctx.lineWidth = i.sw; ctx.stroke(p); }
+    ctx.globalAlpha = marker ? 0.38 : 1;
+    const color = inkColor(i.c, at(bounds(i)));
+    if (i.t === 'stroke') { ctx.fillStyle = color; ctx.fill(p); }
+    else { ctx.strokeStyle = color; ctx.lineWidth = i.sw; if (i.fill) { const a = ctx.globalAlpha; ctx.fillStyle = ctx.strokeStyle; ctx.globalAlpha = a * 0.18; ctx.fill(p); ctx.globalAlpha = a; } ctx.stroke(p); }
   }
   ctx.globalAlpha = 1;
   ctx.lineWidth = 2;
@@ -91,10 +97,10 @@ function lines(ctx: CanvasRenderingContext2D, text: string, x: number, y: number
 }
 
 /** Small picture of a note: its canvas if it has one, otherwise its text. */
-export function thumbnail(board: Board, text: string, w: number, h: number, dpr = 2): HTMLCanvasElement {
+export function thumbnail(board: Board, text: string, w: number, h: number, pics: Map<string, CanvasImageSource> = new Map(), dpr = 2): HTMLCanvasElement {
   const cv = document.createElement('canvas');
   cv.width = w * dpr; cv.height = h * dpr;
-  const ctx = cv.getContext('2d')!, dark = isDark(), box = contentBox(board.items);
+  const ctx = cv.getContext('2d')!, dark = isDark(), first = board.items.find(i => i.t === 'pdf'), box = first ? bounds(first) : contentBox(board.items);
   ctx.scale(dpr, dpr);
   const ink = inkColor('ink', dark);
   if (!box) {
@@ -107,6 +113,8 @@ export function thumbnail(board: Board, text: string, w: number, h: number, dpr 
   ctx.translate(w / 2 - (box.x + box.w / 2) * z, h / 2 - (box.y + box.h / 2) * z);
   ctx.scale(z, z);
   for (const i of board.items) if (isBox(i)) {
+    const pic = pics.get(i.id);
+    if (pic) { ctx.globalAlpha = 1; ctx.drawImage(pic, i.x, i.y, i.w, i.h); continue; }
     ctx.fillStyle = inkColor(i.t === 'card' ? i.c : 'ink', dark);
     ctx.globalAlpha = 0.1;
     ctx.beginPath(); ctx.roundRect(i.x, i.y, i.w, i.h, 8); ctx.fill();
@@ -118,23 +126,4 @@ export function thumbnail(board: Board, text: string, w: number, h: number, dpr 
   ctx.globalAlpha = 1;
   drawInk(ctx, board.items);
   return cv;
-}
-
-const esc = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
-/** Standalone SVG. `html` holds rendered markup for cards, keyed by item id. */
-export function toSVG(board: Board, html: Map<string, string>, images: Map<string, string>, css: string): string {
-  const box = contentBox(board.items) ?? { x: 0, y: 0, w: 100, h: 100 }, pad = 24, dark = isDark();
-  const out: string[] = [];
-  for (const i of board.items) if (isBox(i)) {
-    if (i.t === 'image') { out.push(`<image x="${i.x}" y="${i.y}" width="${i.w}" height="${i.h}" href="${esc(images.get(i.src) ?? '')}"/>`); continue; }
-    out.push(`<rect x="${i.x}" y="${i.y}" width="${i.w}" height="${i.h}" rx="8" fill="${inkColor(i.t === 'card' ? i.c : 'ink', dark)}" fill-opacity=".1"/>`,
-      `<foreignObject x="${i.x}" y="${i.y}" width="${i.w}" height="${i.h}">${html.get(i.id) ?? ''}</foreignObject>`);
-  }
-  for (const marker of [true, false]) for (const i of board.items) {
-    if (i.t === 'stroke' && (i.tool === 'marker') === marker) out.push(`<path d="${pathData(outline(i))}" fill="${inkColor(i.c, dark)}"${marker ? ' fill-opacity=".38"' : ''}/>`);
-    if (i.t === 'shape' && !marker) out.push(`<path d="${shapePath(i)}" fill="none" stroke="${inkColor(i.c, dark)}" stroke-width="${i.sw}" stroke-linecap="round" stroke-linejoin="round"/>`);
-  }
-  for (const { e, d, end, angle } of edgesOf(board.items)) out.push(`<path d="${d}${arrowHead(end[0], end[1], angle, 11)}" fill="none" stroke="${inkColor(e.c, dark)}" stroke-width="2" stroke-linecap="round"/>`);
-  const [x, y, w, h] = [box.x - pad, box.y - pad, box.w + pad * 2, box.h + pad * 2].map(Math.round);
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="${x} ${y} ${w} ${h}"><style>${css.replace(/[<&]/g, '')}</style><rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${dark ? '#121722' : '#fbfcfa'}"/>${out.join('')}</svg>`;
 }

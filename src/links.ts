@@ -1,4 +1,4 @@
-import type { Board } from './types.ts';
+import type { Board, Task } from './types.ts';
 
 // Group 1 swallows code so links and tags inside it are ignored.
 const CODE = '(```[\\s\\S]*?(?:```|$)|`[^`\\n]*`)';
@@ -77,4 +77,22 @@ export function boardText(b: Board): string {
     if (i.label) out.add(i.label);
   }
   return [...out].join('\n');
+}
+
+// Shared with the page view so that task numbers agree everywhere.
+const TASK = () => /(```[\s\S]*?(?:```|(?![\s\S])))|^([^\S\n]*(?:>[^\S\n]*)*(?:[-*+]|\d+[.)])[^\S\n]+\[)([ xX])(\][^\S\n]+)(.*)/gm;
+/** Tasks in order. A date written as @2026-12-31 is the due date. */
+export function parseTasks(md: string, path = ''): Task[] {
+  const out: Task[] = [];
+  for (const m of md.matchAll(TASK())) {
+    if (m[1] !== undefined) continue;
+    const due = /(?:^|\s)@(\d{4}-\d{2}-\d{2})\b/.exec(m[5]);
+    out.push({ path, n: out.length, text: m[5].replace(due?.[0] ?? '\0', '').trim(), done: m[3] !== ' ', ...(due && { due: due[1] }) });
+  }
+  return out;
+}
+/** Flip the nth task. */
+export function toggleTask(md: string, n: number): string {
+  let at = -1;
+  return md.replace(TASK(), (all, code, head, mark, tail, text) => (code !== undefined || ++at !== n ? all : head + (mark === ' ' ? 'x' : ' ') + tail + text));
 }

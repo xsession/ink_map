@@ -1,11 +1,24 @@
 import DOMPurify from 'dompurify';
 import { Marked, type Token, type Tokens } from 'marked';
+import temml from 'temml';
 import { isImage } from './links.ts';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const md = new Marked({ gfm: true, breaks: true });
+const math = (tex: string, displayMode: boolean) => temml.renderToString(tex, { displayMode, throwOnError: false });
 md.use({
   extensions: [{
+    name: 'mathBlock', level: 'block',
+    start: (s: string) => { const i = s.indexOf('$$'); return i < 0 ? undefined : i; },
+    tokenizer(s: string) { const m = /^\$\$([\s\S]+?)\$\$[^\S\n]*(?:\n|$)/.exec(s); return m ? { type: 'mathBlock', raw: m[0], tex: m[1].trim() } : undefined; },
+    renderer: (t: Tokens.Generic) => `<p>${math(t.tex, true)}</p>`,
+  }, {
+    name: 'math', level: 'inline',
+    start: (s: string) => { const i = s.indexOf('$'); return i < 0 ? undefined : i; },
+    // "$5 and $6" is money: no space inside the signs and no digit after them.
+    tokenizer(s: string) { const m = /^\$(?![\s$])((?:\\.|[^$\n\\])+?)(?<!\s)\$(?!\d)/.exec(s); return m ? { type: 'math', raw: m[0], tex: m[1] } : undefined; },
+    renderer: (t: Tokens.Generic) => math(t.tex, false),
+  }, {
     name: 'wiki', level: 'inline',
     start: (s: string) => { const i = s.search(/!?\[\[/); return i < 0 ? undefined : i; },
     tokenizer(s: string) {
@@ -60,11 +73,4 @@ export function renderMarkdown(src: string, k: RenderHooks): HTMLElement {
     if (k.check) { c.disabled = false; c.onclick = e => { e.preventDefault(); k.check!(n); }; }
   });
   return el;
-}
-
-/** Flip the nth task checkbox in the source, ignoring fenced code. */
-export function toggleTask(src: string, n: number): string {
-  let at = -1;
-  return src.replace(/(```[\s\S]*?(?:```|$))|^(\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[)([ xX])(?=\]\s)/gm, (all, code, head, mark) =>
-    code !== undefined || ++at !== n ? all : head + (mark === ' ' ? 'x' : ' '));
 }

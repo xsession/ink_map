@@ -1,6 +1,7 @@
 # InkMap
 
-Handwriting-first notes that live as plain files on your own disk.
+Handwriting-first notes that live as plain files on your own disk, encrypted if you
+want.
 
 Every note has a **page** (Markdown) and a **canvas** (ink, cards, images). The
 **map** shows all notes as pictures of their own drawings, joined by links.
@@ -10,11 +11,12 @@ Every note has a **page** (Markdown) and a **canvas** (ink, cards, images). The
 | Rnote | Pressure-sensitive pen, highlighter, partial eraser, lasso, shapes, paper patterns |
 | Obsidian | Markdown vault, `[[links]]`, backlinks, tags, graph, quick switcher |
 | AFFiNE | One note as page or canvas, cards, connectors, notes placed inside notes |
-| Joplin | Notebooks, task counts, search, trash, conflict copies |
+| Joplin | Notebooks, tasks, search, WebDAV sync, encryption, version history, trash |
+| Xournal++ | PDF annotation, making room between lines, hold-a-key tools |
 
 ## Run
 
-Needs Node.js 22.18 or newer and a Chromium-based browser or Firefox.
+Needs Node.js 22.18 or newer and a current browser. Chromium is the one tested most.
 
 ```bash
 npm install
@@ -40,40 +42,88 @@ you trust.
 
 ## Things to know
 
-- **Hold** at the end of a stroke to turn it into a clean line, box or ellipse.
+- **Hold** at the end of a stroke to turn it into a clean line, box or ellipse. Hold
+  Shift while drawing for a straight line.
+- **Hold a tool key** to borrow that tool; letting go returns to the last one.
 - **Circle ink** with Select, then choose Link. Ctrl+click opens the link.
 - With a finger you move the canvas; the hand button in the toolbar lets it draw.
 - The pen's eraser end erases and its side button selects.
 - Drag a note from the sidebar onto the canvas to place it there.
-- `![[Note]]` on a page shows that note's drawing.
+- `![[Note]]` on a page shows that note's drawing. `$x^2$` and `$$…$$` are formulas.
+- `- [ ] call Anna @2027-01-31` is a task with a due date. **Tasks** lists all open ones.
+- Notes in the `Templates` folder are templates. `{{title}}`, `{{date}}` and `{{time}}`
+  are filled in.
 
 | Key | Action | Key | Action |
 | --- | --- | --- | --- |
 | V P H E | Select, pen, highlighter, eraser | Ctrl+K | Go to or create a note |
 | S T C | Shape, card, connect | Alt+N | New note |
-| Space+drag | Move around | Ctrl+M | Map |
-| Ctrl+wheel | Zoom | Ctrl+E | Edit or read the page |
-| 0 | Fit everything | Ctrl+Z / Ctrl+Shift+Z | Undo, redo on the canvas |
+| I | Make room between lines | Ctrl+M | Map |
+| 1–6 | Saved pens | Ctrl+E | Edit or read the page |
+| Space+drag | Move around | Ctrl+Z / Ctrl+Shift+Z | Undo, redo on the canvas |
+| Ctrl+wheel | Zoom | 0 | Fit everything |
+
+### PDFs
+
+Drop a PDF on the canvas, or use Insert, and write on it. Its text is searchable. *Export
+canvas as PDF* keeps the original pages and adds your ink as vectors; cards are added as
+pictures, and anything beside the pages goes on an extra page.
+
+### Handwriting search
+
+Settings → Handwriting downloads a recognition model once (PP-OCRv6 small, 21 MB,
+Apache-2.0). After that everything runs offline in your browser. Hungarian letters,
+including ő and ű, are in its alphabet. Search ignores accents and forgives small reading
+errors. To get text you can edit, select ink and choose *Turn handwriting into text*.
+
+### Encryption
+
+Settings → Encryption encrypts notes, drawings, attachments, history and names with
+AES-256-GCM. The key is protected by your password through scrypt.
+
+- **A forgotten password cannot be recovered.**
+- It protects the files on disk and on a sync server while the vault is locked. It does
+  not protect against someone using your computer while it is unlocked.
+- File sizes, the number of files and change times remain visible.
+- Older copies in backups, server version history or browser history are not removed.
+- The design uses standard building blocks but has not been audited.
+
+### Sync
+
+Settings → Sync connects a WebDAV folder, such as Nextcloud, over HTTPS. Edits to
+different lines or different strokes are merged. If both sides changed the same lines,
+your version is kept as a conflict copy. A sync that would delete more than half of the
+files asks first. Version history and trash stay on each computer.
+
+To join an encrypted vault from a second computer, start with an empty folder:
+
+```bash
+npm start -- --vault /path/to/new-folder --no-examples
+```
+
+Syncthing and Git also work on the vault folder. Use one method per vault.
 
 ## Files
 
 ```
 Notebook/Note.md         the page
 Notebook/Note.ink.json   the canvas
-assets/                  images
+assets/                  images and PDFs
+Templates/               templates
 .trash/                  deleted notes
-.inkmap/map.json         positions of notes you moved on the map
+.inkmap/                 history, map positions, encryption key file
+data/                    everything, when the vault is encrypted
 ```
 
-There is no built-in sync, but a folder tool such as Syncthing works. If a note
-changed on disk while you were editing it, InkMap keeps both versions.
+Sync settings, including the WebDAV password in a file only you can read, and the
+handwriting model are in `~/.local/share/inkmap`.
 
 ## Limits
 
-- Handwriting is not recognised as text. Give ink a caption to find it by search.
-- No PDF import and no encryption.
-- Exported SVGs hold cards as embedded HTML, which browsers show but some editors do
-  not. Use PNG there.
+- Handwriting recognition makes mistakes, more so with joined-up writing. Its makers report
+  61% on English handwriting; there is no published figure for Hungarian.
+- Password-protected PDFs have to be saved without the password first.
+- No audio recording, reminders, layers or plugins.
 
 ## Develop
 
@@ -84,6 +134,6 @@ npm test
 npm run build   # typecheck and bundle
 ```
 
-`server/` is a dependency-free Node server that owns the files. In `src/`, `ink.ts`
+`server/` is a small Node server that owns the files. In `src/`, `ink.ts`
 is pure geometry, `render.ts` draws, `board.ts` is the canvas, `editor.ts` the page,
-`map.ts` the map and `main.ts` ties them together.
+`map.ts` the map, `ocr.ts` and `pdf.ts` handwriting and PDFs, and `main.ts` ties them together.

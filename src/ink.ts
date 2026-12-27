@@ -50,7 +50,7 @@ export function compact(p: number[], min: number): number[] {
   return out;
 }
 
-export const isBox = (i: Item): i is BoxItem => i.t === 'card' || i.t === 'doc' || i.t === 'image' || i.t === 'note';
+export const isBox = (i: Item): i is BoxItem => i.t === 'card' || i.t === 'doc' || i.t === 'image' || i.t === 'note' || i.t === 'pdf';
 
 const strokeBox = new WeakMap<Item, Box>();
 export function bounds(i: Item): Box {
@@ -99,6 +99,7 @@ function shapePoints(s: Shape): number[] {
 export function hit(i: Item, x: number, y: number, r: number): boolean {
   if (i.t === 'edge' || !contains(bounds(i), x, y, r)) return false;
   if (isBox(i)) return true;
+  if (i.t === 'shape' && i.fill && i.kind !== 'line' && i.kind !== 'arrow' && inPolygon(shapePoints(i), x, y)) return true;
   const p = i.t === 'stroke' ? i.p : shapePoints(i), step = i.t === 'stroke' ? 3 : 2, reach = r + (i.t === 'stroke' ? i.w : i.sw) / 2;
   if (p.length === step) return Math.hypot(p[0] - x, p[1] - y) <= reach;
   for (let k = 0; k + step < p.length; k += step) if (segDist(x, y, p[k], p[k + 1], p[k + step], p[k + step + 1]) <= reach) return true;
