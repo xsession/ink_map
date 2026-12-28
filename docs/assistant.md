@@ -81,7 +81,7 @@ node server/mcp.ts --vault ~/InkMap --config
 
 - `--install` keeps the rest of the program's settings and a copy of the old file beside it. `--home` gives another folder.
 - `--read-only` leaves out every tool that changes notes.
-- An encrypted vault works only while InkMap is running and unlocked. If it does not run on port 4747, add `--port`. It does not work with `--lan`.
+- An encrypted vault works only while InkMap is running and unlocked. If it does not run on port 4747, add `--port`.
 - What the other program does with your notes, such as sending them to a cloud model, is up to that program. Version history can undo its changes.
 
 | For | Tools |

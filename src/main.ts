@@ -31,6 +31,7 @@ import { setProp } from './props.ts';
 import { PropPanel } from './propui.ts';
 import { FILTERS } from './query.ts';
 import { Reminders } from './remind.ts';
+import { flushOutbox, worker } from './outbox.ts';
 import { baseView, newBase, redrawViews } from './views.ts';
 import { emptyBoard, type Board, type Index, type Item, type Marked, type NoteData, type NoteInfo, type PropValue, type Recording, type Replace, type Rev, type Shelf, type Task } from './types.ts';
 
@@ -808,6 +809,7 @@ const openCommands = run(async () => {
   const all: { label: string; hint?: string; run: () => void }[] = [
     ...plugins.commands(), ...ACTIONS.filter(a => goes[a.id] && a.id !== 'commands' && (a.id !== 'lock' || index.encrypted)).map(a => ({ label: a.label, hint: keys.get(a.id), run: goes[a.id]! })),
     ...templates().map(t => ({ label: `New note from “${baseName(t.path)}”`, hint: 'Template', run: run(() => fromTemplate(t.path)) })),
+    { label: 'Quick note', run: run(async () => { await flush(); location.assign('/capture.html'); }) },
     { label: 'New table, board or calendar of notes', run: () => viewMenu(head, false) },
     ...(cur ? [{ label: 'Properties of this note', run: openProps }, { label: 'Copy a link to this paragraph', run: run(copyBlockLink) }, { label: 'Insert a table, board or calendar of notes', run: () => viewMenu(head, true) }, { label: 'Insert a template', run: run(insertTemplate) }, { label: 'Save this note as a template', run: run(saveTemplate) }, { label: 'Version history', run: run(versions) }, { label: 'Read aloud, or stop', run: readAloud }, { label: 'Replay the drawing', run: () => { if (mode === 'page') setMode('canvas'); setTimeout(() => board.replay(), 60); } }] : []),
     { label: 'Switch between the plain and the dense style', run: () => { localStorage.setItem('inkmap.look', document.documentElement.dataset.look === 'dense' ? 'plain' : 'dense'); rethemed(); layout(); } },
@@ -1089,7 +1091,16 @@ async function start() {
   await plugins.start();
   talk.start();
   void sound.rescue().catch(() => {});
+  void worker(); await sendOutbox();
 }
+/** Quick notes written on this device while the computer was out of reach. */
+async function sendOutbox() {
+  const r = await flushOutbox().catch(() => null);
+  if (r?.sent) { await refresh(); toast(r.sent === 1 ? 'A quick note from this device is now in Inbox.' : `${r.sent} quick notes from this device are now in Inbox.`); }
+  if (r?.left && r.why && r.why instanceof ApiError && r.why.status > 0) toast(`A quick note could not be sent: ${r.why.message}`);
+}
+addEventListener('online', () => { if (!locked) void sendOutbox(); });
+navigator.serviceWorker?.addEventListener('message', e => { const p = e.data?.open; if (!locked && typeof p === 'string' && info(p)) run(openNote)(p); });
 /** The desktop window calls this before it closes. */
 (window as unknown as { inkmapClose(): Promise<void> }).inkmapClose = async () => { if (locked) return; await sound.stop(); await hooks.flush(); };
 run(start)();

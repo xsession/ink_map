@@ -1,1 +1,12 @@
-{"name":"InkMap","short_name":"InkMap","start_url":"/","display":"standalone","background_color":"#fbfcfa","theme_color":"#17203a","icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]}
+{
+  "id": "/", "name": "InkMap", "short_name": "InkMap", "description": "Handwriting, notes and a map of them", "start_url": "/", "scope": "/", "display": "standalone",
+  "background_color": "#fbfcfa", "theme_color": "#e9edf0",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-full.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [{ "name": "Quick note", "url": "/capture.html", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] }],
+  "share_target": { "action": "/share", "method": "POST", "enctype": "multipart/form-data", "params": { "title": "title", "text": "text", "url": "url", "files": [{ "name": "files", "accept": ["image/*", "application/pdf"] }] } }
+}

@@ -39,15 +39,17 @@ npm start -- --vault /path/to/vault
 On Windows, double-click `start.bat`. Both install and build what is missing, then open InkMap with Electron. Options such as
 `--vault` work here too. See [docs/desktop.md](docs/desktop.md).
 
-### Draw on a tablet
+### Use a tablet or phone
 
-```bash
-npm start -- --lan
-```
+In InkMap on your computer, open Settings → Other devices and turn on *Let paired devices in this network use InkMap*. Then:
 
-Open the printed `Tablet` link on a device in the same network. The link contains a
-key that changes at every start. Traffic is plain HTTP, so use it only on a network
-you trust.
+1. **Trust this computer.** Scan the first picture with the device and install the certificate, as the page explains.
+2. **Pair the device.** Scan the second picture, or type the code.
+3. **Install the app** if you like: *Add to Home Screen* or *Install app* in the menu of the browser.
+
+*Quick note* takes text, a drawing and photos and puts them into the notebook `Inbox`. In the installed app it also works while the
+computer is off: the note waits on the device and is sent the next time you open InkMap within reach. More in
+[docs/devices.md](docs/devices.md).
 
 ## Things to know
 
@@ -230,6 +232,7 @@ handwriting model are in `~/.local/share/inkmap`.
   61% on English handwriting; there is no published figure for Hungarian.
 - Password-protected PDFs have to be saved without the password first.
 - Reminders need an open InkMap; nothing arrives while it is closed.
+- Away from the computer, a phone can only write quick notes. Your other notes are not kept on it.
 - Ticking a repeating task in the visual editor does not add the next one. Tick it on the page or in the task list.
 - No layers. Recordings are not turned into text. Obsidian plugins do not work.
 

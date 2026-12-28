@@ -32,6 +32,8 @@ export class Reminders {
   private say(title: string, body: string, path: string, tag: string) {
     const go = () => { window.focus(); this.o.open(path); };
     if (this.blocked || Notification.permission !== 'granted') { toast(`Due: ${title}`, { label: 'Open', run: go }); return; }
-    const n = new Notification(title, { body, tag: 'inkmap-' + tag, icon: '/icon.png' }); n.onclick = go;
+    const o = { body, tag: 'inkmap-' + tag, icon: '/icon.png' };
+    // Phones show messages only through the service worker, which then opens the note.
+    void (navigator.serviceWorker?.getRegistration() ?? Promise.resolve(undefined)).then(async r => { if (r?.active) await r.showNotification(title, { ...o, data: { path } }); else new Notification(title, o).onclick = go; }).catch(() => toast(`Due: ${title}`, { label: 'Open', run: go }));
   }
 }

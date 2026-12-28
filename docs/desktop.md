@@ -16,7 +16,7 @@ Options are the same as for `npm start`:
 - If InkMap already runs with the same vault, the window uses that server.
 - If the port is taken by something else, the next free one is used.
 - Closing the window saves the last changes and stops the server that the window started.
-- The page may use the microphone, full screen and the clipboard, nothing else. Links to websites open in your browser.
+- The page may use the microphone, full screen, the clipboard and notifications, nothing else. Links to websites open in your browser.
 
 ## “Runs without the sandbox” on Linux
 

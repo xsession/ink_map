@@ -98,7 +98,10 @@ export interface Trashed { at: number; path: string }
 export interface SyncState { url: string; user: string; auto: boolean; last?: number; error?: string; running: boolean }
 export interface Status { vault: string; state: 'plain' | 'locked' | 'open'; model: boolean; office: boolean; backup: { dir: string; keep: number; last?: string; error?: string }; sync: SyncState | null; recovery: boolean;
   /** Minutes without use before an encrypted vault locks; 0 is never. */
-  autoLock: number }
+  autoLock: number;
+  /** Asked from the computer InkMap runs on. */
+  near: boolean }
+export interface LanState { on: boolean; running: boolean; forced: boolean; error: string; port: number; hosts: string[]; fingerprint: string; devices: { id: string; name: string; made: number; seen: number }[] }
 export interface SyncResult { sent: number; received: number; removed: number; merged: number; conflicts: string[] }
 export interface Hit { path: string; snippet: string }
 export type MapLayout = Record<string, [number, number]>;

@@ -1,8 +1,9 @@
 import { api, ApiError } from './api.ts';
 import { h, icon, toast } from './dom.ts';
+import { renderSVG } from 'uqr';
 import { ACTIONS, combo, type Keys } from './keys.ts';
 import { isMark, MARKS } from './links.ts';
-import type { AiShown, PluginInfo, Provider, Shelf, Status, SyncResult } from './types.ts';
+import type { AiShown, LanState, PluginInfo, Provider, Shelf, Status, SyncResult } from './types.ts';
 
 type Child = Node | string | null | undefined | false;
 /** Modal with a title and a close button. Resolves when it closes. */
@@ -91,7 +92,7 @@ export async function syncNow(k: Pick<SettingsHooks, 'flush' | 'changed'>): Prom
 export async function settings(k: SettingsHooks, at = '') {
   let s: Status = await api.status();
   const { dir, list: plugged } = await api.plugins();
-  let ai = await api.ai();
+  let ai = await api.ai(), lan: LanState | null = s.near ? await api.lan() : null, host = '';
   const root = h('div', { cls: 'settings' });
   const redraw = async () => { s = await api.status(); draw(); };
   const draw = () => {
@@ -99,6 +100,7 @@ export async function settings(k: SettingsHooks, at = '') {
       h('section', {}, h('h3', {}, 'Style'), h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: k.look() === 'dense', onchange: (e: Event) => { k.look((e.target as HTMLInputElement).checked ? 'dense' : 'plain'); } }), 'Dense, industrial'), h('p', { cls: 'muted' }, 'Small controls, thin lines and little empty space, for large screens and a mouse. It works in light and dark.')),
       h('section', {}, h('h3', {}, 'Handwriting'), ...handwriting()),
       h('section', {}, h('h3', {}, 'Encryption'), ...encryption()),
+      h('section', { cls: 'lan-set' }, h('h3', {}, 'Other devices'), ...devices()),
       h('section', {}, h('h3', {}, 'Sync'), ...sync()),
       h('section', { cls: 'ai-set' }, h('h3', {}, 'Assistant'), ...assistant()),
       h('section', {}, h('h3', {}, 'Plugins'), ...plugins()),
@@ -108,6 +110,31 @@ export async function settings(k: SettingsHooks, at = '') {
       h('section', {}, h('h3', {}, 'Markers'), ...markers()),
       h('section', {}, h('h3', {}, 'Web clipper'), ...clipper()),
       h('section', { cls: 'backup-set' }, h('h3', {}, 'Vault folder and backups'), h('p', {}, s.vault), ...backups()));
+  };
+  const devices = (): Child[] => {
+    const l = lan; if (!l) return [h('p', { cls: 'muted' }, 'Devices are managed on the computer where InkMap runs.'), h('button', { type: 'button', cls: 'txt', onclick: () => { location.assign('/capture.html'); } }, 'Open the page for quick notes')];
+    const turn = async (on: boolean) => { try { lan = await api.setLan(on); } catch (e) { toast((e as Error).message); } draw(); }, day = (n: number) => new Date(n).toLocaleDateString();
+    const out: Child[] = [h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: l.on, disabled: l.forced, onchange: (e: Event) => void turn((e.target as HTMLInputElement).checked) }), 'Let paired devices in this network use InkMap'),
+      h('p', { cls: 'muted' }, l.on ? `The connection is encrypted. InkMap must run on this computer.${l.forced ? ' It was started with --lan.' : ''}` : 'For a tablet or phone in the same network. It stays on until you turn it off here.'), l.error && h('p', { cls: 'error' }, `${l.error}.`)];
+    if (!l.running) return out;
+    if (!l.hosts.includes(host)) host = l.hosts[0];
+    const at = h('select', { onchange: () => { host = at.value; draw(); root.querySelector<HTMLElement>('.lan-set select')?.focus(); } }, ...l.hosts.map(x => h('option', { value: x }, x.endsWith('.local') ? `${x} (name, keeps working when the address changes)` : x))); at.value = host;
+    const qr = (link: string, label: string) => h('img', { cls: 'qr', alt: label, src: 'data:image/svg+xml,' + encodeURIComponent(renderSVG(link, { border: 2 })) }), web = `${host}:${l.port}`;
+    const code = h('div', { cls: 'pair-code' });
+    const pair = h('button', { type: 'button', cls: 'primary', onclick: async () => {
+      let c: { code: string; until: number }; try { c = await api.lanCode(); } catch (e) { toast((e as Error).message); return; }
+      const known = l.devices.length, link = `https://${web}/pair.html`;
+      code.replaceChildren(qr(`${link}#${c.code}`, 'Link for pairing'), h('div', {}, h('p', {}, 'Scan this with the device, or open ', h('b', {}, link), ' and type'), h('p', { cls: 'big' }, `${c.code.slice(0, 5)} ${c.code.slice(5)}`), h('p', { cls: 'muted' }, 'Works once, for 10 minutes. Show it to nobody else.')));
+      // Notice when the device has arrived.
+      const wait = async () => { if (!code.isConnected || !code.firstChild) return; if (Date.now() > c.until) { code.replaceChildren(h('p', { cls: 'muted' }, 'The code has expired.')); return; } const now = await api.lan().catch(() => null); if (now && now.devices.length > known) { lan = now; draw(); toast(`“${now.devices.at(-1)!.name}” is paired.`); return; } setTimeout(() => void wait(), 2000); };
+      void wait();
+    } }, 'Pair a device');
+    out.push(h('label', { cls: 'field' }, h('span', {}, 'Address of this computer'), at),
+      h('details', {}, h('summary', {}, '1. Trust this computer, once for each device'), h('div', { cls: 'pair-code' }, qr(`http://${web}/`, 'Link to the setup page'), h('div', {}, h('p', {}, 'Scan this, or open ', h('b', {}, `http://${web}`), ', and follow the steps. You can pair without this, but then the browser warns, and InkMap cannot be installed as an app.'),
+        h('p', {}, 'The certificate on the device must show this SHA-256 fingerprint:'), h('code', {}, l.fingerprint), h('p', {}, h('a', { href: '/inkmap.crt', download: 'inkmap.crt' }, 'Save the certificate here'), ' to carry it over another way.')))),
+      h('div', { cls: 'pair-step' }, h('p', {}, h('b', {}, '2. Pair the device')), pair, code),
+      ...(l.devices.length ? [h('p', {}, h('b', {}, 'Paired devices')), ...l.devices.map(d => h('div', { cls: 'mark-row' }, h('span', {}, d.name, h('small', { cls: 'muted' }, ` paired ${day(d.made)}, last used ${day(d.seen)}`)), h('button', { type: 'button', cls: 'txt', 'aria-label': `Remove ${d.name}`, onclick: async () => { if (await confirmBox(`Remove “${d.name}”?`, 'It can no longer open your notes and has to be paired again.', 'Remove')) { lan = await api.dropDevice(d.id); draw(); } } }, 'Remove')))] : []));
+    return out;
   };
   const markers = () => {
     const own = k.shelf().marks, sign = field('Emoji', 'text', { required: true, maxlength: '12' }), name = field('Meaning', 'text', { required: true, maxlength: '40' });

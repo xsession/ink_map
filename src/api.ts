@@ -1,4 +1,4 @@
-import type { AiShown, Board, Change, Clash, Hit, Index, MapLayout, Marked, ModelRow, NoteData, PluginInfo, Replace, Rev, Settle, Shelf, Skill, Status, SyncResult, Talk, Task, Trashed, Unfinished, Version } from './types.ts';
+import type { AiShown, Board, Change, Clash, Hit, Index, LanState, MapLayout, Marked, ModelRow, NoteData, PluginInfo, Replace, Rev, Settle, Shelf, Skill, Status, SyncResult, Talk, Task, Trashed, Unfinished, Version } from './types.ts';
 
 export class ApiError extends Error { status: number; constructor(status: number, m: string) { super(m); this.status = status; } }
 
@@ -11,6 +11,8 @@ async function call<T>(method: string, url: string, body?: unknown, keepalive = 
     body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
   }).catch(() => { throw new ApiError(0, 'InkMap’s server is not running'); });
   const data = await res.json().catch(() => ({}));
+  // This device was removed in Settings, or never paired.
+  if (res.status === 401 && res.headers.get('x-inkmap-pair') && location.pathname === '/') location.assign('/pair.html');
   if (!res.ok) throw new ApiError(res.status, data.error ?? 'Something went wrong');
   return data;
 }
@@ -72,6 +74,10 @@ export const api = {
   saveLocked: (path: string, password: string, rev: Rev, md: string, board: Board, keepalive = false) => call<{ rev: Rev; conflict?: string }>('PUT', '/api/note-locked', { path, password, rev, md, board }, keepalive),
   unlockNote: (path: string, password: string) => call<NoteData>('POST', '/api/note-unlock', { path, password }),
   backup: (dir: string, keep: number) => call('PUT', '/api/backup', { dir, keep }),
+  lan: () => call<LanState>('GET', '/api/lan'),
+  setLan: (on: boolean) => call<LanState>('PUT', '/api/lan', { on }),
+  lanCode: () => call<{ code: string; until: number }>('POST', '/api/lan/code', {}),
+  dropDevice: (id: string) => call<LanState>('POST', '/api/lan/remove', { id }),
   shelf: () => call<Shelf>('GET', '/api/shelf'),
   setShelf: (o: Partial<Shelf>) => call<Shelf>('PUT', '/api/shelf', o),
   marked: () => call<Marked[]>('GET', '/api/marked'),

@@ -1,7 +1,6 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import http from 'node:http';
-import { homedir, networkInterfaces } from 'node:os';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -13,6 +12,7 @@ import { Ai } from './ai.ts';
 import { Assistant } from './assistant.ts';
 import { Backups, zip } from './backup.ts';
 import { Idle } from './idle.ts';
+import { Lan } from './lan.ts';
 import { officeReady, officeToPdf } from './office.ts';
 import { frame, Plugins } from './plugins.ts';
 import { dataDir, Sync } from './sync.ts';
@@ -41,10 +41,6 @@ await backups.load();
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, () => process.exit(0));
 const pdfjs = path.join(path.dirname(fileURLToPath(import.meta.resolve('pdfjs-dist/package.json'))));
 
-/** With --lan every device needs this key; it changes at each start. */
-const key = opt.lan ? randomBytes(16).toString('hex') : '';
-const same = (a: string) => a.length === key.length && timingSafeEqual(Buffer.from(a), Buffer.from(key));
-
 const MIME: Record<string, string> = {
   html: 'text/html; charset=utf-8', js: 'text/javascript', mjs: 'text/javascript', wasm: 'application/wasm', pdf: 'application/pdf', css: 'text/css', svg: 'image/svg+xml', json: 'application/json',
   webmanifest: 'application/manifest+json', woff2: 'font/woff2', woff: 'font/woff',
@@ -53,11 +49,11 @@ const MIME: Record<string, string> = {
 };
 const MAX_BODY = 200 * 1024 * 1024;
 
-async function body(req: http.IncomingMessage): Promise<Buffer> {
+async function body(req: http.IncomingMessage, most = MAX_BODY): Promise<Buffer> {
   const parts: Buffer[] = [];
   let size = 0;
   for await (const c of req) {
-    if ((size += c.length) > MAX_BODY) throw new VaultError(413, 'That is too large (200 MB limit)');
+    if ((size += c.length) > most) throw new VaultError(413, `That is too large (${Math.ceil(most / 1024 / 1024)} MB limit)`);
     parts.push(c);
   }
   return Buffer.concat(parts);
@@ -69,7 +65,9 @@ async function file(res: http.ServerResponse, abs: string, cache: string) {
   res.end(data);
 }
 
-async function api(req: http.IncomingMessage, url: URL): Promise<unknown> {
+/** `near` is true for requests from this computer. */
+async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<unknown> {
+  const here = () => { if (!near) throw new VaultError(403, 'Change this on the computer where InkMap runs'); };
   const q = (k: string) => url.searchParams.get(k) ?? '';
   const route = `${req.method} ${url.pathname}`;
   // A custom header forces a CORS preflight, so other websites cannot write to the vault.
@@ -102,7 +100,7 @@ async function api(req: http.IncomingMessage, url: URL): Promise<unknown> {
     case 'PUT /api/note-locked': if (typeof b.md !== 'string' || !b.board) throw new VaultError(400, 'Invalid note'); return vault.saveLocked(String(b.path), String(b.password), b.rev ?? {}, b.md, b.board);
     case 'POST /api/note-unlock': return vault.unlockNote(String(b.path), String(b.password));
     case 'PUT /api/backup':
-      if (!/^(::ffff:)?127\.|^::1$/.test(req.socket.remoteAddress ?? '')) throw new VaultError(403, 'Change this on the computer where InkMap runs');
+      here();
       await backups.set(String(b.dir ?? ''), Number(b.keep)); return backups.state;
     case 'POST /api/rename': return vault.rename(b.from, b.to);
     case 'POST /api/trash': await vault.trash(b.path); return {};
@@ -116,7 +114,7 @@ async function api(req: http.IncomingMessage, url: URL): Promise<unknown> {
     case 'GET /api/ai': return ai.shown();
     case 'PUT /api/ai': {
       // These settings can start a program, so other devices may not change them.
-      if (!/^(::ffff:)?127\.|^::1$/.test(req.socket.remoteAddress ?? '')) throw new VaultError(403, 'Change this on the computer where InkMap runs');
+      here();
       await ai.save(b); await assistant.clear(); return ai.shown();
     }
     case 'GET /api/ai/models': return ai.listed();
@@ -150,7 +148,11 @@ async function api(req: http.IncomingMessage, url: URL): Promise<unknown> {
     case 'GET /api/trash': return vault.trashed();
     case 'POST /api/restore': return { path: await vault.restore(b) };
     case 'POST /api/empty-trash': return { count: await vault.emptyTrash() };
-    case 'GET /api/status': return { vault: vault.root, state: await vault.state(), model: await modelReady(), office: await officeReady(), backup: backups.state, sync: sync.state(), recovery: !!(await vault.keyFile())?.recovery, autoLock: idle.minutes };
+    case 'GET /api/lan': here(); return lan.state();
+    case 'PUT /api/lan': here(); await lan.set(b.on === true); return lan.state();
+    case 'POST /api/lan/code': here(); return lan.newCode();
+    case 'POST /api/lan/remove': here(); await lan.remove(String(b.id)); return lan.state();
+    case 'GET /api/status': return { near, vault: vault.root, state: await vault.state(), model: await modelReady(), office: await officeReady(), backup: backups.state, sync: sync.state(), recovery: !!(await vault.keyFile())?.recovery, autoLock: idle.minutes };
     case 'POST /api/unlock': await vault.unlock(String(b.password)); return {};
     case 'POST /api/lock': vault.forget(); await assistant.clear(); return {};
     case 'POST /api/encrypt': await vault.encrypt(b.password); await sync.forgetBase(); return {};
@@ -168,24 +170,30 @@ async function api(req: http.IncomingMessage, url: URL): Promise<unknown> {
   throw new VaultError(404, 'Not found');
 }
 
-const server = http.createServer(async (req, res) => {
+const answer = (near: boolean): http.RequestListener => async (req, res) => {
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('referrer-policy', 'no-referrer');
   res.setHeader('content-security-policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; object-src 'none'; img-src 'self' data: blob: https:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
   try {
     // Refusing unknown host names stops DNS-rebinding pages from reading notes.
     const host = (req.headers.host ?? '').replace(/:\d+$/, '');
-    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(host) && !(opt.lan && /^\d+\.\d+\.\d+\.\d+$/.test(host))) throw new VaultError(403, 'Unknown host');
+    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(host) && !(!near && lan.allows(host))) throw new VaultError(403, 'Unknown host');
     const url = new URL(req.url ?? '/', 'http://localhost');
-    if (key) {
-      if (same(url.searchParams.get('key') ?? '')) {
-        res.writeHead(302, { 'set-cookie': `inkmap=${key}; HttpOnly; SameSite=Strict; Path=/`, location: '/' }).end();
-        return;
+    if (!near) {
+      if (url.pathname === '/api/pair') {
+        if (req.method !== 'POST' || req.headers['x-inkmap'] !== '1') throw new VaultError(403, 'Forbidden');
+        let b: { code?: unknown; name?: unknown }; try { b = JSON.parse((await body(req, 4096)).toString('utf8')) ?? {}; } catch (e) { if (e instanceof VaultError) throw e; throw new VaultError(400, 'Invalid JSON'); }
+        res.setHeader('set-cookie', await lan.pair(String(b.code ?? ''), String(b.name ?? '')));
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end('{}'); return;
       }
-      if (!same(/(?:^|; )inkmap=([^;]*)/.exec(req.headers.cookie ?? '')?.[1] ?? '')) throw new VaultError(401, 'Open the link printed in the terminal');
-    }
+      // The program itself is no secret; everything else needs a paired device.
+      if (!lan.known(req, res) && !/^\/(assets\/[\w.-]+|(pair|capture)\.html|sw\.js|app\.webmanifest|icon[\w-]*\.(png|svg))$/.test(url.pathname)) {
+        if (url.pathname === '/' || url.pathname === '/clip') { res.writeHead(302, { location: '/pair.html', 'cache-control': 'no-store' }).end(); return; }
+        res.setHeader('x-inkmap-pair', '1'); throw new VaultError(401, 'This device is not paired with InkMap');
+      }
+    } else if (url.pathname === '/inkmap.crt') { res.writeHead(200, { 'content-type': 'application/x-x509-ca-cert', 'content-disposition': 'attachment; filename="inkmap.crt"', 'cache-control': 'no-store' }).end(await lan.root()); return; }
     if (url.pathname.startsWith('/api/')) {
-      const out = JSON.stringify(await api(req, url));
+      const out = JSON.stringify(await api(req, url, near));
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(out);
       return;
     }
@@ -226,16 +234,22 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ error: status === 500 ? 'The server could not complete that' : (e as Error).message }));
   }
-});
+};
+const server = http.createServer(answer(true));
+const lan = new Lan(vault.root, dataDir(), port + 1, opt.lan!, answer(false));
 // Started by the desktop window: end with it, even if it crashes. Open requests, such as a last save, are finished first.
 if (process.env.INKMAP_WINDOW) process.stdin.resume().on('close', () => { server.close(() => process.exit()); server.closeIdleConnections(); setTimeout(() => process.exit(), 5000).unref(); });
 server.on('error', (e: NodeJS.ErrnoException) => {
   console.error(e.code === 'EADDRINUSE' ? `Port ${port} is in use. Try: npm start -- --port ${port + 1}` : e);
   process.exit(1);
 });
-server.listen(port, opt.lan ? '0.0.0.0' : '127.0.0.1', () => {
-  const suffix = key ? `/?key=${key}` : '';
-  console.log(`InkMap  http://localhost:${port}${suffix}\nVault   ${vault.root}`);
-  if (opt.lan) for (const n of Object.values(networkInterfaces()).flat())
-    if (n?.family === 'IPv4' && !n.internal) console.log(`Tablet  http://${n.address}:${port}${suffix}`);
+server.listen(port, '127.0.0.1', () => {
+  console.log(`InkMap  http://localhost:${port}\nVault   ${vault.root}`);
+  void lan.load().then(async () => {
+    const l = await lan.state();
+    if (!l.running) { if (l.error) console.log(`${l.error}. Other devices cannot connect.`); return; }
+    const at = l.hosts[0];
+    console.log(`Devices https://${at}:${l.port}  (first time: http://${at}:${l.port} explains the setup)`);
+    if (opt.lan) console.log(`Pairing code, valid for 10 minutes: ${lan.newCode().code}`);
+  }).catch(e => console.error(e));
 });

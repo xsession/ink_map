@@ -268,6 +268,7 @@ textarea { font: inherit; color: inherit; background: var(--paper); border: 1px 
 .footnotes { margin-top: 1.6em; padding-top: .8em; border-top: 1px solid var(--line); font-size: .88em; } .footnotes p { margin: 0; display: inline; } sup.fn { font-size: .72em; line-height: 0; } .fn-back { text-decoration: none; }
 .diagram { max-width: 100%; height: auto; display: block; margin: 0 auto .9em; }
 .peek { position: fixed; z-index: 35; width: min(360px, calc(100vw - 16px)); max-height: 300px; overflow: auto; background: var(--raised); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); padding: 10px 14px; font-size: 14px; } .peek > b { display: block; margin-bottom: 6px; } .peek .md { font: 14px/1.5 var(--read); } .peek canvas { width: 100%; height: auto; margin-bottom: 6px; }
+.pair-code { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: flex-start; margin: 10px 0; } .pair-code > div { flex: 1; min-width: 220px; } .pair-code code { font-size: 12px; overflow-wrap: anywhere; } .pair-code .big { font: 600 24px/1.2 ui-monospace, monospace; letter-spacing: .08em; margin: 6px 0; } .qr { width: 180px; height: 180px; background: #fff; border-radius: 8px; } .pair-step { margin: 10px 0; }
 .saved .note:first-child { flex: 1; font-weight: 400; color: inherit; padding-left: 12px; } .saved .note:first-child::before { display: none; }
 
 /* ---- Dense: the look of an engineering tool, after Embeddyn's Lab. Neutral greys, amber for focus and choice, cyan for links. ---- */
