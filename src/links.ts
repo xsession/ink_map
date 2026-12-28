@@ -47,6 +47,14 @@ export function parseTags(md: string): string[] {
   return [...out];
 }
 
+/** Headings of a page outside code, with their line number. */
+export function headings(md: string): { level: number; text: string; line: number }[] {
+  const out: { level: number; text: string; line: number }[] = [], skip = (FRONT.exec(md)?.[0].split('\n').length ?? 1) - 1;
+  let code = false;
+  md.split('\n').forEach((l, line) => { if (line < skip) return; if (/^\s*```/.test(l)) { code = !code; return; } const m = !code && /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(l); if (m) out.push({ level: m[1].length, text: m[2].replace(/!?\[\[(?:[^\]|]+\|)?([^\]]+)\]\]/g, '$1').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`~]|==/g, ''), line }); });
+  return out;
+}
+
 /** Resolve a link the way Obsidian does: full path first, then file name. */
 export function resolveLink(target: string, paths: Iterable<string>, from = ''): string | null {
   const want = target.trim().replace(/\.md$/i, '').replace(/^\/+/, '').toLowerCase();
@@ -100,6 +108,7 @@ export function boardText(b: Board): string {
   for (const i of b.items) {
     if (i.t === 'card') out.add(i.text);
     if (i.label) out.add(i.label);
+    if (i.t === 'file') out.add(i.name);
   }
   return [...out].join('\n');
 }
@@ -120,6 +129,29 @@ export function parseTasks(md: string, path = ''): Task[] {
 export function toggleTask(md: string, n: number): string {
   let at = -1;
   return md.replace(TASK(), (all, code, head, mark, tail, text) => (code !== undefined || ++at !== n ? all : head + (mark === ' ' ? 'x' : ' ') + tail + text));
+}
+
+/** Markers in the order of their shortcuts, Alt+1 to Alt+9. A paragraph is marked by starting with one. */
+export const MARKS: [icon: string, name: string][] = [['⭐', 'Important'], ['❓', 'Question'], ['💡', 'Idea'], ['📌', 'Remember'], ['📖', 'Definition'], ['❗', 'Urgent'], ['📞', 'Contact'], ['🔗', 'Look up'], ['✅', 'Decided']];
+export const isMark = (s: string) => /^\p{Extended_Pictographic}(?:\uFE0F|\p{EMod}|\u200D\p{Extended_Pictographic})*$/u.test(s);
+const LEAD = /^[^\S\n]*(?:>[^\S\n]*)*(?:(?:[-*+]|\d+[.)])[^\S\n]+(?:\[[ xX]\][^\S\n]+)?|#{1,6}[^\S\n]+)?/;
+const front = (line: string, icons: string[]) => { const lead = LEAD.exec(line)![0], rest = line.slice(lead.length), icon = icons.find(i => rest.startsWith(i)); return { lead, icon, text: icon ? rest.slice(icon.length).replace(/^\uFE0F/, '').trimStart() : rest }; };
+/** Marked lines outside code, with their line number. */
+export function parseMarks(md: string, icons: string[]): { icon: string; text: string; line: number }[] {
+  const out: { icon: string; text: string; line: number }[] = [], skip = (FRONT.exec(md)?.[0].split('\n').length ?? 1) - 1;
+  let code = false;
+  md.split('\n').forEach((l, line) => {
+    if (line < skip) return;
+    if (/^\s*```/.test(l)) { code = !code; return; }
+    const f = !code && front(l, icons);
+    if (f && f.icon) out.push({ icon: f.icon, text: f.text.trim(), line });
+  });
+  return out;
+}
+/** Set the marker of a line, or take it off when it has this one or `icon` is empty. */
+export function markLine(line: string, icon: string, icons: string[]): string {
+  const f = front(line, icons);
+  return f.lead + (icon && f.icon !== icon ? icon + ' ' : '') + f.text;
 }
 
 const TAG = '\\p{L}\\p{N}_/-';

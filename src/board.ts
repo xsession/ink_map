@@ -1,12 +1,14 @@
 import { h, icon, iconBtn, menu } from './dom.ts';
-import { bounds, compact, contains, eraseStroke, hit, isBox, lassoed, nearCurve, outline, pathData, recognize, scale, translate, union } from './ink.ts';
+import { bounds, compact, contains, eraseStroke, hit, inkAlpha, isBox, lassoed, nearCurve, outline, pathData, recognize, scale, scratched, translate, union } from './ink.ts';
 import { pageText } from './links.ts';
 import type { ActionId, Keys } from './keys.ts';
 import type { Imported } from './pdf.ts';
 import { contentBox, drawInk, edgesOf, INKS, inkColor, isDark, linkGroups, themeAt } from './render.ts';
-import { emptyBoard, uid, type Board, type Box, type BoxItem, type Item, type Paper, type PdfPage, type Place, type Shape, type ShapeKind, type Stroke } from './types.ts';
+import { answer } from './calc.ts';
+import { momentOf } from './sound.ts';
+import { emptyBoard, uid, type Board, type Box, type BoxItem, type Item, type Nib, type Paper, type Recording, type PdfPage, type Place, type Shape, type ShapeKind, type Stroke } from './types.ts';
 
-export type Tool = 'select' | 'pen' | 'marker' | 'eraser' | 'shape' | 'card' | 'connect' | 'pan' | 'room';
+export type Tool = 'select' | 'pen' | 'marker' | 'eraser' | 'shape' | 'card' | 'connect' | 'pan' | 'room' | 'laser';
 export interface Hooks {
   changed(b: Board): void;
   open(target: string): void;
@@ -16,6 +18,15 @@ export interface Hooks {
   caption(current: string): Promise<string | null>;
   extract(items: Item[]): Promise<string | null>;
   upload(f: Blob): Promise<string>;
+  attach(f: File): Promise<string>;
+  /** Print an office file to PDF, or null if that was declined or failed. */
+  print(f: File): Promise<File | null>;
+  crop(src: string): Promise<{ src: string; w: number; h: number } | null>;
+  /** Markers and their names. */
+  marks(): [string, string][];
+  /** The recording being played and its position, to tie new ink to it. */
+  playing(): [string, number] | null;
+  hear(r: Recording, ms: number): void;
   render(md: string): HTMLElement;
   thumb(target: string): Promise<HTMLCanvasElement | null>;
   importPdf(f: Blob): Promise<Imported | null>;
@@ -28,14 +39,17 @@ export interface Hooks {
   table(text?: string): Promise<string | false | null> | undefined;
 }
 interface Action { move(e: PointerEvent, x: number, y: number): void; up(): void; cancel(): void }
-interface Prefs { tool: Tool; pen: { c: string; w: number }; marker: { c: string; w: number }; shape: { c: string; w: number; kind: ShapeKind; fill: boolean }; whole: boolean; finger: boolean; saved: Preset[] }
-interface Preset { tool: 'pen' | 'marker'; c: string; w: number }
+interface Prefs { tool: Tool; pen: { c: string; w: number; nib?: Nib }; marker: { c: string; w: number }; shape: { c: string; w: number; kind: ShapeKind; fill: boolean }; whole: boolean; rub: number; scratch: boolean; finger: boolean; saved: Preset[] }
+interface Preset { tool: 'pen' | 'marker'; c: string; w: number; nib?: Nib }
 
 const TOOLS: [Tool & ActionId, string][] = [['select', 'Select'], ['pen', 'Pen'], ['marker', 'Highlighter'], ['eraser', 'Eraser'], ['shape', 'Shape'], ['card', 'Text card'], ['connect', 'Connect cards']];
 const WIDTHS = { pen: [2.5, 4, 7, 12], marker: [12, 20, 32], shape: [1.5, 2.5, 5] };
 const SHAPES: [ShapeKind, string][] = [['rect', 'Box'], ['ellipse', 'Ellipse'], ['line', 'Line'], ['arrow', 'Arrow']];
+const NIBS: [Nib | undefined, string][] = [[undefined, 'Fountain pen'], ['ball', 'Ballpoint'], ['brush', 'Brush'], ['pencil', 'Pencil']];
+const TINTS: [string | undefined, string][] = [[undefined, 'No colour'], ['yellow', 'Yellow'], ['green', 'Green'], ['blue', 'Blue'], ['pink', 'Pink'], ['orange', 'Orange'], ['violet', 'Violet']];
 const PAPERS: [Paper, string][] = [['dots', 'Dots'], ['grid', 'Grid'], ['lines', 'Lines'], ['plain', 'Plain']];
 const CLIP = 'inkmap-items:';
+export const sizeText = (n: number) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} kB` : `${(n / 1e6).toFixed(1)} MB`);
 const load = <T extends { shape: object },>(k: string, d: T): T => { try { const v = JSON.parse(localStorage.getItem(k) ?? '{}'); return { ...d, ...v, shape: { ...d.shape, ...v.shape } }; } catch { return d; } };
 
 export class BoardView {
@@ -62,9 +76,13 @@ export class BoardView {
   /** Where view positions are remembered; session-only for encrypted vaults, since keys hold note names. */
   memory: Storage = localStorage;
   private held: { key: string; back: Tool; at: number; used: boolean } | null = null;
+  /** How visible an item is while a recording or the drawing is played back. */
+  private fade: ((i: Item) => number) | undefined;
+  private laser: { x: number; y: number; t: number; first: boolean }[] = [];
+  private showing = 0;
   private pdfTimer = 0; private pdfBusy = false;
   private lastTap = { t: 0, x: 0, y: 0 }; private commitEdit: (() => void) | null = null;
-  private prefs = load<Prefs>('inkmap.tools', { tool: 'pen', pen: { c: 'ink', w: 4 }, marker: { c: 'yellow', w: 20 }, shape: { c: 'ink', w: 2.5, kind: 'rect', fill: false }, whole: false, finger: false, saved: [{ tool: 'pen', c: 'ink', w: 2.5 }, { tool: 'pen', c: 'red', w: 4 }, { tool: 'marker', c: 'yellow', w: 20 }] });
+  private prefs = load<Prefs>('inkmap.tools', { tool: 'pen', pen: { c: 'ink', w: 4 }, marker: { c: 'yellow', w: 20 }, shape: { c: 'ink', w: 2.5, kind: 'rect', fill: false }, whole: false, rub: 9, scratch: true, finger: false, saved: [{ tool: 'pen', c: 'ink', w: 2.5 }, { tool: 'pen', c: 'red', w: 4 }, { tool: 'marker', c: 'yellow', w: 20 }] });
 
   constructor(hooks: Hooks) {
     this.hooks = hooks;
@@ -80,7 +98,7 @@ export class BoardView {
       e.preventDefault();
       const [x, y] = this.at(e), note = e.dataTransfer?.getData('application/x-inkmap');
       if (note) this.add({ id: uid(), t: 'note', x, y, w: 240, h: 170, note });
-      else void this.addImages([...(e.dataTransfer?.files ?? [])], x, y);
+      else void this.addFiles([...(e.dataTransfer?.files ?? [])], x, y);
     });
     this.drawBar();
   }
@@ -88,6 +106,7 @@ export class BoardView {
   // ---- content -------------------------------------------------------------
   load(key: string, board: Board, md: string) {
     this.commitEdit?.(); this.action?.cancel(); this.action = null;
+    this.stopShow(); this.fade = undefined; this.laser = [];
     md = pageText(md); this.key = key; this.docText = md; this.sel.clear(); this.undos = []; this.redos = [];
     for (const n of this.nodes.values()) n.el.remove();
     this.nodes.clear();
@@ -126,6 +145,9 @@ export class BoardView {
     next = next.filter(i => i.t !== 'edge' || (ids.has(i.from) && ids.has(i.to)));
     this.undos.push(before); if (this.undos.length > 200) this.undos.shift();
     this.redos = [];
+    // New things remember their moment, and the recording that was playing.
+    const old = new Set(before.map(i => i.id)), rec = this.hooks.playing(), at = Date.now();
+    if (this.items !== next) next = next.map(i => (old.has(i.id) || i.t === 'edge' || i.t === 'doc' ? i : { ...i, at: i.at ?? at, ...(rec && !i.rec && { rec }) }));
     this.items = next;
     for (const id of this.sel) if (!ids.has(id)) this.sel.delete(id);
     this.sync(); this.emit(); this.drawBar(); this.redraw();
@@ -165,6 +187,7 @@ export class BoardView {
     if (i.t === 'doc') return h('div', { cls: 'card doc' }, this.hooks.render(this.docText));
     if (i.t === 'image') return h('img', { cls: 'pic', src: '/vault/' + i.src, alt: i.label ?? '', draggable: 'false' });
     if (i.t === 'pdf') return h('div', { cls: 'pdf' });
+    if (i.t === 'file') return h('div', { cls: 'file' }, icon('clip'), h('span', {}, i.name, h('small', {}, sizeText(i.size))));
     const pic = h('div', { cls: 'pic-slot' });
     void this.hooks.thumb(i.note).then(c => pic.replaceChildren(c ?? h('span', { cls: 'muted' }, 'Not created yet')));
     return h('div', { cls: 'portal' }, pic, h('div', { cls: 'portal-name' }, icon('note'), h('span', {}, i.note.split('/').pop()!)));
@@ -224,7 +247,9 @@ export class BoardView {
       if (this.board.paper === 'grid') for (let i = x0; i < x + view.w; i += s) b.fillRect(i, y, px, view.h);
     }
     this.world.style.transform = this.over.style.transform = `translate(${-x * z}px,${-y * z}px) scale(${z})`;
-    drawInk(prep(this.front), this.items, view);
+    this.el.style.setProperty('--tint', this.board.tint && INKS[this.board.tint] ? `var(--c-${this.board.tint})` : 'transparent');
+    drawInk(prep(this.front), this.items, view, this.items, this.fade);
+    for (const n of this.nodes.values()) { const o = this.fade?.(n.item) ?? 1; n.el.style.opacity = o === 1 ? '' : String(o); }
     const g = prep(this.live);
     const box = this.selBox();
     if (box) {
@@ -232,7 +257,7 @@ export class BoardView {
       g.setLineDash([5 / z, 4 / z]); g.strokeRect(box.x - 6 / z, box.y - 6 / z, box.w + 12 / z, box.h + 12 / z); g.setLineDash([]);
       g.beginPath(); g.arc(box.x + box.w + 6 / z, box.y + box.h + 6 / z, 6 / z, 0, 7); g.fill();
     }
-    this.overlay?.();
+    this.overlay?.(); this.drawLaser(g, z);
     this.placeSelBar(box);
     clearTimeout(this.pdfTimer); this.pdfTimer = window.setTimeout(() => void this.paintPdf(), 90);
     if (this.key) this.memory.setItem('inkmap.view:' + this.key, JSON.stringify(this.view));
@@ -264,7 +289,7 @@ export class BoardView {
 
   // ---- input ---------------------------------------------------------------
   private down(e: PointerEvent) {
-    e.preventDefault(); this.fitted = false; this.commitEdit?.(); this.el.focus({ preventScroll: true });
+    e.preventDefault(); this.fitted = false; this.stopShow(); this.commitEdit?.(); this.el.focus({ preventScroll: true });
     if (e.pointerType === 'pen') { this.lastPen = performance.now(); this.touches.clear(); if (this.action) this.action.cancel(); this.action = null; }
     if (e.pointerType === 'touch') {
       // A hand resting on the screen while the pen is in use is not input.
@@ -283,7 +308,7 @@ export class BoardView {
     const [x, y] = this.at(e);
     this.actionId = e.pointerId;
     this.action = tool === 'pan' ? this.pan(e) : tool === 'eraser' ? this.erase(x, y) : tool === 'shape' ? this.shape(x, y)
-      : tool === 'card' ? this.newCard(x, y) : tool === 'connect' ? this.connect(x, y) : tool === 'room' ? this.room(y) : tool === 'select' ? this.select(e, x, y) : this.draw(e, tool);
+      : tool === 'card' ? this.newCard(x, y) : tool === 'connect' ? this.connect(x, y) : tool === 'room' ? this.room(y) : tool === 'laser' ? this.point(x, y) : tool === 'select' ? this.select(e, x, y) : this.draw(e, tool);
   }
   private moved(e: PointerEvent) {
     if (e.pointerType === 'pen') this.lastPen = performance.now();
@@ -312,8 +337,8 @@ export class BoardView {
     if (e.key === ' ') { this.space = true; this.el.classList.add('panning'); return true; }
     if (mod && k === 'z') { this.undo(!e.shiftKey); return true; }
     if (mod && k === 'y') { this.undo(false); return true; }
-    if (mod && k === 'a') { this.setTool('select'); this.sel = new Set(this.items.filter(i => i.t !== 'edge').map(i => i.id)); this.redraw(); return true; }
-    const act = this.hooks.keys.action(e), t = act === 'room' ? 'room' : TOOLS.find(t => t[0] === act)?.[0];
+    if (mod && k === 'a') { this.setTool('select'); this.sel = new Set(this.items.filter(i => i.t !== 'edge' && !i.fixed).map(i => i.id)); this.redraw(); return true; }
+    const act = this.hooks.keys.action(e), t = act === 'room' || act === 'laser' ? act : TOOLS.find(t => t[0] === act)?.[0];
     if (act === 'duplicate') { this.duplicate(); return true; }
     if (act === 'fit') { this.fit(); return true; }
     if (t) {
@@ -340,7 +365,7 @@ export class BoardView {
     return { move: e => { this.view.x -= (e.clientX - px) / this.view.z; this.view.y -= (e.clientY - py) / this.view.z; px = e.clientX; py = e.clientY; this.redraw(); }, up() {}, cancel() {} };
   }
   private draw(first: PointerEvent, tool: 'pen' | 'marker'): Action {
-    const { c, w } = this.prefs[tool], began = Date.now(), p: number[] = [], sim = first.pointerType !== 'pen';
+    const { c, w } = this.prefs[tool], nib = tool === 'pen' ? this.prefs.pen.nib : undefined, rec = this.hooks.playing(), began = Date.now(), p: number[] = [], sim = first.pointerType !== 'pen';
     let snapped: ReturnType<typeof recognize> = null, still = 0, anchor = [first.clientX, first.clientY];
     const push = (e: PointerEvent) => p.push(...this.at(e), sim ? 0.5 : e.pressure || 0.1);
     const hold = () => {
@@ -353,7 +378,7 @@ export class BoardView {
     const mk = (): Shape => ({ id: uid(), t: 'shape', c, sw: tool === 'pen' ? Math.max(1.5, w * 0.6) : w, ...snapped! });
     this.overlay = () => {
       if (snapped) drawInk(this.g, [mk()], undefined, this.items);
-      else { this.g.globalAlpha = tool === 'marker' ? 0.38 : 1; this.g.fillStyle = inkColor(c, dark); this.g.fill(new Path2D(pathData(outline({ p, w, tool, sim }, false)))); this.g.globalAlpha = 1; }
+      else { this.g.globalAlpha = inkAlpha({ tool, nib }); this.g.fillStyle = inkColor(c, dark); this.g.fill(new Path2D(pathData(outline({ p, w, tool, sim, nib }, false)))); this.g.globalAlpha = 1; }
     };
     this.redraw();
     const stop = () => clearTimeout(still);
@@ -371,15 +396,21 @@ export class BoardView {
         if (Math.hypot(e.clientX - anchor[0], e.clientY - anchor[1]) > 4) { anchor = [e.clientX, e.clientY]; hold(); }
         this.redraw();
       },
-      up: () => { stop(); this.add(snapped ? mk() : { id: uid(), t: 'stroke', tool, c, w, p: compact(p, 0.6 / this.view.z), at: began, ...(sim && { sim }) }); },
+      up: () => {
+        stop();
+        const gone = this.prefs.scratch && tool === 'pen' && !snapped ? scratched(p, this.items) : [];
+        if (gone.length) { this.commit(this.items.filter(i => !gone.includes(i))); return; }
+        this.add(snapped ? mk() : { id: uid(), t: 'stroke', tool, c, w, p: compact(p, 0.6 / this.view.z), at: began, ...(nib && { nib }), ...(rec && { rec }), ...(sim && { sim }) });
+      },
       cancel: () => { stop(); this.overlay = null; },
     };
   }
   private erase(x: number, y: number): Action {
-    const before = this.items, r = 9 / this.view.z;
+    const before = this.items, r = this.prefs.rub / this.view.z;
     let [lx, ly] = [x, y];
     const rub = (x: number, y: number) => {
       this.items = this.items.flatMap<Item>(i => {
+        if (i.fixed) return [i];
         if (i.t === 'stroke') return this.prefs.whole ? (hit(i, x, y, r) ? [] : [i]) : eraseStroke(i, x, y, r) ?? [i];
         return i.t === 'shape' && hit(i, x, y, r) ? [] : [i];
       });
@@ -422,6 +453,54 @@ export class BoardView {
       up: () => { if (this.items !== before) this.commit(this.items, before); }, cancel: () => { this.items = before; this.overlay = null; this.sync(); },
     };
   }
+  /** A light trail to point with; nothing is kept. */
+  private point(x: number, y: number): Action {
+    const put = (x: number, y: number, first = false) => { this.laser.push({ x, y, t: performance.now(), first }); this.redraw(); };
+    put(x, y, true);
+    return { move: (_, x, y) => put(x, y), up() {}, cancel() {} };
+  }
+  private drawLaser(g: CanvasRenderingContext2D, z: number) {
+    const now = performance.now(), all = (this.laser = this.laser.filter(p => now - p.t < 1100));
+    if (!all.length) return;
+    g.strokeStyle = '#ff2d3d'; g.lineCap = 'round'; g.shadowColor = '#ff2d3d'; g.shadowBlur = 8;
+    all.forEach((p, k) => { const q = p.first ? p : all[k - 1] ?? p; g.globalAlpha = 1 - (now - p.t) / 1100; g.lineWidth = 4.5 / z; g.beginPath(); g.moveTo(q.x, q.y); g.lineTo(p.x + 0.01, p.y); g.stroke(); });
+    g.globalAlpha = 1; g.shadowBlur = 0; this.redraw();
+  }
+  private stopShow() { if (this.showing) { cancelAnimationFrame(this.showing); this.showing = 0; this.fade = undefined; this.overlay = null; this.redraw(); } }
+  /** Draw the note again, stroke by stroke, in the order it was written. */
+  replay() {
+    this.stopShow(); this.sel.clear(); this.fit();
+    const all = this.items.filter((i): i is Stroke => i.t === 'stroke'), spans: number[] = [];
+    if (!all.length) return;
+    if (all.every(s => s.at)) all.sort((a, b) => a.at! - b.at!);
+    // About as long as it takes to watch, not to write: longer lines take longer, up to a minute in all.
+    let sum = 0; for (const s of all) { sum += 60 + s.p.length * 2.2; spans.push(sum); }
+    const speed = Math.max(1, sum / 60_000), nth = new Map(all.map((s, k) => [s.id, k])), began = performance.now();
+    const step = () => {
+      const t = (performance.now() - began) * speed, at = spans.findIndex(e => e > t);
+      if (at < 0) { this.stopShow(); return; }
+      const s = all[at], from = at ? spans[at - 1] : 0, n = Math.max(1, Math.ceil(((t - from) / (spans[at] - from)) * (s.p.length / 3)));
+      this.fade = i => (i.t !== 'stroke' || nth.get(i.id)! < at ? 1 : 0);
+      this.overlay = () => { this.g.globalAlpha = inkAlpha(s); this.g.fillStyle = inkColor(s.c, themeAt(this.items, isDark())(bounds(s))); this.g.fill(new Path2D(pathData(outline({ ...s, p: s.p.slice(0, n * 3) }, false)))); this.g.globalAlpha = 1; };
+      this.showing = requestAnimationFrame(step); this.redraw();
+    };
+    step();
+  }
+  /** While a recording plays, show what was not written yet only faintly. */
+  hearing(r: Recording | null, ms: number) {
+    if (this.showing) return;
+    if (!r) { if (this.fade) { this.fade = undefined; this.redraw(); } return; }
+    this.fade = i => { const m = i.at || i.rec ? momentOf(i, [r]) : null; return m && m.ms > ms ? 0.18 : 1; };
+    this.redraw();
+  }
+  /** Bring an item into view and select it. */
+  reveal(id: string) {
+    const i = this.items.find(i => i.id === id);
+    if (!i) return;
+    const b = bounds(i), w = this.el.clientWidth, hh = this.el.clientHeight, z = Math.min(1.2, Math.max(0.5, this.view.z), (w - 80) / b.w || 1);
+    this.fitted = this.needFit = false; this.setTool('select'); this.sel = new Set([id]);
+    this.view = { z, x: b.x + b.w / 2 - w / 2 / z, y: b.y + b.h / 2 - hh / 2 / z }; this.redraw();
+  }
   private newCard(x: number, y: number): Action {
     return { move() {}, cancel() {}, up: () => {
       const on = this.hitItem(x, y);
@@ -452,8 +531,8 @@ export class BoardView {
 
   private hitItem(x: number, y: number): Item | null {
     const r = 6 / this.view.z;
-    const ink = this.items.findLast(i => !isBox(i) && hit(i, x, y, r));
-    return ink ?? this.items.findLast(i => isBox(i) && hit(i, x, y, 0)) ?? null;
+    const ink = this.items.findLast(i => !isBox(i) && !i.fixed && hit(i, x, y, r));
+    return ink ?? this.items.findLast(i => isBox(i) && !i.fixed && hit(i, x, y, 0)) ?? null;
   }
   private selected() { return this.items.filter(i => this.sel.has(i.id)); }
   private selBox(): Box | null { return union(this.selected().filter(i => i.t !== 'edge').map(bounds)); }
@@ -512,7 +591,7 @@ export class BoardView {
       up: () => {
         if (!e.shiftKey) this.sel.clear();
         if (poly.length < 8) { if (this.doubleTap(tapAt)) this.addCard(x, y); else if (page) for (const i of this.items) { const b = bounds(i); if (i === page || (i.t !== 'edge' && i.t !== 'pdf' && contains(page, b.x + b.w / 2, b.y + b.h / 2))) this.sel.add(i.id); } this.drawBar(); return; }
-        for (const i of this.items) if (lassoed(poly, i)) this.sel.add(i.id);
+        for (const i of this.items) if (!i.fixed && lassoed(poly, i)) this.sel.add(i.id);
         this.drawBar();
       },
     };
@@ -526,6 +605,7 @@ export class BoardView {
     if (i.t === 'card') this.edit(i.id);
     else if (i.t === 'doc') this.hooks.openPage();
     else if (i.t === 'note') this.hooks.open(i.note);
+    else if (i.t === 'file') this.saveFile(i);
     else if (i.link) this.hooks.open(i.link);
     else this.followIn(e);
   }
@@ -574,7 +654,10 @@ export class BoardView {
       this.commit(next, before);
     };
     this.commitEdit = done;
-    ta.addEventListener('input', grow); ta.addEventListener('blur', done);
+    ta.addEventListener('input', e => {
+      if ((e as InputEvent).data === '=') { const at = ta.selectionStart, r = answer(ta.value.slice(ta.value.lastIndexOf('\n', at - 1) + 1, at)); if (r) { ta.setRangeText(r, at, at, 'end'); } }
+      grow();
+    }); ta.addEventListener('blur', done);
     ta.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { done(); this.el.focus(); } });
     this.over.append(ta); grow();
     ta.focus({ preventScroll: true });
@@ -626,6 +709,27 @@ export class BoardView {
     if (!text || !box || key !== this.key) return;
     this.insert([{ id: uid(), t: 'card', x: box.x, y: box.y + box.h + 24, w: Math.max(240, Math.min(520, box.w)), h: 60, text, c: 'ink' }]);
   }
+  private markSel(at: HTMLElement) {
+    const now = this.selected()[0]?.mark;
+    menu(at, [...this.hooks.marks().map(([m, name]) => ({ label: `${m}  ${name}`, on: now === m, run: () => this.markItems(m) })), ...(now ? [{ label: 'No marker', icon: 'close', run: () => this.markItems('') }] : [])]);
+  }
+  /** Set or take off the marker of the selection. Returns false if nothing is selected. */
+  markItems(mark: string): boolean {
+    const s = this.selected().filter(i => i.t !== 'edge');
+    if (!s.length) return false;
+    // A line of writing is many strokes; only its first carries the marker.
+    const lead = s.reduce((a, b) => (bounds(b).x < bounds(a).x ? b : a)), on = mark && !s.some(i => i.mark === mark);
+    this.commit(this.items.map(i => (this.sel.has(i.id) && i.t !== 'edge' ? { ...i, mark: on && i === lead ? mark : undefined } : i)));
+    return true;
+  }
+  private saveFile(i: { src: string; name: string }) { h('a', { href: '/vault/' + i.src, download: i.name }).click(); }
+  private async cropSel() {
+    const key = this.key, i = this.selected()[0];
+    if (i?.t !== 'image') return;
+    const r = await this.hooks.crop(i.src);
+    if (r && key === this.key) this.commit(this.items.map(x => (x.id === i.id ? { ...i, src: r.src, w: Math.round(i.w * r.w), h: Math.round(i.h * r.h) } : x)));
+  }
+  private sayWhen() { const s = this.selected().find(i => i.at || i.rec), m = s && momentOf(s, this.board.audio); if (m) this.hooks.hear(m.r, Math.max(0, m.ms - 3000)); }
   private placeSelBar(box: Box | null) {
     const show = this.sel.size > 0 && !this.action && !this.commitEdit;
     this.selBar.hidden = !show;
@@ -634,11 +738,17 @@ export class BoardView {
     const k = s.map(i => i.id).join() + link;
     if (this.selBar.dataset.k !== k) {
       this.selBar.dataset.k = k;
+      const pic = s.length === 1 ? s[0] : undefined, heard = s.some(i => (i.at || i.rec) && momentOf(i, this.board.audio));
       const linked = s.some(i => i.link), edge = s.every(i => i.t === 'edge');
       this.selBar.replaceChildren(...[
+        heard && h('button', { type: 'button', onclick: () => this.sayWhen() }, icon('play'), 'Hear this'),
+        pic?.t === 'file' && h('button', { type: 'button', onclick: () => this.saveFile(pic) }, icon('keep'), 'Save file'),
         link && h('button', { type: 'button', onclick: () => this.hooks.open(link) }, icon('open'), `Open ${link.split('/').pop()}`),
         !edge && (linked ? h('button', { type: 'button', onclick: () => this.patch({ link: undefined, lg: undefined }) }, 'Unlink') : h('button', { type: 'button', onclick: () => this.linkSel() }, icon('links'), 'Link')),
         !edge && iconBtn('label', 'Add a caption so search can find it', () => this.captionSel()),
+        !edge && iconBtn('star', 'Marker', e => this.markSel(e.currentTarget as HTMLElement)),
+        pic?.t === 'image' && iconBtn('crop', 'Crop', () => this.cropSel()),
+        s.every(i => i.t === 'image' || i.t === 'pdf' || i.t === 'shape') && iconBtn('pin', 'Fix in place as background', () => { this.patch({ fixed: true }); this.sel.clear(); this.redraw(); }),
         s.some(i => i.t === 'stroke' && i.tool === 'pen') && iconBtn('text', 'Turn handwriting into text', () => this.readSel()),
         !edge && iconBtn('extract', 'Move to its own note', () => this.extractSel()),
         !edge && iconBtn('copy', 'Duplicate', () => this.duplicate()),
@@ -659,7 +769,7 @@ export class BoardView {
     const files = [...(e.clipboardData?.files ?? [])], text = e.clipboardData?.getData('text/plain') ?? '';
     const { x, y, z } = this.view, cx = x + this.el.clientWidth / 2 / z, cy = y + this.el.clientHeight / 2 / z;
     e.preventDefault();
-    if (files.length) { void this.addImages(files, cx, cy); return; }
+    if (files.length) { void this.addFiles(files, cx, cy); return; }
     if (text.startsWith(CLIP)) {
       try {
         const items: Item[] = JSON.parse(text.slice(CLIP.length)), b = contentBox(items);
@@ -679,10 +789,21 @@ export class BoardView {
     const b = bounds(pages[0]), w = this.el.clientWidth, z = Math.min(1.5, (w - 60) / b.w);
     this.view = { z, x: b.x + b.w / 2 - w / 2 / z, y: b.y - 80 / z }; this.redraw();
   }
-  private async addImages(files: File[], x: number, y: number) {
+  /** Pictures and PDFs are shown, office files can be printed onto the canvas, and anything else is attached. */
+  async addFiles(files: File[], x?: number, y?: number) {
+    x ??= this.view.x + this.el.clientWidth / 2 / this.view.z; y ??= this.view.y + this.el.clientHeight / 2 / this.view.z;
     const key = this.key;
-    for (const f of files) if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) await this.addPdf(f, x, y);
-    for (const f of files.filter(f => f.type.startsWith('image/'))) {
+    for (const f of files) {
+      if (key !== this.key) return;
+      if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) { await this.addPdf(f, x, y); continue; }
+      if (/^image\/(png|jpeg|webp|gif|avif)$/.test(f.type)) continue;
+      const src = await this.hooks.attach(f).catch(() => null);
+      if (!src || key !== this.key) continue;
+      this.setTool('select'); this.insert([{ id: uid(), t: 'file', x: x - 120, y: y - 30, w: 240, h: 60, src, name: f.name, size: f.size }]); y += 72;
+      const pdf = await this.hooks.print(f);
+      if (pdf && key === this.key) await this.addPdf(pdf, x, y);
+    }
+    for (const f of files.filter(f => /^image\/(png|jpeg|webp|gif|avif)$/.test(f.type))) {
       const src = await this.hooks.upload(f).catch(() => null);
       if (!src) continue;
       const im = new Image(); im.src = '/vault/' + src; await im.decode().catch(() => {});
@@ -700,14 +821,15 @@ export class BoardView {
   private insertMenu(at: HTMLElement) {
     const mid = (): [number, number] => [this.view.x + this.el.clientWidth / 2 / this.view.z, this.view.y + this.el.clientHeight / 2 / this.view.z];
     menu(at, [
-      { label: 'Image or PDF…', icon: 'image', run: () => { const f = h('input', { type: 'file', accept: 'image/*,application/pdf', multiple: true, onchange: () => void this.addImages([...(f.files ?? [])], ...mid()) }); f.click(); } },
+      { label: 'Picture, PDF or any file…', icon: 'clip', run: () => { const f = h('input', { type: 'file', multiple: true, onchange: () => void this.addFiles([...(f.files ?? [])], ...mid()) }); f.click(); } },
       { label: 'Table…', icon: 'table', run: () => void this.addTable() },
       { label: 'Another note…', icon: 'note', run: async () => { const key = this.key, note = await this.hooks.pick('Place a note on the canvas'); if (note && key === this.key) { const [x, y] = mid(); this.setTool('select'); this.insert([{ id: uid(), t: 'note', x: x - 120, y: y - 85, w: 240, h: 170, note }]); } } },
+      { label: 'Laser pointer' + this.hooks.keys.hint('laser'), icon: 'laser', on: this.prefs.tool === 'laser', run: () => this.setTool('laser') },
       { label: 'Make room' + this.hooks.keys.hint('room'), icon: 'room', on: this.prefs.tool === 'room', run: () => this.setTool('room') },
       { label: 'This note’s page', icon: 'doc', run: () => { const b = this.items; this.addDoc(true); if (this.items !== b) this.commit(this.items, b); this.fit(); } },
     ]);
   }
-  private usePreset(s: Preset) { this.prefs[s.tool] = { c: s.c, w: s.w }; this.setTool(s.tool); }
+  private usePreset(s: Preset) { this.prefs[s.tool] = { c: s.c, w: s.w, nib: s.nib }; this.setTool(s.tool); }
   private presetMenu(at: HTMLElement, k: number) {
     const p = this.prefs, t = p.tool === 'marker' ? 'marker' : 'pen';
     menu(at, [
@@ -746,15 +868,24 @@ export class BoardView {
     if (style || picked.length) {
       parts.push(sep(), ...colors.map(c => { const b = h('button', { type: 'button', cls: 'swatch', title: c, 'aria-label': `Colour: ${c}`, 'aria-pressed': String(c === color), onclick: () => { if (style) { style.c = c; this.savePrefs(); } else this.patch({ c } as Partial<Item>); } }); b.style.setProperty('--sw', inkColor(c)); return b; }));
     }
+    if (style || picked.length) {
+      const own = color && !INKS[color] ? color : '#0a8f9c', pick = h('input', { type: 'color', cls: 'swatch any', title: 'Any colour', 'aria-label': 'Any colour', onchange: () => { if (style) { style.c = pick.value; this.savePrefs(); } else this.patch({ c: pick.value } as Partial<Item>); } });
+      pick.value = own; pick.setAttribute('aria-pressed', String(color === own)); parts.push(pick);
+    }
+    if (t === 'pen') { const now = NIBS.find(n => n[0] === p.pen.nib)!; parts.push(sep(), h('button', { type: 'button', cls: 'txt', title: 'Kind of pen', onclick: (e: Event) => menu(e.currentTarget as HTMLElement, NIBS.map(([nib, label]) => ({ label, on: nib === p.pen.nib, run: () => { p.pen.nib = nib; this.savePrefs(); } }))) }, now[1])); }
     if (style) parts.push(sep(), ...WIDTHS[t as 'pen'].map((w, k) => { const dot = h('i'); dot.style.cssText = `width:${5 + k * 4}px;height:${5 + k * 4}px`; return h('button', { type: 'button', cls: 'ib width', title: `Width ${w}`, 'aria-label': `Width ${w}`, 'aria-pressed': String(style.w === w), onclick: () => { style.w = w; this.savePrefs(); } }, dot); }));
     if (t === 'shape') parts.push(sep(), ...SHAPES.map(([k, n]) => iconBtn(k, n, () => { p.shape.kind = k; this.savePrefs(); }, { 'aria-pressed': String(p.shape.kind === k) })));
     if (t === 'shape') parts.push(iconBtn('fill', 'Fill', () => { p.shape.fill = !p.shape.fill; this.savePrefs(); }, { 'aria-pressed': String(p.shape.fill) }));
-    if (t === 'eraser') parts.push(sep(), ...[false, true].map(w => h('button', { type: 'button', cls: 'txt', 'aria-pressed': String(p.whole === w), onclick: () => { p.whole = w; this.savePrefs(); } }, w ? 'Whole strokes' : 'Rub out')));
+    if (t === 'eraser') parts.push(sep(), ...[false, true].map(w => h('button', { type: 'button', cls: 'txt', 'aria-pressed': String(p.whole === w), onclick: () => { p.whole = w; this.savePrefs(); } }, w ? 'Whole strokes' : 'Rub out')),
+      ...[5, 9, 20, 44].map((r, k) => { const dot = h('i'); dot.style.cssText = `width:${5 + k * 4}px;height:${5 + k * 4}px`; return h('button', { type: 'button', cls: 'ib width', title: `Eraser size ${k + 1}`, 'aria-label': `Eraser size ${k + 1}`, 'aria-pressed': String(p.rub === r), onclick: () => { p.rub = r; this.savePrefs(); } }, dot); }),
+      h('button', { type: 'button', cls: 'txt', title: 'Scribble over something with the pen to delete it', 'aria-pressed': String(p.scratch), onclick: () => { p.scratch = !p.scratch; this.savePrefs(); } }, 'Scratch out'));
     parts.push(sep(),
       iconBtn('undo', 'Undo (Ctrl+Z)', () => this.undo(), { disabled: !this.undos.length }), iconBtn('redo', 'Redo (Ctrl+Shift+Z)', () => this.undo(false), { disabled: !this.redos.length }),
       iconBtn('fit', 'Fit everything' + this.hooks.keys.hint('fit'), () => this.fit()),
       iconBtn('place', 'Remembered spots', e => this.placesMenu(e.currentTarget as HTMLElement)),
-      iconBtn('paper', 'Paper', e => menu(e.currentTarget as HTMLElement, PAPERS.map(([k, label]) => ({ label, on: this.board?.paper === k, run: () => { this.board = { ...this.board, paper: k }; localStorage.setItem('inkmap.paper', k); this.emit(); this.redraw(); } })))),
+      iconBtn('paper', 'Paper', e => menu(e.currentTarget as HTMLElement, [...PAPERS.map(([k, label]) => ({ label, on: this.board?.paper === k, run: () => { this.board = { ...this.board, paper: k }; localStorage.setItem('inkmap.paper', k); this.emit(); this.redraw(); } })),
+        { label: 'Page colour…', icon: 'fill', run: () => menu(this.bar, TINTS.map(([c, label]) => ({ label, on: this.board.tint === c, run: () => { this.board = { ...this.board, tint: c }; this.emit(); this.redraw(); } }))) },
+        ...(this.items.some(i => i.fixed) ? [{ label: 'Release fixed backgrounds', icon: 'pin', run: () => this.commit(this.items.map(i => (i.fixed ? { ...i, fixed: undefined } : i))) }] : [])])),
       iconBtn('finger', 'Draw with finger', () => { p.finger = !p.finger; this.savePrefs(); }, { 'aria-pressed': String(p.finger) }));
     this.bar.replaceChildren(...parts);
     this.el.dataset.tool = t;
@@ -763,6 +894,8 @@ export class BoardView {
   rerender() { this.nodes.forEach(n => n.el.remove()); this.nodes.clear(); this.sync(); this.redraw(); }
   /** Show changed shortcuts in the tooltips. */
   relabel() { this.drawBar(); }
+  /** Store recordings without adding an undo step, so undoing ink never drops one. */
+  setAudio(audio: Recording[]) { this.board = { ...this.board, audio: audio.length ? audio : undefined }; this.emit(); }
   /** Store recognised text without adding an undo step. */
   setOcr(ocr: Board['ocr']) { this.board = { ...this.board, ocr }; this.emit(); }
   get idle() { return !this.action; }

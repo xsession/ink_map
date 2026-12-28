@@ -1,6 +1,6 @@
 import literataExt from '@fontsource-variable/literata/files/literata-latin-ext-wght-normal.woff2?url';
 import literata from '@fontsource-variable/literata/files/literata-latin-wght-normal.woff2?url';
-import { arrowHead, bounds, isBox, outline, overlaps, pathData, shapePath } from './ink.ts';
+import { arrowHead, bounds, inkAlpha, isBox, outline, overlaps, pathData, shapePath } from './ink.ts';
 import { pageMatrix, renderPdf } from './pdf.ts';
 import { contentBox, edgesOf, inkColor, INKS, isDark, themeAt } from './render.ts';
 import type { Board, Box, BoxItem, Item, PdfPage } from './types.ts';
@@ -128,7 +128,8 @@ export async function exportSVG(board: Board, live: Map<string, HTMLElement>, o:
   const face = (src: string, range: string) => `@font-face{font-family:Literata;font-weight:200 900;src:url(${src}) format('woff2');unicode-range:${range}}`;
   const out = [await boxes(board, live, dark)], at = themeAt(board.items, dark);
   for (const marker of [true, false]) for (const i of board.items) {
-    if (i.t === 'stroke' && (i.tool === 'marker') === marker) out.push(`<path d="${pathData(outline(i))}" fill="${inkColor(i.c, at(bounds(i)))}"${marker ? ' fill-opacity="0.38"' : ''}/>`);
+    if (i.t === 'stroke' && (i.tool === 'marker') === marker) out.push(`<path d="${pathData(outline(i))}" fill="${inkColor(i.c, at(bounds(i)))}"${inkAlpha(i) < 1 ? ` fill-opacity="${inkAlpha(i)}"` : ''}/>`);
+    if (!marker && i.mark && i.t !== 'edge') { const b = bounds(i); out.push(`<text x="${n(b.x - 5)}" y="${n(b.y + 15)}" text-anchor="end" font-family="sans-serif" font-size="17">${esc(i.mark)}</text>`); }
     if (i.t === 'shape' && !marker) out.push(`<path d="${shapePath(i)}" fill="${i.fill ? inkColor(i.c, at(bounds(i))) : 'none'}" fill-opacity="0.18" stroke="${inkColor(i.c, at(bounds(i)))}" stroke-width="${i.sw}" stroke-linecap="round" stroke-linejoin="round"/>`);
   }
   for (const { e, d, end, angle } of edgesOf(board.items)) out.push(`<path d="${d}${arrowHead(end[0], end[1], angle, 11)}" fill="none" stroke="${inkColor(e.c, dark)}" stroke-width="2" stroke-linecap="round"/>`);
@@ -148,7 +149,19 @@ export async function svgToPNG(svg: string, scale = 2): Promise<Blob> {
  * PDF with the original pages untouched and ink drawn on top as vectors. Without
  * imported pages the whole canvas becomes one page. Cards are added as pictures.
  */
-export async function exportPDF(board: Board, live: Map<string, HTMLElement>): Promise<Blob> {
+export const SHEETS: Record<string, [name: string, w: number, h: number]> = { a4: ['A4', 595.28, 841.89], a5: ['A5', 419.53, 595.28], letter: ['US Letter', 612, 792] };
+/** Cut a tall drawing into pages, between lines of writing wherever one fits. */
+export function pageBreaks(boxes: Box[], top: number, bottom: number, tall: number): number[] {
+  const out = [top];
+  while (bottom - out.at(-1)! > tall + 0.5) {
+    const from = out.at(-1)!, limit = from + tall;
+    // The lowest line that crosses nothing, as long as the page stays at least a third full.
+    const free = boxes.flatMap(b => [b.y - 2, b.y + b.h + 2]).filter(y => y > from + tall / 3 && y <= limit && !boxes.some(b => b.y < y - 1 && b.y + b.h > y + 1 && b.h < tall));
+    out.push(free.length ? Math.max(...free) : limit);
+  }
+  return [...out, bottom];
+}
+export async function exportPDF(board: Board, live: Map<string, HTMLElement>, sheet?: string): Promise<Blob> {
   const { PDFDocument, concatTransformationMatrix, popGraphicsState, pushGraphicsState, rgb, LineCapStyle } = await import('@cantoo/pdf-lib');
   const out = await PDFDocument.create(), pages = board.items.filter((i): i is PdfPage => i.t === 'pdf'), sources = new Map<string, Awaited<ReturnType<typeof PDFDocument.load>>>();
   const color = (c: string) => { const v = parseInt(inkColor(c, false).slice(1), 16); return rgb((v >> 16) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255); };
@@ -163,7 +176,7 @@ export async function exportPDF(board: Board, live: Map<string, HTMLElement>): P
       page.drawImage(png, { x: i.x, y: -i.y - i.h, width: i.w, height: i.h });
     }
     for (const marker of [true, false]) for (const i of items) {
-      if (i.t === 'stroke' && (i.tool === 'marker') === marker) page.drawSvgPath(pathData(outline(i)), { x: 0, y: 0, color: color(i.c), opacity: marker ? 0.38 : 1 });
+      if (i.t === 'stroke' && (i.tool === 'marker') === marker) page.drawSvgPath(pathData(outline(i)), { x: 0, y: 0, color: color(i.c), opacity: inkAlpha(i) });
       if (i.t === 'shape' && !marker) page.drawSvgPath(shapePath(i), { x: 0, y: 0, borderColor: color(i.c), borderWidth: i.sw, borderLineCap: LineCapStyle.Round, ...(i.fill && { color: color(i.c), opacity: 0.18 }) });
     }
     for (const x of edgesOf(board.items)) if (items.includes(x.e)) page.drawSvgPath(x.d + arrowHead(x.end[0], x.end[1], x.angle, 11), { x: 0, y: 0, borderColor: color(x.e.c), borderWidth: 2 });
@@ -183,7 +196,13 @@ export async function exportPDF(board: Board, live: Map<string, HTMLElement>): P
     for (const i of on) rest.delete(i);
   }
   const box = contentBox([...rest]);
-  if (box) {
+  if (box && sheet) {
+    const [, W, H] = SHEETS[sheet], pad = 34, z = Math.min(0.75, (W - 2 * pad) / box.w), left = [...rest], cuts = pageBreaks(left.flatMap(i => boxOf(i) ?? []), box.y, box.y + box.h, (H - 2 * pad) / z);
+    for (let k = 0; k + 1 < cuts.length; k++) {
+      const part = { x: box.x, y: cuts[k], w: box.w, h: cuts[k + 1] - cuts[k] };
+      await paint(out.addPage([W, H]), left.filter(i => { const b = boxOf(i); return b && b.y < part.y + part.h - 1 && b.y + b.h > part.y + 1; }), part, [z, 0, 0, -z, pad, H - pad]);
+    }
+  } else if (box) {
     // PDF pages are limited to 14400 units.
     const z = Math.min(0.75, 14000 / (box.w + 48), 14000 / (box.h + 48)), page = out.addPage([(box.w + 48) * z, (box.h + 48) * z]);
     await paint(page, [...rest], box, [z, 0, 0, -z, 24 * z, (box.h + 24) * z]);

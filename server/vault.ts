@@ -1,19 +1,30 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { baseName, boardLinks, boardText, parseLinks, parseTags, pageText, parseTasks, replacer, resolveLink, rewriteBoard, rewriteLinks, underTag } from '../src/links.ts';
+import { bounds } from '../src/ink.ts';
+import { baseName, boardLinks, boardText, isMark, MARKS, parseLinks, parseMarks, parseTags, pageText, parseTasks, replacer, resolveLink, rewriteBoard, rewriteLinks, underTag } from '../src/links.ts';
 import { FOLDER, templateUses } from '../src/templates.ts';
-import { emptyBoard, type Board, type Change, type Clash, type Hit, type Index, type MapLayout, type NoteData, type NoteInfo, type Replace, type Rev, type Settle, type Task, type Trashed, type Version } from '../src/types.ts';
+import { emptyBoard, type Board, type Change, type Clash, type Hit, type Index, type MapLayout, type Marked, type NoteData, type NoteInfo, type Replace, type Rev, type Settle, type Shelf, type Task, type Trashed, type Unfinished, type Version } from '../src/types.ts';
 import { mergeBoard } from './merge.ts';
+import { isSealed, seal, unseal } from './seal.ts';
 import { makeRecovery, openRecovery, parseCopy, PlainStore, SecretStore, unwrapKey, VaultError, wrapKey, type Copy, type KeyFile, type Store } from './store.ts';
 export { VaultError };
 
 const hash = (s: string | null) => (s === null ? '' : createHash('sha256').update(s).digest('hex').slice(0, 20));
-const INK = '.ink.json', KEYS = '.inkmap/vault.json', LAYOUT = '.inkmap/map.json', HISTORY = '.inkmap/history', PLUGINS = '.inkmap/plugins';
+const INK = '.ink.json', KEYS = '.inkmap/vault.json', LAYOUT = '.inkmap/map.json', SHELF = '.inkmap/shelf.json', SOUND = '.inkmap/recording', HISTORY = '.inkmap/history', PLUGINS = '.inkmap/plugins';
 const SNAP_EVERY = 10 * 60_000, SNAP_KEEP = 60;
 const EMPTY_KEY = Buffer.alloc(0);
 interface Cached { stamp: string; info: NoteInfo; text: string; ink: string; tasks: Task[] }
 
+/** Drop anything of the wrong kind; the file may come from another program or device. */
+function tidyShelf(s: Shelf): Shelf {
+  const texts = (v: unknown) => (Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string'))] : []), obj = (v: unknown) => (v && typeof v === 'object' ? Object.entries(v) : []);
+  return {
+    pins: texts(s.pins), order: Object.fromEntries(obj(s.order).map(([k, v]) => [k, texts(v)])), colors: Object.fromEntries(obj(s.colors).filter(([, v]) => typeof v === 'string' && /^[a-z]{2,10}$/.test(v))),
+    sort: ['name', 'new', 'made'].includes(s.sort) ? s.sort : 'name',
+    marks: (Array.isArray(s.marks) ? s.marks : []).filter(m => Array.isArray(m) && isMark(String(m[0])) && !MARKS.some(d => d[0] === m[0])).map((m): [string, string] => [m[0], String(m[1] ?? '').slice(0, 40)]).slice(0, 40),
+  };
+}
 /** Lower-case and strip accents without changing the length, so positions still match. */
 export const fold = (s: string) => Array.from(s.normalize('NFC'), c => { const f = c.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(); return f.length === c.length ? f : c; }).join('');
 
@@ -79,7 +90,8 @@ export class Vault {
   /** Files InkMap owns in a plain vault. Anything else in the folder is left alone. */
   private async owned(from: Store): Promise<string[]> {
     const all = [...(await from.list()), ...(await from.list('.trash')), ...(await from.list(HISTORY)), ...(await from.list(PLUGINS))].map(e => e.rel).filter(r => r.endsWith('.md') || r.endsWith(INK) || /^assets\//.test(r) || r.startsWith(HISTORY) || r.startsWith(PLUGINS));
-    return (await from.read(LAYOUT)) ? [...all, LAYOUT] : all;
+    for (const f of [LAYOUT, SHELF]) if (await from.read(f)) all.push(f);
+    return all;
   }
   private async finishEncrypting(f: KeyFile) {
     // Remove a plain file only after its encrypted copy reads back identical.
@@ -189,6 +201,7 @@ export class Vault {
   async read(id: string): Promise<NoteData> {
     const { md, ink } = await this.raw(id);
     if (md === null && ink === null) throw new VaultError(404, 'Note not found');
+    if (isSealed(md)) return { path: id, md: '', board: emptyBoard(), rev: { md: hash(md), ink: hash(ink) }, locked: true };
     return { path: id, md: md ?? '', board: this.parseBoard(ink, id), rev: { md: hash(md), ink: hash(ink) } };
   }
   private async exists(id: string) { const r = await this.raw(id); return r.md !== null || r.ink !== null; }
@@ -225,6 +238,7 @@ export class Vault {
     return this.lock(async () => {
       const disk = await this.raw(id);
       const now = { md: hash(disk.md), ink: hash(disk.ink) };
+      if (isSealed(disk.md)) throw new VaultError(403, 'This note is locked with its own password');
       if ((md !== undefined && now.md !== rev.md) || (board && now.ink !== rev.ink)) {
         const copy = await this.freeName(`${id} (conflict ${new Date().toISOString().slice(0, 10)})`);
         await this.write(copy, md ?? disk.md ?? '', board ?? (disk.ink ? this.parseBoard(disk.ink, id) : undefined));
@@ -235,36 +249,106 @@ export class Vault {
     });
   }
 
+  // ---- notes with their own password -----------------------------------------------
+  /** Lock a note. Its history goes too, since that holds the text in the clear. */
+  lockNote(id: string, password: string): Promise<{ rev: Rev }> {
+    if (typeof password !== 'string' || password.length < 8) throw new VaultError(400, 'Use at least 8 characters');
+    return this.lock(async () => {
+      const n = await this.read(id), store = await this.store();
+      if (n.locked) throw new VaultError(409, 'This note is already locked');
+      const md = await seal({ md: n.md, board: n.board }, password);
+      await unseal(md, password);
+      await this.write(id, md); await store.remove(id + INK);
+      for (const v of await this.versions(id)) await store.remove(`${HISTORY}/${id}/${v.at}.json`);
+      this.snapped.delete(id);
+      return { rev: { md: hash(md), ink: hash(null) } };
+    });
+  }
+  private async sealed(id: string): Promise<string> {
+    const { md } = await this.raw(id);
+    if (!md || !isSealed(md)) throw new VaultError(409, 'This note is not locked');
+    return md;
+  }
+  async openNote(id: string, password: string): Promise<NoteData> { const md = await this.sealed(id); return { path: id, ...(await unseal(md, password)), rev: { md: hash(md), ink: hash(null) }, locked: true }; }
+  saveLocked(id: string, password: string, rev: Rev, md: string, board: Board): Promise<{ rev: Rev; conflict?: string }> {
+    return this.lock(async () => {
+      const was = await this.sealed(id), next = await seal({ md, board }, password, was);
+      const to = hash(was) === rev.md ? id : await this.freeName(`${id} (conflict ${new Date().toISOString().slice(0, 10)})`);
+      await this.write(to, next);
+      return to === id ? { rev: { md: hash(next), ink: hash(null) } } : { rev: { md: hash(was), ink: hash(null) }, conflict: to };
+    });
+  }
+  /** Take the password off again. */
+  unlockNote(id: string, password: string): Promise<NoteData> {
+    return this.lock(async () => { const c = await unseal(await this.sealed(id), password); await this.write(id, undefined, c.board); await this.write(id, c.md); return this.read(id); });
+  }
+
+  // ---- whole vault ---------------------------------------------------------------------
+  /** Files for a backup, as they lie on disk: an encrypted vault stays encrypted. */
+  async *files(): AsyncGenerator<{ name: string; data: Buffer; at: number }> {
+    for (const e of [...(await this.plain.list()), ...(await this.plain.list('.inkmap')), ...(await this.plain.list('.trash'))]) {
+      const data = e.rel.startsWith(SOUND + '/') ? null : await this.plain.read(e.rel);
+      if (data) yield { name: e.rel, data, at: e.mtime };
+    }
+  }
+  /** A notebook in the clear, with the pictures and files its notes use. */
+  async *notebook(dir: string): AsyncGenerator<{ name: string; data: Buffer }> {
+    const store = await this.store(), used = new Set<string>();
+    for (const id of (await this.scan()).keys()) {
+      if (dir && id !== dir && !id.startsWith(dir + '/')) continue;
+      for (const ext of ['.md', INK]) {
+        const data = await store.read(id + ext);
+        if (!data) continue;
+        for (const m of data.toString('utf8').matchAll(/assets\/[0-9a-f]{16}\.[a-z0-9]{1,8}/g)) used.add(m[0]);
+        yield { name: id + ext, data };
+      }
+    }
+    for (const rel of used) { const data = await store.read(rel); if (data) yield { name: rel, data }; }
+  }
+
+  /** Rename a note. Its subpages, the notes in a folder of the same name, move along. */
   rename(from: string, to: string): Promise<{ path: string; updated: number }> {
     this.checkName(to);
     return this.lock(async () => {
       if (!(await this.exists(from))) throw new VaultError(404, 'Note not found');
       if (from === to) return { path: to, updated: 0 };
+      if (to.startsWith(from + '/')) throw new VaultError(400, 'A note cannot move into itself');
       if (from.toLowerCase() !== to.toLowerCase() && (await this.exists(to))) throw new VaultError(409, 'A note with that name already exists');
-      const before = await this.scan();
-      const ids = [...before.keys()], store = await this.store();
-      for (const e of await store.list(`${HISTORY}/${from}`)) if (e.rel === `${HISTORY}/${from}/${baseName(e.rel)}`) await store.rename(e.rel, `${HISTORY}/${to}/${baseName(e.rel)}`);
-      for (const ext of ['.md', INK]) {
-        await store.rename(from + ext, to + ext);
-      }
-      const after = ids.map(i => (i === from ? to : i));
-      const short = baseName(to);
-      const target = after.filter(i => baseName(i).toLowerCase() === short.toLowerCase()).length === 1 ? short : to;
-      let updated = 0;
-      for (const [id, e] of before) {
-        const hits = (t: string) => resolveLink(t, ids, id) === from;
-        if (!e.info.links.some(hits)) continue;
-        const at = id === from ? to : id;
-        const map = (t: string) => (hits(t) ? target : null);
-        const { md, ink } = await this.raw(at);
-        const nextMd = md === null ? undefined : rewriteLinks(md, map);
-        await this.write(at, nextMd === md ? undefined : nextMd, ink === null ? undefined : rewriteBoard(this.parseBoard(ink, at), map));
-        updated++;
-      }
-      const layout = await this.layout();
-      if (layout[from]) { layout[to] = layout[from]; delete layout[from]; await this.writeLayout(layout); }
+      const moves = [...(await this.scan()).keys()].filter(i => i.startsWith(from + '/')).map(i => [i, to + i.slice(from.length)]);
+      for (const [, t] of moves) { this.checkName(t); if (from.toLowerCase() !== to.toLowerCase() && (await this.exists(t))) throw new VaultError(409, `There is already a note “${t}”`); }
+      let updated = await this.move(from, to);
+      for (const [f, t] of moves) updated += await this.move(f, t);
+      const s = await this.shelf(), at = (p: string) => (p === from || p.startsWith(from + '/') ? to + p.slice(from.length) : p);
+      const keys = <T,>(o: Record<string, T>, f: (v: T) => T = v => v) => Object.fromEntries(Object.entries(o).map(([k, v]) => [at(k), f(v)]));
+      const next: Shelf = { ...s, pins: s.pins.map(at), colors: keys(s.colors), order: keys(s.order, v => v.map(at)) };
+      if (JSON.stringify(next) !== JSON.stringify(s)) await this.writeShelf(next);
       return { path: to, updated };
     });
+  }
+  private async move(from: string, to: string): Promise<number> {
+    const before = await this.scan();
+    const ids = [...before.keys()], store = await this.store();
+    for (const e of await store.list(`${HISTORY}/${from}`)) if (e.rel === `${HISTORY}/${from}/${baseName(e.rel)}`) await store.rename(e.rel, `${HISTORY}/${to}/${baseName(e.rel)}`);
+    for (const ext of ['.md', INK]) {
+      await store.rename(from + ext, to + ext);
+    }
+    const after = ids.map(i => (i === from ? to : i));
+    const short = baseName(to);
+    const target = after.filter(i => baseName(i).toLowerCase() === short.toLowerCase()).length === 1 ? short : to;
+    let updated = 0;
+    for (const [id, e] of before) {
+      const hits = (t: string) => resolveLink(t, ids, id) === from;
+      if (!e.info.links.some(hits)) continue;
+      const at = id === from ? to : id;
+      const map = (t: string) => (hits(t) ? target : null);
+      const { md, ink } = await this.raw(at);
+      const nextMd = md === null ? undefined : rewriteLinks(md, map);
+      await this.write(at, nextMd === md ? undefined : nextMd, ink === null ? undefined : rewriteBoard(this.parseBoard(ink, at), map));
+      updated++;
+    }
+    const layout = await this.layout();
+    if (layout[from]) { layout[to] = layout[from]; delete layout[from]; await this.writeLayout(layout); }
+    return updated;
   }
 
   // ---- history and trash ---------------------------------------------------------
@@ -340,15 +424,15 @@ export class Vault {
     for (const [id, { stamp, mtime }] of stamps) {
       const hit = this.cache.get(id);
       if (hit?.stamp === stamp) { next.set(id, hit); continue; }
-      const { md, ink } = await this.raw(id);
+      const { md: file, ink } = await this.raw(id), locked = isSealed(file), md = locked ? '' : file;
       let board = emptyBoard();
       try { board = this.parseBoard(ink, id); } catch { /* still list the note; opening it reports the damage */ }
-      const body = md ?? '', typed = boardText(board), pdfs = [...new Set(board.items.flatMap(i => (i.t === 'pdf' ? [i.src] : [])))];
-      const pdfText = (await Promise.all(pdfs.map(p => this.text(p + '.txt')))).join('\n');
+      const body = md ?? '', typed = boardText(board), files = [...new Set(board.items.flatMap(i => (i.t === 'pdf' || i.t === 'image' ? [i.src] : [])).concat([...body.matchAll(/assets\/[0-9a-f]{16}\.(?:png|jpg|webp|gif|avif)/g)].map(m => m[0])))];
+      const texts = await Promise.all(files.map(p => this.text(p + '.txt'))), pdfText = texts.filter(Boolean).join('\n'), unread = files.filter((_, k) => texts[k] === null);
       const written = (board.ocr ?? []).map(l => l.text).join('\n'), tasks = parseTasks(body, id);
-      next.set(id, { stamp, tasks, text: `${body}\n${typed}\n${pdfText}`, ink: written, info: {
+      next.set(id, { stamp, tasks, text: `${body}\n${typed}\n${(board.audio ?? []).map(r => r.name ?? '').join('\n')}\n${pdfText}`, ink: written, info: {
         path: id, mtime, tags: parseTags(`${body}\n${typed}`), links: [...new Set([...parseLinks(body), ...boardLinks(board)])],
-        strokes: board.items.filter(i => i.t === 'stroke').length, items: board.items.length,
+        ...(locked && { locked }), ...(unread.length && { unread }), sound: board.audio?.length ?? 0, strokes: board.items.filter(i => i.t === 'stroke').length, items: board.items.length,
         excerpt: (pageText(body).trim() || typed || written).slice(0, 280), ...(id.startsWith(FOLDER) && { uses: templateUses(body) }),
         tasks: tasks.length, done: tasks.filter(t => t.done).length } });
     }
@@ -385,6 +469,7 @@ export class Vault {
       for (const id of [...(await this.scan()).keys()].sort((a, b) => a.localeCompare(b))) {
         if (only && !only.has(id)) continue;
         const disk = await this.raw(id);
+        if (isSealed(disk.md)) continue;
         let board: Board | null = null;
         // A damaged canvas is left alone, page included.
         try { board = disk.ink === null ? null : this.parseBoard(disk.ink, id); } catch { continue; }
@@ -436,18 +521,18 @@ export class Vault {
     });
   }
 
-  async addAsset(type: string, data: Buffer): Promise<string> {
-    const ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif', 'application/pdf': 'pdf' } as Record<string, string>)[type];
+  async addAsset(type: string, data: Buffer, name = ''): Promise<string> {
+    const own = /\.([a-z0-9]{1,8})$/i.exec(name)?.[1].toLowerCase(), ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif', 'application/pdf': 'pdf', 'audio/webm': 'weba', 'audio/ogg': 'ogg', 'audio/mp4': 'm4a' } as Record<string, string>)[type.split(';')[0]] ?? (name ? (own && !/^(svg|txt|md|json)$/.test(own) ? own : 'bin') : undefined);
     if (!ext) throw new VaultError(415, 'Only PDF, PNG, JPEG, WebP, GIF and AVIF files are supported');
     const rel = `assets/${createHash('sha256').update(data).digest('hex').slice(0, 16)}.${ext}`;
     const store = await this.store();
     await this.lock(async () => { if (!(await store.read(rel))) await store.write(rel, data); });
     return rel;
   }
-  /** Text of a PDF, kept beside it so search can find the note. */
+  /** Text of a PDF or picture, kept beside it so search can find the note. */
   async addPdfText(src: string, text: string) {
-    if (!/^assets\/[0-9a-f]{16}\.pdf$/.test(src)) throw new VaultError(400, 'Invalid path');
-    await this.lock(async () => (await this.store()).write(src + '.txt', Buffer.from(text)));
+    if (!/^assets\/[0-9a-f]{16}\.(pdf|png|jpg|webp|gif|avif)$/.test(src)) throw new VaultError(400, 'Invalid path');
+    await this.lock(async () => { await (await this.store()).write(src + '.txt', Buffer.from(text)); this.cache.clear(); });
   }
   async asset(rel: string): Promise<Buffer | null> { this.checkPath(rel); return (await this.store()).read(rel); }
 
@@ -459,6 +544,56 @@ export class Vault {
     return this.lock(async () => (await this.store()).write(file, raw));
   }
   private pluginFile(id: string) { if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id)) throw new VaultError(400, 'Invalid plugin'); return `${PLUGINS}/${id}.json`; }
+  async shelf(): Promise<Shelf> {
+    const none: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [] };
+    try { return tidyShelf({ ...none, ...JSON.parse((await this.text(SHELF)) ?? '{}') }); } catch (e) { if (e instanceof VaultError) throw e; return none; }
+  }
+  private async writeShelf(s: Shelf) { await (await this.store()).write(SHELF, Buffer.from(JSON.stringify(s, null, 1))); }
+  /** Change part of the arrangement. */
+  saveShelf(o: Partial<Shelf>): Promise<Shelf> { return this.lock(async () => { const s = tidyShelf({ ...(await this.shelf()), ...o }); await this.writeShelf(s); return s; }); }
+
+  /** Every marked paragraph, card and drawing. */
+  async marked(): Promise<Marked[]> {
+    const icons = [...MARKS, ...(await this.shelf()).marks].map(m => m[0]), out: Marked[] = [];
+    for (const id of (await this.scan()).keys()) {
+      if (id.startsWith(FOLDER)) continue;
+      const { md, ink } = await this.raw(id);
+      if (isSealed(md)) continue;
+      for (const m of parseMarks(md ?? '', icons)) out.push({ path: id, ...m });
+      if (!ink) continue;
+      let b: Board; try { b = this.parseBoard(ink, id); } catch { continue; }
+      for (const i of b.items) {
+        if (i.t === 'card') for (const m of parseMarks(i.text, icons)) out.push({ path: id, icon: m.icon, text: m.text, item: i.id });
+        if (i.mark) {
+          const box = bounds(i), near = (b.ocr ?? []).find(l => l.text && l.x <= box.x + box.w && l.x + l.w >= box.x && l.y <= box.y + box.h && l.y + l.h >= box.y);
+          out.push({ path: id, icon: i.mark, text: i.label ?? near?.text ?? '', item: i.id });
+        }
+      }
+    }
+    return out;
+  }
+
+  // ---- recordings ------------------------------------------------------------------
+  /** Keep one piece of a running recording, so a crash loses only seconds. */
+  addSound(id: string, n: number, data: Buffer, info: { path: string; at: number; type: string }) {
+    if (!/^[a-z0-9]{6,24}$/.test(id) || !Number.isInteger(n) || n < 0 || n > 1e6) throw new VaultError(400, 'Invalid recording');
+    return this.lock(async () => { const s = await this.store(); if (!n) await s.write(`${SOUND}/${id}/info.json`, Buffer.from(JSON.stringify(info))); await s.write(`${SOUND}/${id}/${String(n).padStart(7, '0')}.part`, data); });
+  }
+  async unfinished(): Promise<Unfinished[]> {
+    const all = new Map<string, number>(), out: Unfinished[] = [];
+    for (const e of await (await this.store()).list(SOUND)) { const id = /recording\/([a-z0-9]+)\/\d+\.part$/.exec(e.rel)?.[1]; if (id) all.set(id, (all.get(id) ?? 0) + 1); }
+    for (const [id, parts] of all) try { out.push({ id, parts, ...JSON.parse((await this.text(`${SOUND}/${id}/info.json`)) ?? '') }); } catch { /* without its first piece the sound cannot be played */ }
+    return out;
+  }
+  async sound(id: string): Promise<Buffer> {
+    if (!/^[a-z0-9]{6,24}$/.test(id)) throw new VaultError(400, 'Invalid recording');
+    const s = await this.store(), parts = (await s.list(`${SOUND}/${id}`)).map(e => e.rel).filter(r => r.endsWith('.part')).sort();
+    return Buffer.concat((await Promise.all(parts.map(p => s.read(p)))).filter(b => b !== null));
+  }
+  dropSound(id: string) {
+    if (!/^[a-z0-9]{6,24}$/.test(id)) throw new VaultError(400, 'Invalid recording');
+    return this.lock(async () => { const s = await this.store(); for (const e of await s.list(`${SOUND}/${id}`)) await s.remove(e.rel); });
+  }
   async layout(): Promise<MapLayout> { try { return JSON.parse((await this.text(LAYOUT)) ?? '{}'); } catch (e) { if (e instanceof VaultError) throw e; return {}; } }
   private async writeLayout(l: MapLayout) { await (await this.store()).write(LAYOUT, Buffer.from(JSON.stringify(l))); }
   saveLayout(l: MapLayout) { return this.lock(() => this.writeLayout(l)); }

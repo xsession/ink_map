@@ -7,11 +7,18 @@ interface Base {
   lg?: string;
   /** Typed caption, so handwriting can be found by search. */
   label?: string;
+  /** Marker such as ⭐, shown beside the item and listed under Marked. */
+  mark?: string;
+  /** Fixed in place as background: the pen and the lasso pass over it. */
+  fixed?: true;
+  /** Written while a recording was played: its id and the position in milliseconds. */
+  rec?: [id: string, ms: number];
+  /** When it was made, in milliseconds since 1970. */
+  at?: number;
 }
 /** `p` is flat: x, y, pressure, x, y, pressure... in world units. */
-export interface Stroke extends Base { t: 'stroke'; tool: 'pen' | 'marker'; c: string; w: number; p: number[]; sim?: boolean;
-  /** When it was drawn, in milliseconds since 1970. */
-  at?: number }
+export type Nib = 'ball' | 'brush' | 'pencil';
+export interface Stroke extends Base { t: 'stroke'; tool: 'pen' | 'marker'; nib?: Nib; c: string; w: number; p: number[]; sim?: boolean }
 export type ShapeKind = 'rect' | 'ellipse' | 'line' | 'arrow';
 /** For line and arrow, w/h are the signed vector to the end point. */
 export interface Shape extends Base { t: 'shape'; kind: ShapeKind; x: number; y: number; w: number; h: number; c: string; sw: number; fill?: boolean }
@@ -22,24 +29,39 @@ export interface Picture extends Base { t: 'image'; x: number; y: number; w: num
 export interface Portal extends Base { t: 'note'; x: number; y: number; w: number; h: number; note: string }
 /** One page of a PDF kept in assets/. Page numbers start at 1. */
 export interface PdfPage extends Base { t: 'pdf'; x: number; y: number; w: number; h: number; src: string; page: number }
+/** Any other file, kept in assets/ under a random-looking name; `name` is the original one. */
+export interface Attachment extends Base { t: 'file'; x: number; y: number; w: number; h: number; src: string; name: string; size: number }
 export interface Edge extends Base { t: 'edge'; from: string; to: string; c: string }
 
-export type BoxItem = Card | Doc | Picture | Portal | PdfPage;
+export type BoxItem = Card | Doc | Picture | Portal | PdfPage | Attachment;
 export type Item = Stroke | Shape | BoxItem | Edge;
 /** A recognised line of handwriting; `k` identifies the strokes it came from. */
 export interface InkLine { k: string; text: string; conf: number; x: number; y: number; w: number; h: number }
 /** A named spot on the canvas. */
 export interface Place { name: string; x: number; y: number; z: number }
-export interface Board { version: 1; paper: Paper; items: Item[]; docHidden?: boolean; ocr?: InkLine[]; places?: Place[] }
+/** Sound recorded with a note. `at` is when it began; ink finds its moment through its own time. */
+export interface Recording { id: string; src: string; at: number; ms: number; name?: string;
+  /** Pauses: how far into the sound, and for how long. */
+  gaps?: [ms: number, len: number][];
+  /** Lines typed meanwhile: how far into the sound, and their text. */
+  typed?: [ms: number, line: string][] }
+export interface Board { version: 1; paper: Paper; items: Item[]; docHidden?: boolean; ocr?: InkLine[]; places?: Place[]; audio?: Recording[];
+  /** Ink name that tints the page. */
+  tint?: string }
 export interface Box { x: number; y: number; w: number; h: number }
 
 export interface Rev { md: string; ink: string }
-export interface NoteData { path: string; md: string; board: Board; rev: Rev }
+export interface NoteData { path: string; md: string; board: Board; rev: Rev;
+  /** It has its own password. The content is empty until it is opened with that. */
+  locked?: true }
 export interface NoteInfo {
   path: string; mtime: number; tags: string[]; links: string[];
-  strokes: number; items: number; excerpt: string; done: number; tasks: number;
+  strokes: number; items: number; sound: number; excerpt: string; done: number; tasks: number;
   /** For a template: the notebooks whose new notes start from it. */
   uses?: string[];
+  locked?: true;
+  /** Pictures and PDFs whose text has not been read yet. */
+  unread?: string[];
 }
 export interface Index { vault: string; encrypted: boolean; notes: NoteInfo[]; clashes: number }
 /** A copy Syncthing set aside because a note changed on two devices. */
@@ -48,11 +70,17 @@ export type Settle = 'both' | 'take' | 'combine' | 'discard';
 export interface Replace { find: string; to: string; kind: 'text' | 'tag'; matchCase?: boolean; word?: boolean }
 /** What replacing does to one note; `sample` is the text before, at and after the first match. */
 export interface Change { path: string; count: number; sample: [string, string, string] }
+/** How the sidebar is arranged. Paths of notes and notebooks. */
+export interface Shelf { pins: string[]; order: Record<string, string[]>; colors: Record<string, string>; sort: 'name' | 'new' | 'made'; marks: [icon: string, name: string][] }
+/** A marked paragraph, card or drawing. `line` is its line on the page, `item` its id on the canvas. */
+export interface Marked { path: string; icon: string; text: string; line?: number; item?: string }
+/** A recording whose window was closed before it was saved. */
+export interface Unfinished { id: string; path: string; at: number; type: string; parts: number }
 export interface Task { path: string; n: number; text: string; done: boolean; due?: string }
 export interface Version { at: number }
 export interface Trashed { at: number; path: string }
 export interface SyncState { url: string; user: string; auto: boolean; last?: number; error?: string; running: boolean }
-export interface Status { vault: string; state: 'plain' | 'locked' | 'open'; model: boolean; sync: SyncState | null; recovery: boolean;
+export interface Status { vault: string; state: 'plain' | 'locked' | 'open'; model: boolean; office: boolean; backup: { dir: string; keep: number; last?: string; error?: string }; sync: SyncState | null; recovery: boolean;
   /** Minutes without use before an encrypted vault locks; 0 is never. */
   autoLock: number }
 export interface SyncResult { sent: number; received: number; removed: number; merged: number; conflicts: string[] }

@@ -3,15 +3,19 @@ import { promises as fs } from 'node:fs';
 import http from 'node:http';
 import { homedir, networkInterfaces } from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { seed } from './seed.ts';
 import { fetchModel, modelFile, modelReady } from './model.ts';
 import { Ai } from './ai.ts';
 import { Assistant } from './assistant.ts';
+import { Backups, zip } from './backup.ts';
 import { Idle } from './idle.ts';
+import { officeReady, officeToPdf } from './office.ts';
 import { frame, Plugins } from './plugins.ts';
-import { Sync } from './sync.ts';
+import { dataDir, Sync } from './sync.ts';
 import { Tools } from './tools.ts';
 import { Vault, VaultError } from './vault.ts';
 
@@ -31,7 +35,8 @@ await sync.load();
 const ai = new Ai(), assistant = new Assistant(ai, vault);
 const idle = new Idle(vault, () => !!sync.state()?.running || assistant.working);
 await idle.load();
-const plugins = new Plugins();
+const plugins = new Plugins(), backups = new Backups(vault, dataDir());
+await backups.load();
 // Leave through 'exit', which also ends a model server that InkMap started.
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, () => process.exit(0));
 const pdfjs = path.join(path.dirname(fileURLToPath(import.meta.resolve('pdfjs-dist/package.json'))));
@@ -43,6 +48,7 @@ const same = (a: string) => a.length === key.length && timingSafeEqual(Buffer.fr
 const MIME: Record<string, string> = {
   html: 'text/html; charset=utf-8', js: 'text/javascript', mjs: 'text/javascript', wasm: 'application/wasm', pdf: 'application/pdf', css: 'text/css', svg: 'image/svg+xml', json: 'application/json',
   webmanifest: 'application/manifest+json', woff2: 'font/woff2', woff: 'font/woff',
+  weba: 'audio/webm', ogg: 'audio/ogg', m4a: 'audio/mp4',
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif',
 };
 const MAX_BODY = 200 * 1024 * 1024;
@@ -74,7 +80,10 @@ async function api(req: http.IncomingMessage, url: URL): Promise<unknown> {
   // Asking whether the vault is open must not keep it open, nor must work done while nobody is there.
   if (route !== 'GET /api/status' && !req.headers['x-inkmap-background']) idle.touch();
   if (route === 'POST /api/pdftext') { await vault.addPdfText(q('src'), (await body(req)).toString('utf8')); return {}; }
-  if (route === 'POST /api/asset') return { src: await vault.addAsset(req.headers['content-type'] ?? '', await body(req)) };
+  if (route === 'POST /api/asset') return { src: await vault.addAsset(req.headers['content-type'] ?? '', await body(req), q('name')) };
+  if (route === 'POST /api/sound') { await vault.addSound(q('id'), Number(q('n')), await body(req), { path: q('path'), at: Number(q('at')), type: req.headers['content-type'] ?? '' }); return {}; }
+  if (route === 'POST /api/print') { await vault.index(); return { src: await vault.addAsset('application/pdf', await officeToPdf(q('name'), await body(req))) }; }
+  if (route === 'POST /api/office-html') { await vault.index(); return { html: (await officeToPdf(q('name'), await body(req), 'html')).toString('utf8') }; }
   let b: any = {};
   if (req.method !== 'GET') {
     try { b = JSON.parse((await body(req)).toString('utf8')); }
@@ -88,6 +97,13 @@ async function api(req: http.IncomingMessage, url: URL): Promise<unknown> {
     case 'GET /api/note': return vault.read(q('path'));
     case 'POST /api/note': return vault.create(b.path, b.md, b.board, b.unique);
     case 'PUT /api/note': return vault.save(b.path, b.rev ?? {}, b.md, b.board);
+    case 'POST /api/note-lock': return vault.lockNote(String(b.path), b.password);
+    case 'POST /api/note-open': return vault.openNote(String(b.path), String(b.password));
+    case 'PUT /api/note-locked': if (typeof b.md !== 'string' || !b.board) throw new VaultError(400, 'Invalid note'); return vault.saveLocked(String(b.path), String(b.password), b.rev ?? {}, b.md, b.board);
+    case 'POST /api/note-unlock': return vault.unlockNote(String(b.path), String(b.password));
+    case 'PUT /api/backup':
+      if (!/^(::ffff:)?127\.|^::1$/.test(req.socket.remoteAddress ?? '')) throw new VaultError(403, 'Change this on the computer where InkMap runs');
+      await backups.set(String(b.dir ?? ''), Number(b.keep)); return backups.state;
     case 'POST /api/rename': return vault.rename(b.from, b.to);
     case 'POST /api/trash': await vault.trash(b.path); return {};
     case 'POST /api/ping': return {};
@@ -123,13 +139,18 @@ async function api(req: http.IncomingMessage, url: URL): Promise<unknown> {
     case 'POST /api/settle': return vault.settle(b.file, b.how);
     case 'GET /api/map': return vault.layout();
     case 'GET /api/tasks': return vault.tasks();
+    case 'GET /api/shelf': return vault.shelf();
+    case 'PUT /api/shelf': return vault.saveShelf(b);
+    case 'GET /api/marked': return vault.marked();
+    case 'GET /api/sounds': return vault.unfinished();
+    case 'POST /api/drop-sound': await vault.dropSound(String(b.id)); return {};
     case 'GET /api/versions': return vault.versions(q('path'));
     case 'GET /api/version': return vault.version(q('path'), Number(q('at')));
     case 'POST /api/revert': return vault.revert(b.path, Number(b.at));
     case 'GET /api/trash': return vault.trashed();
     case 'POST /api/restore': return { path: await vault.restore(b) };
     case 'POST /api/empty-trash': return { count: await vault.emptyTrash() };
-    case 'GET /api/status': return { vault: vault.root, state: await vault.state(), model: await modelReady(), sync: sync.state(), recovery: !!(await vault.keyFile())?.recovery, autoLock: idle.minutes };
+    case 'GET /api/status': return { vault: vault.root, state: await vault.state(), model: await modelReady(), office: await officeReady(), backup: backups.state, sync: sync.state(), recovery: !!(await vault.keyFile())?.recovery, autoLock: idle.minutes };
     case 'POST /api/unlock': await vault.unlock(String(b.password)); return {};
     case 'POST /api/lock': vault.forget(); await assistant.clear(); return {};
     case 'POST /api/encrypt': await vault.encrypt(b.password); await sync.forgetBase(); return {};
@@ -150,7 +171,7 @@ async function api(req: http.IncomingMessage, url: URL): Promise<unknown> {
 const server = http.createServer(async (req, res) => {
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('referrer-policy', 'no-referrer');
-  res.setHeader('content-security-policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; object-src 'none'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
+  res.setHeader('content-security-policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; object-src 'none'; img-src 'self' data: blob: https:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
   try {
     // Refusing unknown host names stops DNS-rebinding pages from reading notes.
     const host = (req.headers.host ?? '').replace(/:\d+$/, '');
@@ -168,7 +189,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(out);
       return;
     }
-    if (req.method !== 'GET') throw new VaultError(405, 'Method not allowed');
+    if (req.method !== 'GET' && req.method !== 'HEAD') throw new VaultError(405, 'Method not allowed');
     const p = decodeURIComponent(url.pathname);
     if (p === '/plugin-frame') {
       const f = frame();
@@ -176,16 +197,27 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (p.startsWith('/vault/')) {
-      const ext = /\.(png|jpe?g|webp|gif|avif|svg|pdf)$/i.exec(p)?.[1].toLowerCase(), data = ext && (await vault.asset(p.slice(7)));
+      const rel = p.slice(7), shown = /\.(png|jpe?g|webp|gif|avif|svg|pdf|weba|ogg|m4a)$/i.exec(p)?.[1].toLowerCase(), ext = shown ?? (/^assets\/[0-9a-f]{16}\.[a-z0-9]{1,8}$/.test(rel) ? 'file' : undefined), data = ext && (await vault.asset(rel));
       if (!data) throw new VaultError(404, 'Not found');
       if (ext === 'svg') res.setHeader('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'");
+      // Files of other kinds are only ever saved, never opened inside InkMap.
+      if (!shown) res.setHeader('content-disposition', 'attachment');
       // Decrypted files must not end up in the browser's disk cache.
-      res.writeHead(200, { 'content-type': MIME[ext!], 'cache-control': vault.secret ? 'no-store' : 'private, max-age=3600' }).end(data);
+      res.writeHead(200, { 'content-type': MIME[ext!] ?? 'application/octet-stream', 'cache-control': vault.secret ? 'no-store' : 'private, max-age=3600' }).end(data);
       return;
     }
+    if (p === '/export.zip') {
+      await idle.check(); await vault.index();
+      const dir = url.searchParams.get('notebook');
+      res.writeHead(200, { 'content-type': 'application/zip', 'content-disposition': 'attachment', 'cache-control': 'no-store' });
+      await pipeline(Readable.from(zip(dir === null ? vault.files() : vault.notebook(dir))), res); return;
+    }
+    if (p.startsWith('/sound/')) { const data = await vault.sound(p.slice(7)); res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' }).end(data); return; }
     if (p.startsWith('/models/')) return await file(res, modelFile(p.slice(8)) ?? '', 'private, max-age=86400');
     if (/^\/pdfjs\/(cmaps|standard_fonts|wasm|iccs)\/[\w.-]+$/.test(p)) return await file(res, path.join(pdfjs, p.slice(7)), 'public, max-age=86400');
-    const abs = path.join(dist, path.normalize(p === '/' ? '/index.html' : p));
+    // The visual editor runs in a frame of InkMap's own page, and shows pictures by their place in the vault.
+    if (p.startsWith('/wysiwyg/')) res.setHeader('content-security-policy', "default-src 'none'; script-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; form-action 'none'; frame-ancestors 'self'; base-uri 'self'");
+    const abs = path.join(dist, path.normalize(p === '/' || p === '/clip' ? '/index.html' : p));
     if (!abs.startsWith(dist + path.sep)) throw new VaultError(404, 'Not found');
     await file(res, abs, p.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache');
   } catch (e) {
@@ -195,6 +227,8 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({ error: status === 500 ? 'The server could not complete that' : (e as Error).message }));
   }
 });
+// Started by the desktop window: end with it, even if it crashes. Open requests, such as a last save, are finished first.
+if (process.env.INKMAP_WINDOW) process.stdin.resume().on('close', () => { server.close(() => process.exit()); server.closeIdleConnections(); setTimeout(() => process.exit(), 5000).unref(); });
 server.on('error', (e: NodeJS.ErrnoException) => {
   console.error(e.code === 'EADDRINUSE' ? `Port ${port} is in use. Try: npm start -- --port ${port + 1}` : e);
   process.exit(1);

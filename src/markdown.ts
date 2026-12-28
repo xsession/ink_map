@@ -8,6 +8,11 @@ const md = new Marked({ gfm: true, breaks: true });
 const math = (tex: string, displayMode: boolean) => temml.renderToString(tex, { displayMode, throwOnError: false });
 md.use({
   extensions: [{
+    name: 'highlight', level: 'inline',
+    start: (s: string) => { const i = s.indexOf('=='); return i < 0 ? undefined : i; },
+    tokenizer(this: { lexer: { inlineTokens(s: string): Token[] } }, s: string) { const m = /^==(?![\s=])([^\n]+?)(?<![\s=])==(?!=)/.exec(s); return m ? { type: 'highlight', raw: m[0], tokens: this.lexer.inlineTokens(m[1]) } : undefined; },
+    renderer(this: { parser: { parseInline(t: Token[]): string } }, t: Tokens.Generic) { return `<mark>${this.parser.parseInline(t.tokens ?? [])}</mark>`; },
+  }, {
     name: 'mathBlock', level: 'block',
     start: (s: string) => { const i = s.indexOf('$$'); return i < 0 ? undefined : i; },
     tokenizer(s: string) { const m = /^\$\$([\s\S]+?)\$\$[^\S\n]*(?:\n|$)/.exec(s); return m ? { type: 'mathBlock', raw: m[0], tex: m[1].trim() } : undefined; },
@@ -22,11 +27,11 @@ md.use({
     name: 'wiki', level: 'inline',
     start: (s: string) => { const i = s.search(/!?\[\[/); return i < 0 ? undefined : i; },
     tokenizer(s: string) {
-      const m = /^(!?)\[\[([^[\]|#\n]+)(#[^[\]|\n]*)?(?:\|([^[\]\n]*))?\]\]/.exec(s);
-      return m ? { type: 'wiki', raw: m[0], embed: !!m[1], target: m[2].trim(), text: m[4] || m[2].trim() + (m[3] ?? '') } : undefined;
+      const m = /^(!?)\[\[([^[\]|#\n]*)(#[^[\]|\n]*)?(?:\|([^[\]\n]*))?\]\]/.exec(s);
+      return m && (m[2].trim() || (m[3] && !m[1])) ? { type: 'wiki', raw: m[0], embed: !!m[1], target: m[2].trim(), head: m[3]?.slice(1).trim() ?? '', text: m[4] || (m[2].trim() ? m[2].trim() + (m[3] ?? '') : m[3].slice(1)) } : undefined;
     },
     renderer: (t: Tokens.Generic) => t.embed && isImage(t.target) ? `<img src="${esc(t.target)}" alt="">`
-      : t.embed ? `<span class="embed" data-embed="${esc(t.target)}"></span>` : `<a href="#" class="wiki" data-note="${esc(t.target)}">${esc(t.text)}</a>`,
+      : t.embed ? `<span class="embed" data-embed="${esc(t.target)}"></span>` : `<a href="#" class="wiki" data-note="${esc(t.target)}" data-head="${esc(t.head)}">${esc(t.text)}</a>`,
   }, {
     name: 'tag', level: 'inline',
     start: (s: string) => { const m = /(^|\s)#[\p{L}\p{N}_]/u.exec(s); return m ? m.index + m[1].length : undefined; },
@@ -37,6 +42,11 @@ md.use({
     renderer: (t: Tokens.Generic) => `<a href="#" class="tag" data-tag="${esc(t.raw.slice(1).toLowerCase())}">${esc(t.raw)}</a>`,
   }],
 });
+
+/** The parts of a page as InkMap reads them. */
+export const lex = (src: string): Token[] => md.lexer(src);
+/** HTML of a page, only for comparing two texts; it is not cleaned. */
+export const plainHtml = (src: string): string => md.parse(src) as string;
 
 export interface Table { head: string[]; rows: string[][]; align: (string | null)[] }
 /** Tables that are not inside a list or quote, with their place in `src` (line ends made uniform). */
@@ -61,7 +71,8 @@ export function formatTable(t: Table): string {
 
 export interface RenderHooks {
   exists(target: string): boolean;
-  open(target: string): void;
+  /** With an empty target the heading is on the same page. */
+  open(target: string, heading?: string): void;
   tag(tag: string): void;
   embed(target: string): Promise<HTMLElement | null>;
   /** Called with the position of the clicked checkbox among all checkboxes. */
@@ -71,6 +82,8 @@ export interface RenderHooks {
   table?(n: number): void;
   /** A picture for a code block with this name, or null to show the code. */
   block?(lang: string, code: string): Promise<HTMLElement> | null;
+  /** Let headings fold what is under them; remembers by heading text. */
+  folded?: Set<string>;
   /** Text nobody has looked at yet, such as a model's answer: nothing in it may load anything. */
   closed?: boolean;
 }
@@ -81,8 +94,9 @@ export function renderMarkdown(src: string, k: RenderHooks): HTMLElement {
   el.innerHTML = DOMPurify.sanitize(md.parse(pageText(src)) as string, { FORBID_TAGS: ['style', 'form', 'iframe', ...(k.closed ? ['img', 'picture', 'source', 'video', 'audio', 'svg'] : [])], FORBID_ATTR: ['style', 'id', ...(k.closed ? ['src', 'srcset', 'background', 'poster'] : [])] });
   for (const a of el.querySelectorAll('a')) {
     const { note, tag } = a.dataset;
-    if (note) { a.classList.toggle('missing', !k.exists(note)); a.onclick = e => { e.preventDefault(); k.open(note); }; }
+    if (note !== undefined) { a.classList.toggle('missing', !!note && !k.exists(note)); a.onclick = e => { e.preventDefault(); k.open(note, a.dataset.head); }; }
     else if (tag) a.onclick = e => { e.preventDefault(); k.tag(tag); };
+    else if (/^assets\//.test(a.getAttribute('href') ?? '')) { a.download = a.textContent ?? ''; a.href = '/vault/' + a.getAttribute('href'); a.classList.add('attached'); }
     else { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
   }
   for (const im of el.querySelectorAll('img')) {
@@ -103,6 +117,26 @@ export function renderMarkdown(src: string, k: RenderHooks): HTMLElement {
     c.closest('li')?.classList.add('task');
     if (k.check) { c.disabled = false; c.onclick = e => { e.preventDefault(); k.check!(n); }; }
   });
+  if (k.folded) {
+    const heads = [...el.children].filter(x => /^H[1-6]$/.test(x.tagName)) as HTMLElement[], hide = () => {
+      // Hidden while any heading above that covers the block is folded.
+      const shut: number[] = [];
+      for (const x of el.children as Iterable<HTMLElement>) {
+        const level = /^H([1-6])$/.exec(x.tagName)?.[1];
+        if (level) { while (shut.length && shut.at(-1)! >= Number(level)) shut.pop(); }
+        x.hidden = shut.length > 0;
+        if (level && k.folded!.has(key(x))) shut.push(Number(level));
+      }
+    };
+    const key = (x: HTMLElement) => x.dataset.head!;
+    for (const x of heads) {
+      x.dataset.head = (x.textContent ?? '').trim();
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'fold'; b.title = 'Fold or unfold'; b.setAttribute('aria-label', `Fold “${x.dataset.head}”`); b.setAttribute('aria-expanded', String(!k.folded.has(key(x))));
+      b.onclick = () => { if (!k.folded!.delete(key(x))) k.folded!.add(key(x)); b.setAttribute('aria-expanded', String(!k.folded!.has(key(x)))); hide(); };
+      x.prepend(b);
+    }
+    hide();
+  }
   if (k.table) {
     const shown = [...el.querySelectorAll<HTMLElement>(':scope > table')];
     // HTML tables cannot be edited as a grid; if there are any, the counts differ.

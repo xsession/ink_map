@@ -4,14 +4,22 @@ import type { Board, InkLine, Item, Stroke } from './types.ts';
 
 let worker: Worker | undefined, next = 0;
 const waiting = new Map<number, (a: Answer) => void>();
-function read(strokes: Stroke[]): Promise<{ text: string; conf: number }> {
+const read = (strokes: Stroke[]) => send({ strokes: strokes.map(s => s.p) });
+function send(what: Omit<Ask, 'id'>): Promise<{ text: string; conf: number }> {
   if (!worker) {
     worker = new Worker(new URL('./ocr.worker.ts', import.meta.url), { type: 'module' });
     worker.onmessage = (e: MessageEvent<Answer>) => { waiting.get(e.data.id)?.(e.data); waiting.delete(e.data.id); };
     worker.onerror = e => { for (const [id, f] of waiting) f({ id, error: e.message || 'The recogniser stopped' }); waiting.clear(); worker?.terminate(); worker = undefined; };
   }
   const id = ++next, w = worker;
-  return new Promise((ok, no) => { waiting.set(id, a => (a.error ? no(new Error(a.error)) : ok({ text: a.text!, conf: a.conf! }))); w.postMessage({ id, strokes: strokes.map(s => s.p) } satisfies Ask); });
+  return new Promise((ok, no) => { waiting.set(id, a => (a.error ? no(new Error(a.error)) : ok({ text: a.text!, conf: a.conf! }))); w.postMessage({ id, ...what } satisfies Ask); });
+}
+
+/** Text in a screenshot, scan or rendered page, one line of text per line of print. */
+export async function readPicture(pic: CanvasImageSource, w: number, h: number): Promise<string> {
+  const z = Math.min(1, 2600 / Math.max(w, h)), c = new OffscreenCanvas(Math.max(1, Math.round(w * z)), Math.max(1, Math.round(h * z))), g = c.getContext('2d', { willReadFrequently: true })!;
+  g.drawImage(pic, 0, 0, c.width, c.height);
+  return (await send({ picture: { rgba: g.getImageData(0, 0, c.width, c.height).data, w: c.width, h: c.height } })).text;
 }
 
 /** Bring a board's recognised text up to date, reading only lines that changed. Null if nothing did. */

@@ -1,4 +1,4 @@
-import type { AiShown, Board, Change, Clash, Hit, Index, MapLayout, ModelRow, NoteData, PluginInfo, Replace, Rev, Settle, Skill, Status, SyncResult, Talk, Task, Trashed, Version } from './types.ts';
+import type { AiShown, Board, Change, Clash, Hit, Index, MapLayout, Marked, ModelRow, NoteData, PluginInfo, Replace, Rev, Settle, Shelf, Skill, Status, SyncResult, Talk, Task, Trashed, Unfinished, Version } from './types.ts';
 
 export class ApiError extends Error { status: number; constructor(status: number, m: string) { super(m); this.status = status; } }
 
@@ -67,5 +67,19 @@ export const api = {
   setSync: (o: { url: string; user: string; pass: string; auto: boolean }) => call('PUT', '/api/sync', o),
   sync: (confirm = false) => call<SyncResult>('POST', '/api/sync', { confirm }),
   syncOff: () => call('POST', '/api/sync-off', {}),
+  lockNote: (path: string, password: string) => call<{ rev: Rev }>('POST', '/api/note-lock', { path, password }),
+  openNote: (path: string, password: string) => call<NoteData>('POST', '/api/note-open', { path, password }),
+  saveLocked: (path: string, password: string, rev: Rev, md: string, board: Board, keepalive = false) => call<{ rev: Rev; conflict?: string }>('PUT', '/api/note-locked', { path, password, rev, md, board }, keepalive),
+  unlockNote: (path: string, password: string) => call<NoteData>('POST', '/api/note-unlock', { path, password }),
+  backup: (dir: string, keep: number) => call('PUT', '/api/backup', { dir, keep }),
+  shelf: () => call<Shelf>('GET', '/api/shelf'),
+  setShelf: (o: Partial<Shelf>) => call<Shelf>('PUT', '/api/shelf', o),
+  marked: () => call<Marked[]>('GET', '/api/marked'),
+  attach: async (f: File) => (await call<{ src: string }>('POST', `/api/asset?name=${q(f.name)}`, new Blob([f], { type: f.type || 'application/octet-stream' }))).src,
+  print: async (f: File) => (await call<{ src: string }>('POST', `/api/print?name=${q(f.name)}`, new Blob([f], { type: 'application/octet-stream' }))).src,
+  officeHtml: async (f: File) => (await call<{ html: string }>('POST', `/api/office-html?name=${q(f.name)}`, new Blob([f], { type: 'application/octet-stream' }))).html,
+  sound: (o: { id: string; n: number; path: string; at: number }, b: Blob) => call('POST', `/api/sound?id=${o.id}&n=${o.n}&at=${o.at}&path=${q(o.path)}`, b),
+  sounds: () => call<Unfinished[]>('GET', '/api/sounds'),
+  dropSound: (id: string) => call('POST', '/api/drop-sound', { id }),
   upload: async (f: Blob) => (await call<{ src: string }>('POST', '/api/asset', f)).src,
 };

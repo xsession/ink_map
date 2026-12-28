@@ -1,0 +1,10 @@
+.ck.ck-editor__main > .ck-content.ck-editor__editable { padding: 20px max(32px, calc(50% - 328px)) 30vh; line-height: 1.65; box-shadow: none !important; overflow-y: auto; }
+.ck.ck-toolbar, .ck.ck-balloon-panel, .ck.ck-dropdown__panel { font-family: var(--ui); }
+.ck.ck-toolbar { padding: 2px 18px; }
+.ck-content .image img { margin: 0; } .ck-content .image { margin: 12px 0; text-align: left; }
+.ck-content pre, .ck-content code { font-family: ui-monospace, monospace !important; font-size: .88em; }
+.ck.ck-editor__editable pre[data-language='Kept as written'] { border-left: 3px solid var(--faint); }
+#editor-startup-error { padding: 24px; }
+html[data-look=dense] { --ck-border-radius: 2px; --ck-ui-component-min-height: 1.9em; --ck-spacing-unit: .4em; --ck-icon-size: 15px; --ck-font-size-base: 12px; }
+[data-look=dense] .ck.ck-toolbar { padding: 0 4px; } [data-look=dense] .ck.ck-editor__main > .ck-content.ck-editor__editable { padding: 10px max(22px, calc(50% - 408px)) 30vh; line-height: 1.5; }
+[data-look=dense] .ck-content .table table :is(td, th) { padding: 2px 7px; }

@@ -20,7 +20,7 @@ export function closePdfs() { for (const p of docs.values()) void p.then(x => x.
 
 export interface Imported { src: string; pages: { w: number; h: number }[] }
 /** Store the file, measure its pages and save its text for search. */
-export async function importPdf(file: Blob, progress: (n: number, of: number) => void): Promise<Imported> {
+export async function importPdf(file: Blob, progress: (n: number, of: number) => void, canRead = false): Promise<Imported> {
   const src = await api.upload(new Blob([file], { type: 'application/pdf' })), doc = await open(src), pages: Imported['pages'] = [], text: string[] = [];
   for (let n = 1; n <= doc.numPages; n++) {
     const p = await doc.getPage(n), v = p.getViewport({ scale: 1.25 });
@@ -29,8 +29,18 @@ export async function importPdf(file: Blob, progress: (n: number, of: number) =>
     text.push(t.items.map(i => ('str' in i ? i.str + (i.hasEOL ? '\n' : '') : '')).join(''));
     p.cleanup(); progress(n, doc.numPages);
   }
-  await api.pdfText(src, text.join('\n\n'));
+  // Scanned pages are read later, in the background; until then the PDF counts as unread.
+  if (!canRead || text.every(t => t.trim().length > 7)) await api.pdfText(src, text.join('\n\n'));
   return { src, pages };
+}
+/** Text of every page; `read` gets the pages that are only pictures. */
+export async function pdfText(src: string, read: (c: HTMLCanvasElement) => Promise<string>): Promise<string> {
+  const doc = await open(src), out: string[] = [];
+  for (let n = 1; n <= doc.numPages; n++) {
+    const t = (await (await doc.getPage(n)).getTextContent()).items.map(i => ('str' in i ? i.str + (i.hasEOL ? '\n' : '') : '')).join('');
+    out.push(t.trim().length > 7 ? t : await read(await renderPdf(src, n, 1700)));
+  }
+  return out.join('\n\n');
 }
 export async function renderPdf(src: string, page: number, width: number): Promise<HTMLCanvasElement> {
   const p = await (await open(src)).getPage(page), base = p.getViewport({ scale: 1 }), viewport = p.getViewport({ scale: width / base.width });

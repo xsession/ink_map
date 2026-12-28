@@ -1,7 +1,8 @@
 import { api, ApiError } from './api.ts';
 import { h, icon, toast } from './dom.ts';
 import { ACTIONS, combo, type Keys } from './keys.ts';
-import type { AiShown, PluginInfo, Provider, Status, SyncResult } from './types.ts';
+import { isMark, MARKS } from './links.ts';
+import type { AiShown, PluginInfo, Provider, Shelf, Status, SyncResult } from './types.ts';
 
 type Child = Node | string | null | undefined | false;
 /** Modal with a title and a close button. Resolves when it closes. */
@@ -33,6 +34,14 @@ function form(ok: string, fields: HTMLElement[], run: () => Promise<unknown>, da
   } }, ...fields, err, h('div', { cls: 'row' }, btn));
 }
 
+/** Ask for a password; `run` gets it and may throw to show an error. With `twice` it is a new one. */
+export async function passwordBox(title: string, text: string, ok: string, run: (password: string) => Promise<void>, twice = false): Promise<void> {
+  await modal(title, close => {
+    const a = field('Password', 'password', { required: true, autocomplete: 'off' }), b = field('The same again', 'password', { required: true, autocomplete: 'off' });
+    setTimeout(() => a.input.focus());
+    return [h('p', {}, text), form(ok, twice ? [a.el, b.el] : [a.el], async () => { if (twice && a.input.value !== b.input.value) throw new Error('The two passwords differ'); await run(a.input.value); close(); })];
+  });
+}
 export function lockScreen(open: () => Promise<void>): HTMLElement {
   const pass = field('Password', 'password', { autocomplete: 'current-password', required: true });
   const el = h('div', { cls: 'lock' }, h('div', {}, icon('lock'), h('h1', {}, 'This vault is locked'),
@@ -54,6 +63,10 @@ export interface SettingsHooks {
   keys: Keys;
   rekeyed(): void;
   replugged(): Promise<void>;
+  /** The style of the window; with a value it is changed. */
+  look(v?: string): string;
+  shelf(): Shelf;
+  setShelf(o: Partial<Shelf>): Promise<void>;
   /** The assistant's model was changed. */
   retrained(): void;
   reading: { on(): boolean; set(v: boolean): void; all(progress: (n: number, of: number) => void): Promise<number> };
@@ -82,13 +95,39 @@ export async function settings(k: SettingsHooks, at = '') {
   const redraw = async () => { s = await api.status(); draw(); };
   const draw = () => {
     root.replaceChildren(
+      h('section', {}, h('h3', {}, 'Style'), h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: k.look() === 'dense', onchange: (e: Event) => { k.look((e.target as HTMLInputElement).checked ? 'dense' : 'plain'); } }), 'Dense, industrial'), h('p', { cls: 'muted' }, 'Small controls, thin lines and little empty space, for large screens and a mouse. It works in light and dark.')),
       h('section', {}, h('h3', {}, 'Handwriting'), ...handwriting()),
       h('section', {}, h('h3', {}, 'Encryption'), ...encryption()),
       h('section', {}, h('h3', {}, 'Sync'), ...sync()),
       h('section', { cls: 'ai-set' }, h('h3', {}, 'Assistant'), ...assistant()),
       h('section', {}, h('h3', {}, 'Plugins'), ...plugins()),
       h('section', {}, h('h3', {}, 'Shortcuts'), ...shortcuts()),
-      h('section', {}, h('h3', {}, 'Vault folder'), h('p', {}, s.vault)));
+      h('section', {}, h('h3', {}, 'Markers'), ...markers()),
+      h('section', {}, h('h3', {}, 'Web clipper'), ...clipper()),
+      h('section', { cls: 'backup-set' }, h('h3', {}, 'Vault folder and backups'), h('p', {}, s.vault), ...backups()));
+  };
+  const markers = () => {
+    const own = k.shelf().marks, sign = field('Emoji', 'text', { required: true, maxlength: '12' }), name = field('Meaning', 'text', { required: true, maxlength: '40' });
+    return [h('p', {}, `Start a paragraph with a marker, or select it and press Alt+1 to Alt+9. “Marked” in the sidebar lists them all. ${MARKS.map((m, i) => `${i + 1} ${m[0]} ${m[1]}`).join(', ')}.`),
+      ...own.map(m => h('div', { cls: 'mark-row' }, `${m[0]} ${m[1]}`, h('button', { type: 'button', cls: 'txt', onclick: async () => { await k.setShelf({ marks: own.filter(x => x !== m) }); draw(); } }, 'Remove'))),
+      form('Add a marker', [sign.el, name.el], async () => {
+        const v = sign.input.value.trim();
+        if (!isMark(v)) throw new Error('Use a single emoji');
+        if ([...MARKS, ...own].some(m => m[0] === v)) throw new Error('This marker is already there');
+        await k.setShelf({ marks: [...own, [v, name.input.value.trim()]] }); draw();
+      })];
+  };
+  const clipper = () => {
+    // Runs on the page being saved: takes the selection or the main part and hands it to a new window.
+    const code = `(()=>{const s=getSelection(),d=document.createElement('div');if(s&&!s.isCollapsed)for(let i=0;i<s.rangeCount;i++)d.append(s.getRangeAt(i).cloneContents());const h=d.innerHTML||(document.querySelector('article,main,[role=main]')||document.body).innerHTML,w=open('${location.origin}/clip','inkmapclip','width=760,height=720');addEventListener('message',function f(e){if(e.source===w&&e.data==='inkmap-ready'){removeEventListener('message',f);w.postMessage({inkmapClip:{title:document.title,url:location.href,html:h}},'${location.origin}')}})})()`;
+    return [h('p', {}, 'Drag this to your bookmarks bar. On any page, click it to save the selected part, or the article, as a note. InkMap asks before it saves.'), h('a', { href: 'javascript:' + encodeURIComponent(code), cls: 'clipper', onclick: (e: Event) => { e.preventDefault(); toast('Drag it to the bookmarks bar instead of clicking it here.'); } }, 'Save to InkMap'),
+      h('p', { cls: 'muted' }, 'Pictures stay on their website and are loaded from there.')];
+  };
+  const backups = () => {
+    const b = s.backup, dir = field('Folder for a copy each day', 'text', { value: b.dir, placeholder: 'Off. For example ~/Backups/notes', spellcheck: 'false', autocomplete: 'off' }), keep = field('Copies to keep', 'number', { value: String(b.keep), min: '1', max: '365' });
+    return [h('p', { cls: b.error ? 'error' : 'muted' }, b.error ?? (b.last ? `Last copy: ${b.last}` : 'A backup is a zip file with the whole vault. Unpack it to get everything back. An encrypted vault stays encrypted in it.')),
+      h('button', { type: 'button', cls: 'txt', onclick: async () => { await k.flush(); h('a', { href: '/export.zip', download: 'inkmap-backup.zip' }).click(); } }, 'Download a backup now'),
+      form('Save', [dir.el, keep.el], async () => { await k.flush(); try { await api.backup(dir.input.value, Number(keep.input.value)); } finally { await redraw(); } })];
   };
   const handwriting = () => {
     if (!s.model) return [h('p', {}, 'Handwriting can be read so that search finds it. This works on your computer, without sending anything out, but needs a model from Hugging Face (21 MB, one time).'), form('Download the model', [], async () => { await api.fetchModel(); k.reading.set(true); await redraw(); })];

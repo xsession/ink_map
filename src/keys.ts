@@ -1,13 +1,14 @@
-export type ActionId = 'switcher' | 'commands' | 'page' | 'map' | 'new' | 'replace' | 'table' | 'tasks' | 'today' | 'journal' | 'tag' | 'assistant' | 'lock'
-  | 'select' | 'pen' | 'marker' | 'eraser' | 'shape' | 'card' | 'connect' | 'room' | 'fit' | 'duplicate';
+export type ActionId = 'switcher' | 'commands' | 'page' | 'map' | 'new' | 'replace' | 'table' | 'tasks' | 'today' | 'journal' | 'tag' | 'assistant' | 'lock' | 'record' | 'marked' | 'stamp' | 'focus'
+  | 'select' | 'pen' | 'marker' | 'eraser' | 'shape' | 'card' | 'connect' | 'room' | 'laser' | 'fit' | 'duplicate';
 /** `canvas` actions work only on the canvas; the rest work everywhere. */
 export const ACTIONS: { id: ActionId; label: string; key: string; canvas?: true }[] = [
   { id: 'switcher', label: 'Go to or create a note', key: 'Ctrl+K' }, { id: 'commands', label: 'All commands', key: 'Alt+P' }, { id: 'new', label: 'New note', key: 'Alt+N' }, { id: 'today', label: 'Today’s note', key: '' }, { id: 'journal', label: 'Journal calendar', key: '' },
   { id: 'map', label: 'Map', key: 'Ctrl+M' }, { id: 'tasks', label: 'Tasks', key: '' }, { id: 'page', label: 'Edit or read the page', key: 'Ctrl+E' },
   { id: 'replace', label: 'Find and replace in all notes', key: 'Ctrl+Shift+F' }, { id: 'table', label: 'Insert a table', key: 'Alt+T' }, { id: 'tag', label: 'Add or remove a tag', key: '' }, { id: 'assistant', label: 'Ask the assistant', key: 'Alt+A' }, { id: 'lock', label: 'Lock an encrypted vault', key: '' },
+  { id: 'record', label: 'Record sound, or stop', key: 'Alt+R' }, { id: 'marked', label: 'Marked', key: '' }, { id: 'stamp', label: 'Insert date and time', key: 'Alt+Shift+D' }, { id: 'focus', label: 'Only the note, full screen', key: 'Alt+Z' },
   { id: 'select', label: 'Select', key: 'V', canvas: true }, { id: 'pen', label: 'Pen', key: 'P', canvas: true }, { id: 'marker', label: 'Highlighter', key: 'H', canvas: true }, { id: 'eraser', label: 'Eraser', key: 'E', canvas: true },
   { id: 'shape', label: 'Shape', key: 'S', canvas: true }, { id: 'card', label: 'Text card', key: 'T', canvas: true }, { id: 'connect', label: 'Connect cards', key: 'C', canvas: true }, { id: 'room', label: 'Make room between lines', key: 'I', canvas: true },
-  { id: 'fit', label: 'Fit everything', key: '0', canvas: true }, { id: 'duplicate', label: 'Duplicate the selection', key: 'Ctrl+D', canvas: true },
+  { id: 'laser', label: 'Laser pointer', key: 'L', canvas: true }, { id: 'fit', label: 'Fit everything', key: '0', canvas: true }, { id: 'duplicate', label: 'Duplicate the selection', key: 'Ctrl+D', canvas: true },
 ];
 type Press = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'> & { getModifierState?(k: string): boolean };
 
@@ -20,7 +21,7 @@ export function combo(e: Press): string {
   return `${!typed && (e.ctrlKey || e.metaKey) ? 'Ctrl+' : ''}${!typed && e.altKey ? 'Alt+' : ''}${e.shiftKey && (letter || !one) ? 'Shift+' : ''}${key}`;
 }
 
-const FIXED = /^(Space|Escape|Enter|Tab|Delete|Backspace|[1-6]|(Shift\+)?Arrow\w+|Ctrl\+(Shift\+)?Z|Ctrl\+[YACXVS])$/, BROWSER = /^(Ctrl\+(Shift\+)?[NTW]|F(5|11|12)|Alt\+(F4|Arrow(Left|Right)))$/;
+const FIXED = /^(Space|Escape|Enter|Tab|Delete|Backspace|[1-6]|(Shift\+)?Arrow\w+|Alt\+[1-9]|Ctrl\+(Shift\+)?Z|Ctrl\+[YACXVS])$/, BROWSER = /^(Ctrl\+(Shift\+)?[NTW]|F(5|11|12)|Alt\+(F4|Arrow(Left|Right)))$/;
 export class Keys {
   private own: Partial<Record<ActionId, string>> = {};
   private store: Pick<Storage, 'getItem' | 'setItem'>;

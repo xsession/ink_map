@@ -6,8 +6,12 @@ import { api, ApiError, presence } from './api.ts';
 import { BoardView } from './board.ts';
 import { ask, h, icon, iconBtn, menu, toast, type Choice } from './dom.ts';
 import { Editor } from './editor.ts';
+import { Visual } from './visual.ts';
 import { Keys } from './keys.ts';
-import { baseName, cleanTag, folderOf, frontTags, pageText, parseTags, resolveLink, setFrontList, toggleTask, underTag } from './links.ts';
+import { awaitClip, cropPicture, fileToMarkdown, keepPicture, speech } from './extra.ts';
+import { toMarkdown } from './richtext.ts';
+import { Sound } from './sound.ts';
+import { baseName, cleanTag, folderOf, frontTags, headings, MARKS, pageText, parseTags, resolveLink, setFrontList, toggleTask, underTag } from './links.ts';
 import { JournalView } from './journal.ts';
 import { ACTIONS, type ActionId } from './keys.ts';
 import { PluginHost } from './plugins.ts';
@@ -15,23 +19,29 @@ import { dayName, DAYS, EVERYWHERE, fill, FOLDER, FOR, JOURNAL, journalDate, que
 import { MapView } from './map.ts';
 import { renderMarkdown, tablesIn } from './markdown.ts';
 import { clashDialog, replaceDialog } from './notes.ts';
-import { readItems, recogniseBoard } from './ocr.ts';
-import { closePdfs, importPdf, renderPdf } from './pdf.ts';
-import { confirmBox, lockScreen, modal, settings, syncNow, type SettingsHooks } from './settings.ts';
-import { exportPDF, exportSVG, svgToPNG } from './export.ts';
+import { readItems, readPicture, recogniseBoard } from './ocr.ts';
+import { closePdfs, importPdf, pdfText, renderPdf } from './pdf.ts';
+import { confirmBox, lockScreen, modal, passwordBox, settings, syncNow, type SettingsHooks } from './settings.ts';
+import { exportPDF, exportSVG, SHEETS, svgToPNG } from './export.ts';
 import { INKS, thumbnail } from './render.ts';
 import { blankTable, gridEditor } from './table.ts';
-import { emptyBoard, type Board, type Index, type Item, type NoteInfo, type Replace, type Rev, type Task } from './types.ts';
+import { emptyBoard, type Board, type Index, type Item, type Marked, type NoteData, type NoteInfo, type Recording, type Replace, type Rev, type Shelf, type Task } from './types.ts';
 
 type Mode = 'page' | 'both' | 'canvas';
-interface Current { path: string; md: string; board: Board; rev: Rev; mdDirty: boolean; inkDirty: boolean }
+interface Current { path: string; md: string; board: Board; rev: Rev; mdDirty: boolean; inkDirty: boolean;
+  /** Password of a note that has its own. It is kept only while the note is open. */
+  secret?: string }
 
 let index: Index = { vault: '', encrypted: false, notes: [], clashes: 0 };
 const keys = new Keys(localStorage);
 let cur: Current | null = null;
 let mode: Mode = (localStorage.getItem('inkmap.mode') as Mode) || 'canvas';
 let reading = localStorage.getItem('inkmap.reading') !== '0';
-let screen: 'note' | 'map' | 'tasks' | 'journal' = 'note';
+let screen: 'note' | 'map' | 'tasks' | 'journal' | 'marked' = 'note';
+let hasOffice = false;
+let shelf: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [] };
+const marks = (): [string, string][] => [...MARKS, ...shelf.marks];
+async function setShelf(o: Partial<Shelf>) { shelf = await api.setShelf(o); drawSide(); }
 let hasModel = false;
 let filter: { tag?: string; q?: string } = {};
 let hits: { path: string; snippet: string }[] = [];
@@ -50,7 +60,7 @@ const run = <A extends unknown[]>(f: (...a: A) => Promise<unknown>) => (...a: A)
 const media = matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
   const t = localStorage.getItem('inkmap.theme'), dark = t ? t === 'dark' : media.matches, root = document.documentElement;
-  root.dataset.theme = dark ? 'dark' : 'light';
+  root.dataset.theme = dark ? 'dark' : 'light'; root.dataset.look = localStorage.getItem('inkmap.look') === 'dense' ? 'dense' : 'plain';
   for (const [k, v] of Object.entries(INKS)) root.style.setProperty(`--c-${k}`, v[dark ? 1 : 0]);
 }
 applyTheme();
@@ -62,6 +72,7 @@ async function thumb(target: string, w = 236, hh = 130): Promise<HTMLCanvasEleme
   const p = resolve(target);
   if (!p) return null;
   const n = cur?.path === p ? cur : await api.read(p);
+  if (info(p)?.locked) return null;
   await document.fonts.ready;
   const pics = new Map<string, CanvasImageSource>(), first = n.board.items.find(i => i.t === 'pdf');
   if (first?.t === 'pdf') await renderPdf(first.src, first.page, w * 2).then(c => pics.set(first.id, c)).catch(() => {});
@@ -69,7 +80,7 @@ async function thumb(target: string, w = 236, hh = 130): Promise<HTMLCanvasEleme
   return thumbnail(n.board, n.md, w, hh, pics);
 }
 const render = (md: string, check?: (n: number) => void, resized?: () => void, table?: (n: number) => void) => renderMarkdown(md, {
-  exists: t => !!resolve(t), open: t => openTarget(t), tag: t => { filter = { tag: t }; search.value = ''; showSide(true); drawSide(); },
+  exists: t => !!resolve(t), open: (t, head) => openAt(t, head), folded: check ? folds : undefined, tag: t => { filter = { tag: t }; search.value = ''; showSide(true); drawSide(); },
   embed: t => thumb(t, 560, 300).catch(() => null), check, resized, table, block: (l, c) => plugins.block(l, c) });
 
 // ---- saving ------------------------------------------------------------------
@@ -80,6 +91,7 @@ function touch(wait = 500) { status.textContent = 'Saving…'; clearTimeout(time
 
 /** Write pending changes. Rejects if they could not be saved. */
 async function flush(): Promise<void> {
+  visual.settle();
   clearTimeout(timer);
   while (saving) await saving.catch(() => {});
   const n = cur;
@@ -88,13 +100,13 @@ async function flush(): Promise<void> {
   n.mdDirty = n.inkDirty = false;
   saving = (async () => {
     try {
-      const r = await api.save(n.path, n.rev, md, ink);
+      const r = n.secret ? await api.saveLocked(n.path, n.secret, n.rev, n.md, n.board) : await api.save(n.path, n.rev, md, ink);
       n.rev = r.rev;
       status.textContent = dirty() ? 'Saving…' : 'Saved';
       if (r.conflict) {
         const copy = r.conflict;
         toast(`“${baseName(n.path)}” was changed by another program. Your version was saved as “${baseName(copy)}”.`, { label: 'Open mine', run: () => openTarget(copy) });
-        await refresh(); show(await api.read(n.path));
+        await refresh(); show(n.secret ? await api.openNote(n.path, n.secret) : await api.read(n.path), n.secret);
       } else { refreshSoon(); plugins.event('save', n.path); }
     } catch (e) {
       n.mdDirty ||= md !== undefined; n.inkDirty ||= ink !== undefined;
@@ -107,16 +119,17 @@ async function flush(): Promise<void> {
   if (dirty()) await flush();
 }
 addEventListener('beforeunload', e => {
-  board.finishEditing();
+  board.finishEditing(); visual.settle();
   if (!dirty() && !saving) return;
-  if (cur && dirty()) void api.save(cur.path, cur.rev, cur.mdDirty ? cur.md : undefined, cur.inkDirty ? cur.board : undefined, true).then(() => { }, () => {});
+  if (cur?.secret && dirty()) void api.saveLocked(cur.path, cur.secret, cur.rev, cur.md, cur.board, true).then(() => {}, () => {});
+  else if (cur && dirty()) void api.save(cur.path, cur.rev, cur.mdDirty ? cur.md : undefined, cur.inkDirty ? cur.board : undefined, true).then(() => { }, () => {});
   if (cur) { cur.mdDirty = cur.inkDirty = false; }
   e.preventDefault();
 });
 
 let refreshTimer = 0;
 function refreshSoon() { clearTimeout(refreshTimer); refreshTimer = window.setTimeout(() => void refresh().catch(() => {}), 400); }
-async function refresh() { index = await api.index(); board.memory = memory(); drawSide(); drawPanel(); }
+async function refresh() { [index, shelf] = await Promise.all([api.index(), api.shelf()]); board.memory = memory(); drawSide(); drawPanel(); if (cur && info(cur.path)?.unread?.some(x => !triedPictures.has(x))) readSoon(); }
 /** Pick up edits made by other programs or devices. */
 addEventListener('focus', () => void (async () => {
   if (locked || document.querySelector('dialog[open]')) return;
@@ -133,8 +146,10 @@ function named(path: string, push = false) {
   if (history.state?.note === path && index.encrypted && location.hash) history.replaceState({ note: path }, '', '/');
   if (history.state?.note !== path) history[push ? 'pushState' : 'replaceState']({ note: path }, '', index.encrypted ? '/' : '#' + encodeURIComponent(path));
 }
-function show(n: { path: string; md: string; board: Board; rev: Rev }) {
-  cur = { ...n, mdDirty: false, inkDirty: false };
+const folds = new Set<string>();
+function show(n: { path: string; md: string; board: Board; rev: Rev }, secret?: string) {
+  if (cur?.path !== n.path) { sound.close(); speech.stop(); folds.clear(); }
+  cur = { path: n.path, md: n.md, board: n.board, rev: n.rev, mdDirty: false, inkDirty: false, ...(secret && { secret }) };
   named(n.path, true);
   screen = 'note'; layout();
   editor.load(n.md);
@@ -147,9 +162,33 @@ async function openNote(path: string) {
   board.finishEditing();
   await flush();
   if (cur?.path === path) { screen = 'note'; layout(); drawSide(); return; }
-  show(await api.read(path));
+  const n = await api.read(path);
+  if (n.locked) await passwordBox(`“${baseName(path)}” is locked`, 'It has its own password.', 'Open', async p => { show(await api.openNote(path, p), p); });
+  else show(n);
   if (innerWidth < 800) showSide(false);
 }
+/** Follow a link that may point at a heading. */
+const openAt = run(async (t: string, head?: string) => {
+  if (t) { const p = resolve(t); if (!p) { await make(t.trim()); return; } await openNote(p); }
+  if (head) goHeading(head);
+});
+/** Show a heading of the open page. */
+function goHeading(text: string) {
+  const c = cur, want = text.trim().toLowerCase(), at = c && headings(c.md).find(x => x.text.toLowerCase() === want);
+  if (!at) { toast(`There is no heading “${text}”.`); return; }
+  goLine(at.line, at.text);
+}
+/** Bring a line of the page into view. */
+function goLine(line: number, text: string) {
+  if (mode === 'canvas') setMode('both');
+  if (!reading) { if (visualOn()) visual.goto(text); else editor.goto(line); return; }
+  const flat = (s: string) => s.replace(/[*_`~=[\]#]/g, '').replace(/\s+/g, ' ').trim().toLowerCase(), want = flat(text);
+  folds.clear(); drawPage();
+  const el = [...pageBody.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6,p,li,td')].findLast(x => want && flat(x.textContent ?? '').includes(want));
+  if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1800); }
+}
+/** Put the open note away, for example when its password should be asked again. */
+function putAway() { sound.close(); visual.close(); cur = null; editor.load(''); board.load('', emptyBoard(), ''); pageBody.replaceChildren(); panel.replaceChildren(); title.value = ''; crumb.textContent = ''; document.title = 'InkMap'; layout(); drawSide(); }
 /** Open a link; a note that does not exist yet is created. */
 const openTarget = run(async (t: string) => {
   const p = resolve(t);
@@ -190,7 +229,7 @@ async function rename(to: string) {
   saving = job.then(() => {}, () => {});
   try {
     const r = await job, disk = await api.read(r.path);
-    n.path = r.path;
+    n.path = r.path; sound.renamed(from, r.path);
     const v = memory().getItem('inkmap.view:' + from);
     if (v) { memory().setItem('inkmap.view:' + r.path, v); memory().removeItem('inkmap.view:' + from); }
     board.renamed(r.path);
@@ -251,16 +290,36 @@ async function readCurrent() {
   readingNow = true;
   try {
     const items = n.board.items, ocr = await recogniseBoard(n.board);
-    if (!ocr || cur !== n) return;
-    if (n.board.items === items && board.idle) board.setOcr(ocr); else readSoon();
+    if (ocr && cur === n) { if (n.board.items === items && board.idle) board.setOcr(ocr); else readSoon(); }
   } catch (e) { console.error('Handwriting was not read:', e); }
   finally { readingNow = false; }
+  if (cur === n) void readPictures(n.path);
+}
+const triedPictures = new Set<string>();
+/** Read text in the pictures and scans of a note, so that search finds it. */
+async function readPictures(path: string): Promise<number> {
+  let done = 0;
+  for (const src of info(path)?.unread ?? []) {
+    if (triedPictures.has(src)) continue;
+    triedPictures.add(src);
+    try {
+      let text: string;
+      if (src.endsWith('.pdf')) text = await pdfText(src, c => readPicture(c, c.width, c.height));
+      else { const im = new Image(); im.src = '/vault/' + src; await im.decode(); text = await readPicture(im, im.naturalWidth, im.naturalHeight); }
+      await api.pdfText(src, text); done++;
+    } catch (e) { console.error('A picture was not read:', e); }
+  }
+  if (done) refreshSoon();
+  return done;
 }
 async function readAll(progress: (n: number, of: number) => void): Promise<number> {
   await flush();
-  const todo = index.notes.filter(n => n.strokes); let done = 0, i = 0;
+  const todo = index.notes.filter(n => n.strokes || n.unread); let done = 0, i = 0;
+  triedPictures.clear();
   for (const n of todo) {
     progress(++i, todo.length);
+    if (await readPictures(n.path)) done++;
+    if (!n.strokes) continue;
     if (n.path === cur?.path) { const ocr = await recogniseBoard(cur.board); if (ocr) { board.setOcr(ocr); done++; } continue; }
     const d = await api.read(n.path).catch(() => null), ocr = d && (await recogniseBoard(d.board));
     if (d && ocr) { await api.save(n.path, d.rev, undefined, { ...d.board, ocr }); done++; }
@@ -270,7 +329,28 @@ async function readAll(progress: (n: number, of: number) => void): Promise<numbe
 }
 
 // ---- views -----------------------------------------------------------------------
+const sound = new Sound({
+  path: () => (cur && screen === 'note' ? cur.path : ''), board: () => cur?.board ?? null, fail: e => fail(e),
+  keep: async (path, change) => {
+    if (cur?.path === path) { board.setAudio(change(cur.board.audio ?? [])); await flush(); return; }
+    const n = await api.read(path); await api.save(path, n.rev, undefined, { ...n.board, audio: change(n.board.audio ?? []) });
+  },
+  tick: (r, ms) => { board.hearing(r, ms); hearText(r, ms); },
+  changed: () => { recBtn.setAttribute('aria-pressed', String(sound.recording)); recBtn.classList.toggle('has', !!cur?.board.audio?.length); if (cur && info(cur.path)) refreshSoon(); },
+});
+/** Underline what was typed at this point of a recording. */
+function hearText(r: Recording | null, ms: number) {
+  const line = r?.typed?.findLast(t => t[0] <= ms)?.[1], flat = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, ' ').trim(), want = line && flat(line);
+  for (const el of pageBody.querySelectorAll<HTMLElement>('p,li,h1,h2,h3,h4')) el.classList.toggle('now', !!want && flat(el.textContent ?? '').includes(want));
+}
 const board = new BoardView({
+  attach: f => api.attach(f).catch(e => { fail(e); throw e; }), crop: src => cropPicture(src).catch(e => { fail(e); return null; }), marks, playing: () => sound.playing, hear: (r, ms) => run(() => sound.play(r, ms))(),
+  print: async f => {
+    if (!hasOffice || !/\.(docx?|pptx?|xlsx?|od[tps]|rtf|csv)$/i.test(f.name)) return null;
+    if (!(await confirmBox(`Show the pages of “${f.name}”?`, 'LibreOffice on this computer prints it onto the canvas, so you can write on it. Open only files you trust. If the file changes later, the pages stay as they are.', 'Show pages', false))) return null;
+    toast('Printing the file…');
+    try { const src = await api.print(f); return new File([await (await fetch('/vault/' + src)).blob()], f.name + '.pdf', { type: 'application/pdf' }); } catch (e) { fail(e); return null; }
+  },
   changed: b => { if (cur) { cur.board = b; cur.inkDirty = true; touch(); readSoon(); } },
   open: t => openTarget(t), openPage: () => { setMode('both'); }, pick: t => pick(t).catch(e => { fail(e); return null; }),
   caption: v => ask({ title: 'Caption for search', value: v, placeholder: 'What does this say?' }),
@@ -285,7 +365,7 @@ const board = new BoardView({
   importPdf: async f => {
     const t = h('p', {}, 'Reading the PDF…'); let close = () => {};
     void modal('Import PDF', c => { close = c; return [t]; });
-    try { return await importPdf(f, (n, of) => { t.textContent = `Reading page ${n} of ${of}…`; }); }
+    try { return await importPdf(f, (n, of) => { t.textContent = `Reading page ${n} of ${of}…`; }, readingOn()); }
     catch (e) { console.error(e); toast(e instanceof ApiError ? e.message : (e as Error)?.name === 'PasswordException' ? 'This PDF needs a password. Save an unprotected copy and import that.' : 'This PDF could not be read.'); return null; }
     finally { close(); }
   },
@@ -303,9 +383,20 @@ const board = new BoardView({
   },
   render: md => render(md, undefined, () => board.remeasure()), thumb: t => thumb(t).catch(() => null),
 });
+function wrote(md: string) { if (!cur || md === cur.md) return; cur.md = md; cur.mdDirty = true; touch(); clearTimeout(docTimer); docTimer = window.setTimeout(() => board.setDoc(cur?.md ?? ''), 300); }
+const uploadAny = (f: File) => (/^(image\/(png|jpeg|webp|gif|avif)|application\/pdf)$/.test(f.type) ? api.upload(f) : api.attach(f)).catch(e => { fail(e); throw e; });
+/** The visual editor of vscode-markdown-wysiwyg, if this InkMap was built with it. */
+let hasVisual = false, wantVisual = localStorage.getItem('inkmap.visual') === '1';
+const visualOn = () => hasVisual && wantVisual;
+const visual = new Visual({
+  change: wrote, upload: uploadAny, icons: () => marks().map(m => m[0]), used: () => used(), fail: why => { toast(why); setVisual(false); },
+  open: (t, head) => openAt(t, head), typed: (line, text) => { if (cur) sound.typed(line, text, cur.path); },
+  key: e => { if (locked || document.querySelector('dialog[open]')) return; if (globalKey(e)) return; if (e.altKey && /^[0-9]$/.test(e.key)) { e.preventDefault(); visual.mark(e.key === '0' ? '' : marks()[Number(e.key) - 1]?.[0] ?? ''); } },
+  command: name => { if (/readAloud|listen/.test(name)) readAloud(); else if (/mindmap/.test(name)) openMap(); },
+});
 const editor = new Editor({
-  change: md => { if (!cur || md === cur.md) return; cur.md = md; cur.mdDirty = true; touch(); clearTimeout(docTimer); docTimer = window.setTimeout(() => board.setDoc(cur?.md ?? ''), 300); },
-  open: t => openTarget(t), upload: f => api.upload(f).catch(e => { fail(e); throw e; }),
+  change: md => wrote(md), open: t => openTarget(t), upload: f => uploadAny(f),
+  rich: html => toMarkdown(html, keepPicture()), icons: () => marks().map(m => m[0]), typed: (line, text) => { if (cur) sound.typed(line, text, cur.path); },
   notes: () => index.notes.map(n => (index.notes.filter(m => baseName(m.path) === baseName(n.path)).length > 1 ? n.path : baseName(n.path))), tags: () => tagCounts().map(t => t[0]),
 });
 let docTimer = 0;
@@ -313,14 +404,49 @@ const map = new MapView({ open: p => run(openNote)(p), thumb: p => thumb(p, 176,
 const openMap = run(async () => { board.finishEditing(); await flush(); const [, l] = await Promise.all([refresh(), api.layout()]); screen = 'map'; layout(); map.show(index.notes, l, cur?.path ?? ''); drawSide(); });
 
 const pageBody = h('div', { cls: 'page-body' });
-const page = h('section', { cls: 'page', 'aria-label': 'Page' }, pageBody);
+const tool = (label: string, name: string, go: () => void) => h('button', { type: 'button', cls: 'txt', title: name, 'aria-label': name, onmousedown: (e: Event) => e.preventDefault(), onclick: go }, label);
+const plainTools = h('span', { cls: 'tools' }, tool('H1', 'Heading', () => editor.prefix('# ')), tool('H2', 'Smaller heading', () => editor.prefix('## ')), tool('B', 'Bold (Ctrl+B)', () => editor.wrap('**')), tool('I', 'Italic (Ctrl+I)', () => editor.wrap('*')), tool('S', 'Struck out (Ctrl+Shift+X)', () => editor.wrap('~~')), tool('Mark', 'Highlight (Ctrl+Shift+H)', () => editor.wrap('==')),
+  tool('•', 'List', () => editor.prefix('- ')), tool('1.', 'Numbered list', () => editor.prefix('1. ')), tool('☑', 'Tasks', () => editor.prefix('- [ ] ')), tool('❝', 'Quote', () => editor.prefix('> ')), iconBtn('table', 'Table', () => run(insertTable)()));
+const setMark = (icon: string) => (visualOn() ? visual.mark(icon) : editor.mark(icon));
+const visualBtn = h('button', { type: 'button', cls: 'txt', title: 'Write as in a word processor, without signs of Markdown', onclick: () => setVisual(!wantVisual) }, 'Visual');
+const linkBtn = tool('[[ ]]', 'Link a note', () => run(linkNote)());
+const writeBar = h('div', { cls: 'write-bar', role: 'toolbar', 'aria-label': 'Formatting' }, visualBtn, plainTools, linkBtn, iconBtn('star', 'Marker', e => menu(e.currentTarget as HTMLElement, [...marks().map(([m, name], i) => ({ label: `${m}  ${name}${i < 9 ? `  (Alt+${i + 1})` : ''}`, run: () => setMark(m) })), { label: 'No marker  (Alt+0)', run: () => setMark('') }])),
+  iconBtn('clip', 'Picture or any file', () => { const f = h('input', { type: 'file', multiple: true, onchange: () => run(attachToPage)([...(f.files ?? [])]) }); f.click(); }));
+/** Pick a note and put a link to it at the cursor. */
+async function linkNote() {
+  const names = index.notes.map(n => (index.notes.some(m => m !== n && baseName(m.path) === baseName(n.path)) ? n.path : baseName(n.path)));
+  let picked = '';
+  await modal('Link a note', close => {
+    const f = h('input', { type: 'text', list: 'note-names', 'aria-label': 'Note', autocomplete: 'off', required: true }); setTimeout(() => f.focus());
+    return [h('form', { onsubmit: (e: Event) => { e.preventDefault(); picked = f.value.replace(/[[\]\n]/g, '').trim(); close(); } }, f, h('datalist', { id: 'note-names' }, ...names.map(value => h('option', { value }))), h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { type: 'submit', cls: 'primary' }, 'Link')))];
+  });
+  if (picked && !reading) { if (visualOn()) visual.type(`[[${picked}]]`); else editor.insert(`[[${picked}]]`); }
+}
+/** Switch between the visual editor and Markdown. */
+function setVisual(v: boolean) { visual.settle(); wantVisual = v; localStorage.setItem('inkmap.visual', v ? '1' : '0'); if (!v && cur) editor.load(cur.md); drawPage(); if (!reading) focusPage(); }
+const focusPage = () => { if (visualOn()) visual.focus(); else editor.view.focus(); };
+async function attachToPage(files: File[]) {
+  for (const f of files) { const pic = /^image\/(png|jpeg|webp|gif|avif)$/.test(f.type), src = await (pic ? api.upload(f) : api.attach(f)); (visualOn() ? visual : editor).insert(pic ? `![](${src})\n` : `[${f.name.replace(/[[\]]/g, '')}](${src})\n`); }
+}
+const page = h('section', { cls: 'page', 'aria-label': 'Page' }, writeBar, pageBody);
 function drawPage() {
   drawTags();
-  if (!cur || screen !== 'note' || mode === 'canvas') return;
+  writeBar.hidden = reading;
+  if (!cur || screen !== 'note' || mode === 'canvas') { visual.close(); return; }
   readBtn.textContent = reading ? 'Edit' : 'Done';
+  const seen = !reading && visualOn();
+  page.classList.toggle('wide', seen); visualBtn.hidden = !hasVisual; visualBtn.setAttribute('aria-pressed', String(wantVisual)); plainTools.hidden = seen;
+  if (seen) { visual.show(pageBody, cur.md); return; }
+  visual.close();
   if (!reading) { pageBody.replaceChildren(editor.view.dom); editor.view.requestMeasure(); return; }
   const view = pageText(cur.md).trim() ? render(cur.md, n => { if (cur) setMd(toggleTask(cur.md, n)); }, undefined, n => run(editTable)(n))
     : h('button', { type: 'button', cls: 'empty', onclick: () => setReading(false) }, 'Nothing typed yet. Click to write.');
+  // While a recording is open, a click on a line plays what was said when it was typed.
+  view.addEventListener('click', e => {
+    const r = sound.open, el = (e.target as HTMLElement).closest<HTMLElement>('p,li,h1,h2,h3,h4'), flat = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    const hit = r && el && !(e.target as HTMLElement).closest('a,input,button') && r.typed?.find(t => flat(t[1]) && flat(el.textContent ?? '').includes(flat(t[1])));
+    if (r && hit) run(() => sound.play(r, Math.max(0, hit[0] - 3000)))();
+  });
   view.addEventListener('dblclick', e => { if (!(e.target as HTMLElement).closest('a,input')) setReading(false); });
   pageBody.replaceChildren(view);
 }
@@ -338,12 +464,13 @@ async function editTable(n: number) {
 /** Add Markdown at the cursor, or at the end when the page is not being edited. */
 function addText(text: string) {
   if (!cur) return;
-  if (mode !== 'canvas' && !reading) editor.block(text); else setMd(cur.md.trim() ? `${cur.md.trimEnd()}\n\n${text}\n` : text + '\n');
+  if (mode !== 'canvas' && !reading) { if (visualOn()) visual.insert(text); else editor.block(text); } else setMd(cur.md.trim() ? `${cur.md.trimEnd()}\n\n${text}\n` : text + '\n');
 }
 async function insertTable() {
   const c = cur;
   if (!c || screen !== 'note') return;
   if (mode === 'canvas') { await board.addTable(); return; }
+  if (!reading && visualOn()) { visual.table(); return; }
   if (!reading) {
     // With the cursor in a table, edit that one.
     const was = editor.text, at = editor.cursor, t = tablesIn(was).tables.find(t => at >= t.at && at <= t.end), out = await gridEditor(t ?? blankTable(), t ? 'Table' : 'New table');
@@ -353,7 +480,7 @@ async function insertTable() {
   const out = await gridEditor(blankTable(), 'New table');
   if (out && cur === c) addText(out);
 }
-function setReading(v: boolean) { reading = v; localStorage.setItem('inkmap.reading', v ? '1' : '0'); drawPage(); if (!v) editor.view.focus(); }
+function setReading(v: boolean) { visual.settle(); if (reading && !v && cur && editor.text !== cur.md) editor.load(cur.md); reading = v; localStorage.setItem('inkmap.reading', v ? '1' : '0'); drawPage(); if (!v) focusPage(); }
 function setMode(m: Mode) { board.finishEditing(); mode = m; localStorage.setItem('inkmap.mode', m); screen = 'note'; layout(); drawPage(); drawSide(); }
 
 const title = h('input', { cls: 'title', 'aria-label': 'Note name', spellcheck: 'false',
@@ -397,21 +524,79 @@ function noteMenu(at: HTMLElement) {
     { label: 'Insert table…', icon: 'table', run: run(insertTable) },
     { label: 'Version history…', icon: 'history', run: run(versions) },
     { label: 'Tags…', icon: 'tag', run: () => editTags() },
+    { label: 'New subpage', icon: 'plus', run: run(async () => { await make(cur!.path + '/Untitled', { unique: true }); title.focus(); title.select(); }) },
+    { label: shelf.pins.includes(cur.path) ? 'Remove from favourites' : 'Add to favourites', icon: 'pin', run: run(() => togglePin(cur!.path)) },
+    { label: speech.bar.hidden ? 'Read aloud' : 'Stop reading aloud', icon: 'speak', run: readAloud },
+    ...(cur.board.items.some(i => i.t === 'stroke') ? [{ label: 'Replay the drawing', icon: 'play', run: () => { if (mode === 'page') setMode('canvas'); setTimeout(() => board.replay(), 60); } }] : []),
+    { label: cur.secret ? 'Remove the password' : 'Lock with a password…', icon: 'lock', run: run(cur.secret ? unlockNote : lockNote) },
     ...(cur.path.startsWith(FOLDER) ? [{ label: 'New note from this template', icon: 'template', run: run(() => fromTemplate(cur!.path)) }, { label: 'Use for new notes in…', icon: 'template', run: run(assignTemplate) }] : []),
-    { label: 'Export canvas as PDF', icon: 'doc', run: run(() => exportCanvas('pdf')) }, { label: 'Export canvas as PNG', icon: 'image', run: run(() => exportCanvas('png')) }, { label: 'Export canvas as SVG', icon: 'shape', run: run(() => exportCanvas('svg')) },
+    { label: 'Export canvas as PDF…', icon: 'doc', run: () => menu(at, [...Object.entries(SHEETS).map(([k, s]) => ({ label: `${s[0]} pages`, icon: 'doc', run: run(() => exportCanvas('pdf', k)) })), { label: 'One large page', icon: 'fit', run: run(() => exportCanvas('pdf')) }]) }, { label: 'Export canvas as PNG', icon: 'image', run: run(() => exportCanvas('png')) }, { label: 'Export canvas as SVG', icon: 'shape', run: run(() => exportCanvas('svg')) },
     { label: 'Print page or save as PDF', icon: 'doc', run: () => { setMode('page'); setReading(true); setTimeout(print, 100); } },
     { label: 'Move to trash', icon: 'trash', run: trash },
   ]);
 }
+const togglePin = (p: string) => setShelf({ pins: shelf.pins.includes(p) ? shelf.pins.filter(x => x !== p) : [...shelf.pins, p] });
+async function lockNote() {
+  const n = cur;
+  if (!n) return;
+  await hooks.flush();
+  await passwordBox(`Lock “${baseName(n.path)}”`, 'Search, the map and the assistant will no longer see what is in it, and its version history is deleted. Its pictures, PDFs and recordings stay in the vault folder as they are, and so do older backups and copies on a sync server. Nobody can recover a forgotten password.', 'Lock', async p => {
+    if (cur !== n) return;
+    await hooks.flush(); const r = await api.lockNote(n.path, p); n.rev = r.rev; n.secret = p; await refresh(); toast('Locked. It asks for the password the next time you open it.');
+  }, true);
+}
+async function unlockNote() {
+  const n = cur;
+  if (!n?.secret || !(await confirmBox('Remove the password?', 'The note will be stored like any other, and search will find it again.', 'Remove', false))) return;
+  await hooks.flush(); show(await api.unlockNote(n.path, n.secret)); await refresh();
+}
+function readAloud() {
+  if (!speech.bar.hidden) { speech.stop(); return; }
+  const picked = getSelection()?.toString().trim(), c = cur;
+  if (!c) return;
+  const el = render([pageText(c.md), ...c.board.items.flatMap(i => (i.t === 'card' ? [i.text] : [])), ...(c.board.ocr ?? []).map(l => l.text)].filter(s => s.trim()).join('\n\n'));
+  // One line per block, so sentences do not run into each other.
+  const text = picked || [...el.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,td,th')].map(x => x.textContent?.trim()).filter(Boolean).join('\n');
+  if (text) run(() => speech.start(text))(); else toast('There is no text to read.');
+}
+function stamp() {
+  const d = new Date(), text = `${dayName(d)} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  if (!cur || screen !== 'note') return;
+  if (mode !== 'canvas' && !reading) { if (visualOn()) visual.type(text); else editor.insert(text); } else if (mode !== 'page') board.place([{ id: 'x', t: 'card', x: 0, y: 0, w: 200, h: 48, text, c: 'ink' }]); else addText(text);
+}
+function focusMode() {
+  const on = document.body.classList.toggle('focus');
+  if (on) void document.documentElement.requestFullscreen?.().catch(() => {}); else if (document.fullscreenElement) void document.exitFullscreen();
+}
+// Where full screen is not allowed, Escape has to be handled here.
+addEventListener('keydown', e => { if (e.key === 'Escape' && !e.defaultPrevented && document.body.classList.contains('focus') && !document.querySelector('dialog[open]')) focusMode(); });
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) document.body.classList.remove('focus'); });
+/** Add files from OneNote, Word or other programs, one note each. */
+async function importFiles(files: File[]) {
+  board.finishEditing(); await flush();
+  let last = '', left: string[] = [];
+  for (const f of files) {
+    const name = f.name.replace(/\.[^.]+$/, '').replace(/[\\:*?"<>|#^[\]/\x00-\x1f]+/g, ' ').trim().slice(0, 100).replace(/[. ]+$/, '') || 'Imported';
+    if (/\.(one|onepkg|onetoc2)$/i.test(f.name)) { left.push(f.name); continue; }
+    if (/\.pdf$/i.test(f.name)) { await make('Imported/' + name, { unique: true }); if (mode === 'page') setMode('canvas'); await board.addFiles([f], 0, 0); await hooks.flush(); last = cur?.path ?? last; continue; }
+    const md = await fileToMarkdown(f);
+    if (md === null) { left.push(f.name); continue; }
+    last = (await api.create('Imported/' + name, { md, board: newBoard(), unique: true })).path;
+  }
+  await refresh();
+  if (last && cur?.path !== last) { if (mode === 'canvas') setMode('page'); setReading(true); await openNote(last); }
+  if (left.length) await modal('Not imported', () => [h('p', {}, left.join(', ')), h('p', {}, 'InkMap reads .docx, .odt, .rtf, .mht, .html, .md, .txt and .pdf. In OneNote for Windows, choose File, Export, and save a page or section as Word (.docx) to keep the text, or as PDF to keep handwriting as it looks.')]);
+}
+const importMenu = () => { const f = h('input', { type: 'file', multiple: true, onchange: () => run(importFiles)([...(f.files ?? [])]) }); f.click(); };
 function download(blob: Blob, name: string) {
   const a = h('a', { href: URL.createObjectURL(blob), download: name });
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
-async function exportCanvas(kind: 'png' | 'svg' | 'pdf') {
+async function exportCanvas(kind: 'png' | 'svg' | 'pdf', sheet?: string) {
   if (!cur) return;
   const name = baseName(cur.path), b = board.current().board;
   if (!b.items.length) { toast('The canvas is empty.'); return; }
-  if (kind === 'pdf') { download(await exportPDF(b, board.boxHTML()), `${name}.pdf`); return; }
+  if (kind === 'pdf') { download(await exportPDF(b, board.boxHTML(), sheet), `${name}.pdf`); return; }
   const svg = await exportSVG(b, board.boxHTML());
   download(kind === 'png' ? await svgToPNG(svg) : new Blob([svg], { type: 'image/svg+xml' }), `${name}.${kind}`);
 }
@@ -513,6 +698,20 @@ function taskRow(t: Task) {
   }) });
   return h('div', { cls: 'task-row' }, box, text, t.due && h('time', {}, t.due), h('button', { type: 'button', cls: 'txt', onclick: () => run(openNote)(t.path) }, baseName(t.path)));
 }
+// ---- marked -------------------------------------------------------------------------------
+const markedEl = h('section', { cls: 'tasks', 'aria-label': 'Marked' });
+let markedOnly = '';
+function drawMarked(all: Marked[]) {
+  all = all.filter(m => !m.path.startsWith(FOLDER));
+  const known = marks().filter(([i]) => all.some(m => m.icon === i));
+  if (!known.some(k => k[0] === markedOnly)) markedOnly = '';
+  const go = async (m: Marked) => { await openNote(m.path); if (cur?.path !== m.path) return; if (m.item) { if (mode === 'page') setMode('canvas'); board.reveal(m.item); } else if (m.line !== undefined) goLine(m.line, m.text); };
+  markedEl.replaceChildren(h('div', {}, h('h1', {}, 'Marked'),
+    known.length > 1 && h('div', { cls: 'mark-filter' }, ...[['', 'All'], ...known].map(([i, name]) => h('button', { type: 'button', cls: 'txt', 'aria-pressed': String(markedOnly === i), onclick: () => { markedOnly = i; drawMarked(all); } }, `${i} ${name}`))),
+    ...(known.length ? known.filter(k => !markedOnly || k[0] === markedOnly).flatMap(([i, name]) => [h('h2', {}, `${i} ${name}`), ...all.filter(m => m.icon === i).map(m => h('div', { cls: 'task-row' }, m.text ? render(m.text) : h('span', { cls: 'md muted' }, 'Handwriting'), h('button', { type: 'button', cls: 'txt', onclick: () => run(go)(m) }, baseName(m.path))))])
+      : [h('p', { cls: 'muted' }, 'Nothing is marked yet. Start a paragraph with an emoji such as ⭐ or ❓, press Alt+1 to Alt+9 while writing, or select ink on the canvas and choose Marker.')])));
+}
+const openMarked = run(async () => { board.finishEditing(); await flush(); const all = await api.marked(); await refresh(); screen = 'marked'; layout(); drawMarked(all); drawSide(); if (innerWidth < 800) showSide(false); });
 // ---- journal, plugins, commands --------------------------------------------------------------
 const journalView = new JournalView({ open: d => run(openDay)(d), openWeek: d => run(openDay)(d, true), thumb: p => thumb(p, 150, 92) });
 let dueDays = new Map<string, number>();
@@ -536,13 +735,16 @@ const talk = new AssistantPanel({
 });
 const goes: Partial<Record<ActionId, () => void>> = {
   switcher: () => switcher(), commands: () => openCommands(), map: () => openMap(), new: () => newNote(), tasks: () => openTasks(), today: () => journal(), journal: () => openJournal(), tag: () => editTags(), assistant: () => talk.toggle(),
+  record: () => { if (sound.recording) void sound.stop(); else if (cur && screen === 'note') void sound.start(); }, marked: () => openMarked(), stamp, focus: focusMode,
   replace: () => openReplace(), table: run(insertTable), lock: () => { if (index.encrypted) run(hooks.lock)(); }, page: () => { if (mode === 'canvas') setMode('page'); setReading(!reading); },
 };
 const openCommands = run(async () => {
   const all: { label: string; hint?: string; run: () => void }[] = [
     ...plugins.commands(), ...ACTIONS.filter(a => goes[a.id] && a.id !== 'commands' && (a.id !== 'lock' || index.encrypted)).map(a => ({ label: a.label, hint: keys.get(a.id), run: goes[a.id]! })),
     ...templates().map(t => ({ label: `New note from “${baseName(t.path)}”`, hint: 'Template', run: run(() => fromTemplate(t.path)) })),
-    ...(cur ? [{ label: 'Insert a template', run: run(insertTemplate) }, { label: 'Save this note as a template', run: run(saveTemplate) }, { label: 'Version history', run: run(versions) }] : []),
+    ...(cur ? [{ label: 'Insert a template', run: run(insertTemplate) }, { label: 'Save this note as a template', run: run(saveTemplate) }, { label: 'Version history', run: run(versions) }, { label: 'Read aloud, or stop', run: readAloud }, { label: 'Replay the drawing', run: () => { if (mode === 'page') setMode('canvas'); setTimeout(() => board.replay(), 60); } }] : []),
+    { label: 'Switch between the plain and the dense style', run: () => { localStorage.setItem('inkmap.look', document.documentElement.dataset.look === 'dense' ? 'plain' : 'dense'); rethemed(); layout(); } },
+    { label: 'Import from OneNote, Word or the web', run: importMenu },
     ...(cur?.path.startsWith(FOLDER) ? [{ label: 'Use this template for new notes in…', run: run(assignTemplate) }] : []),
     { label: 'Settings', run: () => openSettings() }, { label: 'Sync now', run: run(async () => { if ((await api.status()).sync) await syncNow(hooks); else openSettings(); }) }, { label: 'Trash', run: () => openTrash() },
   ];
@@ -562,7 +764,7 @@ function showLock() {
   clearTimeout(timer); clearTimeout(readTimer);
   cur = null; index = { vault: '', encrypted: true, notes: [], clashes: 0 }; hits = []; filter = {}; search.value = '';
   // Clear what was on screen, not just cover it.
-  editor.load(''); board.load('', emptyBoard(), ''); pageBody.replaceChildren(); panel.replaceChildren(); tasksEl.replaceChildren(); map.show([], {}, ''); journalView.clear(); plugins.stop(); talk.forget(); drawTags(); closePdfs();
+  editor.load(''); board.load('', emptyBoard(), ''); pageBody.replaceChildren(); panel.replaceChildren(); tasksEl.replaceChildren(); markedEl.replaceChildren(); sound.close(); speech.stop(); visual.close(); map.show([], {}, ''); journalView.clear(); plugins.stop(); talk.forget(); drawTags(); closePdfs();
   title.value = ''; crumb.textContent = ''; document.title = 'InkMap'; document.querySelectorAll('dialog').forEach(d => d.remove());
   screen = 'note'; layout(); drawSide();
   locked = lockScreen(async () => { locked?.remove(); locked = null; await start(); });
@@ -575,6 +777,13 @@ async function reload() {
   if (!n || dirty() || saving) return;
   if (!info(n.path)) { cur = null; layout(); drawSide(); return; }
   const disk = await api.read(n.path);
+  if (n.secret || disk.locked) {
+    if (disk.rev.md === n.rev.md && disk.rev.ink === n.rev.ink) return;
+    // Changed elsewhere, perhaps under another password.
+    const s = n.secret, next: NoteData | null = s && disk.locked ? await api.openNote(n.path, s).catch(() => null) : null;
+    if (cur === n && !dirty()) { if (next) show(next, s); else putAway(); }
+    return;
+  }
   if (cur === n && !dirty() && !saving && (disk.rev.md !== n.rev.md || disk.rev.ink !== n.rev.ink)) show(disk);
 }
 const hooks: SettingsHooks = {
@@ -586,6 +795,8 @@ const hooks: SettingsHooks = {
     await reload();
     if (cur) named(cur.path);
   },
+  look: v => { if (v) { localStorage.setItem('inkmap.look', v); rethemed(); layout(); } return document.documentElement.dataset.look!; },
+  shelf: () => shelf, setShelf: async o => { await setShelf(o); },
   replugged: () => plugins.start(), retrained: () => talk.restart(),
   keys, rekeyed: () => { board.relabel(); readBtn.title = 'Edit or read' + keys.hint('page'); },
   reading: { on: readingOn, set: v => { localStorage.setItem('inkmap.read', v ? '1' : '0'); void api.status().then(s => { hasModel = s.model; readSoon(0); }); }, all: readAll },
@@ -597,7 +808,7 @@ const openClashes = run(() => clashDialog({ ...editing, view: n => h('div', {}, 
 
 // The server locks an unused vault. Tell it about use that needs no request, such as reading.
 let lastUse = Date.now(), lastPing = 0;
-presence.away = () => Date.now() - lastUse > 60_000;
+presence.away = () => !sound.recording && Date.now() - lastUse > 60_000;
 const used = () => {
   const now = lastUse = Date.now();
   if (!index.encrypted || locked || now - lastPing < 30_000) return;
@@ -605,6 +816,9 @@ const used = () => {
 };
 for (const k of ['pointerdown', 'pointermove', 'keydown', 'wheel']) addEventListener(k, used, { capture: true, passive: true });
 setInterval(() => void (async () => {
+  if (sound.recording) used();
+  // A note with its own password closes when nobody has used it for five minutes.
+  if (cur?.secret && !sound.open && Date.now() - lastUse > 300_000) { board.finishEditing(); await flush(); putAway(); }
   const idle = Date.now() - lastUse;
   if (!index.encrypted || locked || idle < 20_000) return;
   const s = await api.status();
@@ -625,11 +839,12 @@ const mapBtn = h('button', { type: 'button', cls: 'nav', onclick: () => (screen 
 const tasksBtn = h('button', { type: 'button', cls: 'nav', onclick: () => openTasks() }, icon('tasks'), 'Tasks');
 const calBtn = iconBtn('calendar', 'Journal calendar', () => openJournal());
 const aiBtn = h('button', { type: 'button', cls: 'nav', title: 'Ask about your notes' + keys.hint('assistant'), onclick: () => talk.toggle() }, icon('ai'), 'Assistant');
+const markedBtn = h('button', { type: 'button', cls: 'nav', onclick: () => openMarked() }, icon('star'), 'Marked');
 const clashBtn = h('button', { type: 'button', cls: 'nav clash', onclick: () => openClashes() });
 const side = h('aside', { cls: 'side', 'aria-label': 'Sidebar' },
   h('div', { cls: 'brand' }, h('img', { src: '/icon.svg', alt: '', width: '26', height: '26' }), h('b', {}, 'InkMap'), iconBtn('theme', 'Light or dark', () => { localStorage.setItem('inkmap.theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); rethemed(); })),
   h('div', { cls: 'nav-row' }, h('button', { type: 'button', cls: 'nav new', onclick: () => newNote() }, icon('plus'), 'New note'), iconBtn('template', 'New from a template', e => newMenu(e.currentTarget as HTMLElement))),
-  mapBtn, h('div', { cls: 'nav-row' }, h('button', { type: 'button', cls: 'nav', onclick: () => journal() }, icon('journal'), 'Today'), calBtn), tasksBtn, aiBtn,
+  mapBtn, h('div', { cls: 'nav-row' }, h('button', { type: 'button', cls: 'nav', onclick: () => journal() }, icon('journal'), 'Today'), calBtn), h('div', { cls: 'nav-row' }, tasksBtn, markedBtn), aiBtn,
   h('div', { cls: 'search-row' }, h('div', { cls: 'search' }, icon('search'), search), iconBtn('replace', 'Find and replace in all notes', () => openReplace({ find: search.value.trim() }))), clashBtn, tree, tags,
   h('div', { cls: 'foot' }, iconBtn('command', 'All commands' + keys.hint('commands'), () => openCommands()), iconBtn('gear', 'Settings: handwriting, encryption, sync, assistant, plugins, shortcuts', () => openSettings()), iconBtn('sync', 'Sync now', run(async () => { if ((await api.status()).sync) await syncNow(hooks); else openSettings(); })), iconBtn('trash', 'Trash', () => openTrash())));
 function showSide(v: boolean) { document.body.classList.toggle('side-off', !v); localStorage.setItem('inkmap.side', v ? '1' : '0'); }
@@ -640,27 +855,69 @@ function row(path: string, depth = 0, snippet = '') {
     h('span', {}, baseName(path)), snippet && h('small', {}, snippet));
   b.style.paddingLeft = `${10 + depth * 14}px`;
   const n = info(path);
+  if (n?.locked) b.append(icon('lock')); if (n?.sound && !snippet) b.append(icon('mic'));
   if (n?.tasks && !snippet) b.append(h('em', { title: 'Tasks done' }, `${n.done}/${n.tasks}`));
   return b;
 }
+function rowMenu(at: HTMLElement, p: string) {
+  const note = !!info(p), folder = index.notes.some(n => n.path.startsWith(p + '/')), dir = folderOf(p);
+  menu(at, [
+    ...(note ? [{ label: shelf.pins.includes(p) ? 'Remove from favourites' : 'Add to favourites', icon: 'pin', run: run(() => togglePin(p)) }, { label: 'New subpage', icon: 'plus', run: () => newNote(p) }] : [{ label: 'New note here', icon: 'plus', run: () => newNote(p) }]),
+    { label: 'Colour…', icon: 'fill', run: () => menu(at, [...['blue', 'green', 'orange', 'red', 'violet', 'pink', 'yellow'].map(c => ({ label: c[0].toUpperCase() + c.slice(1), on: shelf.colors[p] === c, run: run(() => setShelf({ colors: { ...shelf.colors, [p]: c } })) })), { label: 'No colour', run: run(() => { const { [p]: _, ...colors } = shelf.colors; return setShelf({ colors }); }) }]) },
+    { label: shelf.sort === 'new' ? 'Sort everything by name' : 'Sort everything by last change', icon: 'list', run: run(() => setShelf({ sort: shelf.sort === 'new' ? 'name' : 'new' })) },
+    ...(shelf.order[dir] ? [{ label: 'Forget the order set by hand here', icon: 'undo', run: run(() => { const { [dir]: _, ...order } = shelf.order; return setShelf({ order }); }) }] : []),
+    ...(folder ? [{ label: 'Export as a zip file', icon: 'keep', run: run(async () => { await hooks.flush(); h('a', { href: '/export.zip?notebook=' + encodeURIComponent(p), download: baseName(p) + '.zip' }).click(); }) }] : []),
+  ]);
+}
+/** Drag a note between others to order them, or onto a notebook or note to put it inside. */
+function dropOn(el: HTMLElement, p: string, dir: string, sorted: (dir: string) => string[]) {
+  const place = (e: DragEvent) => { const r = el.getBoundingClientRect(), y = (e.clientY - r.top) / r.height; return y < 0.28 ? 'above' : y > 0.72 ? 'below' : 'in'; }, clear = () => el.classList.remove('above', 'below', 'in');
+  el.addEventListener('dragover', e => { if (!e.dataTransfer?.types.includes('application/x-inkmap')) return; e.preventDefault(); clear(); el.classList.add(place(e)); });
+  el.addEventListener('dragleave', clear);
+  el.addEventListener('drop', run(async (e: DragEvent) => {
+    const from = e.dataTransfer?.getData('application/x-inkmap'), where = place(e); clear();
+    if (!from) return;
+    e.preventDefault(); e.stopPropagation();
+    if (from === p || p.startsWith(from + '/')) return;
+    const to = where === 'in' ? p : dir, next = (to ? to + '/' : '') + baseName(from);
+    if (next !== from) { await hooks.flush(); if (cur?.path === from) await rename(next); else { await api.rename(from, next); if (cur) await reload(); else await refresh(); } }
+    if (where !== 'in') { const list = sorted(dir).filter(x => x !== next); if (!list.includes(p)) return; list.splice(list.indexOf(p) + (where === 'below' ? 1 : 0), 0, next); await setShelf({ order: { ...shelf.order, [dir]: list } }); }
+  }));
+}
 function drawSide() {
-  calBtn.setAttribute('aria-pressed', String(screen === 'journal')); mapBtn.setAttribute('aria-pressed', String(screen === 'map')); tasksBtn.setAttribute('aria-pressed', String(screen === 'tasks'));
+  calBtn.setAttribute('aria-pressed', String(screen === 'journal')); mapBtn.setAttribute('aria-pressed', String(screen === 'map')); tasksBtn.setAttribute('aria-pressed', String(screen === 'tasks')); markedBtn.setAttribute('aria-pressed', String(screen === 'marked'));
   const top = tree.scrollTop;
   clashBtn.hidden = !index.clashes; clashBtn.replaceChildren(icon('warn'), `${index.clashes} conflicting ${index.clashes === 1 ? 'copy' : 'copies'}`);
   if (filter.q) tree.replaceChildren(...(hits.length ? hits.map(x => row(x.path, 0, x.snippet || folderOf(x.path))) : [h('p', { cls: 'muted' }, hasModel ? 'No notes match.' : 'No notes match. To search handwriting, set it up in Settings.')]));
   else if (filter.tag) tree.replaceChildren(h('button', { type: 'button', cls: 'nav', onclick: () => { filter = {}; drawSide(); } }, `#${filter.tag}  ×`), h('button', { type: 'button', cls: 'nav', onclick: () => openReplace({ kind: 'tag', find: filter.tag, to: filter.tag }) }, icon('replace'), 'Rename this tag…'), ...index.notes.filter(n => n.tags.some(t => underTag(t, filter.tag!))).map(n => row(n.path)));
   else {
     const out: HTMLElement[] = [];
+    const pins = shelf.pins.filter(info);
+    if (pins.length) out.push(h('p', { cls: 'tree-head' }, 'Favourites'), ...pins.map(p => row(p)), h('p', { cls: 'tree-head' }, 'Notes'));
+    const byPath = new Map(index.notes.map(n => [n.path, n])), kids = new Map<string, Set<string>>();
+    // Notebooks and notes with the same name become one entry: a note with subpages.
+    for (const n of index.notes) { const parts = n.path.split('/'); for (let i = 0; i < parts.length; i++) { const dir = parts.slice(0, i).join('/'); if (!kids.has(dir)) kids.set(dir, new Set()); kids.get(dir)!.add(parts.slice(0, i + 1).join('/')); } }
+    const newest = (p: string): number => Math.max(byPath.get(p)?.mtime ?? 0, ...[...(kids.get(p) ?? [])].map(newest));
+    const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    const sorted = (dir: string) => {
+      const order = shelf.order[dir] ?? [], at = (p: string) => { const i = order.indexOf(p); return i < 0 ? Infinity : i; };
+      return [...(kids.get(dir) ?? [])].sort((a, b) => (at(a) - at(b) || 0) || Number(kids.has(b) && !byPath.has(b)) - Number(kids.has(a) && !byPath.has(a)) || (shelf.sort === 'new' ? newest(b) - newest(a) : 0) || names.compare(baseName(a), baseName(b)));
+    };
     const walk = (dir: string, depth: number) => {
-      const pre = dir ? dir + '/' : '', inside = index.notes.filter(n => n.path.startsWith(pre)), subs = new Set<string>();
-      for (const n of inside) { const rest = n.path.slice(pre.length); if (rest.includes('/')) subs.add(rest.split('/')[0]); }
-      for (const s of subs) {
-        const p = pre + s, shut = closed.has(p);
-        const f = h('div', { cls: 'folder' }, h('button', { type: 'button', 'aria-expanded': String(!shut), onclick: () => { if (shut) closed.delete(p); else closed.add(p); memory().setItem('inkmap.closed', JSON.stringify([...closed])); drawSide(); } }, s), iconBtn('plus', `New note in ${s}`, () => newNote(p)));
-        f.style.paddingLeft = `${depth * 14}px`; out.push(f);
-        if (!shut) walk(p, depth + 1);
+      for (const p of sorted(dir)) {
+        const sub = kids.has(p), note = byPath.has(p), shut = closed.has(p), name = baseName(p);
+        const flip = () => { if (shut) closed.delete(p); else closed.add(p); memory().setItem('inkmap.closed', JSON.stringify([...closed])); drawSide(); };
+        let el: HTMLElement;
+        if (sub) {
+          el = h('div', { cls: note ? 'folder both' : 'folder' }, note ? h('button', { type: 'button', cls: 'twist', 'aria-expanded': String(!shut), 'aria-label': `Subpages of ${name}`, onclick: flip }) : h('button', { type: 'button', 'aria-expanded': String(!shut), onclick: flip }, name),
+            note && row(p), iconBtn('plus', note ? `New subpage of ${name}` : `New note in ${name}`, () => newNote(p)), iconBtn('more', `More for ${name}`, e => rowMenu(e.currentTarget as HTMLElement, p)));
+          el.style.paddingLeft = `${depth * 14}px`;
+        } else el = row(p, depth);
+        const c = shelf.colors[p]; if (c) { el.style.setProperty('--own', `var(--c-${c})`); el.classList.add('own'); }
+        el.addEventListener('contextmenu', e => { e.preventDefault(); rowMenu(el, p); });
+        dropOn(el, p, dir, sorted); out.push(el);
+        if (sub && !shut) walk(p, depth + 1);
       }
-      for (const n of inside) if (folderOf(n.path) === dir) out.push(row(n.path, depth));
     };
     walk('', 0); tree.replaceChildren(...out);
   }
@@ -675,38 +932,43 @@ function drawPanel() {
   if (!cur || !panelOpen) return;
   const me = cur.path, back = index.notes.filter(n => n.path !== me && n.links.some(l => resolveLink(l, paths(), n.path) === me)), out = info(me)?.links ?? [];
   const link = (label: string, sub: string, missing: boolean, go: () => void) => h('button', { type: 'button', cls: missing ? 'missing' : '', onclick: go }, h('span', {}, label), sub && h('small', {}, sub));
-  panel.replaceChildren(
+  const heads = headings(cur.md);
+  panel.replaceChildren(...(heads.length ? [h('h2', {}, 'On this page'), ...heads.map(x => { const b = link(x.text, '', false, () => goLine(x.line, x.text)); b.style.paddingLeft = `${10 + (x.level - 1) * 12}px`; return b; })] : []),
     h('h2', {}, 'Linked from'), ...(back.length ? back.map(n => link(baseName(n.path), n.excerpt.replace(/[#*[\]`]/g, '').slice(0, 90), false, () => run(openNote)(n.path))) : [h('p', { cls: 'muted' }, 'No notes link here yet.')]),
     h('h2', {}, 'Links to'), ...(out.length ? out.map(l => link(baseName(l), resolve(l) ? '' : 'Not created yet', !resolve(l), () => openTarget(l))) : [h('p', { cls: 'muted' }, 'Type [[ on the page, or select ink and choose Link.')]));
 }
 
 // ---- shell ------------------------------------------------------------------------
+const recBtn = iconBtn('mic', 'Record sound, or play it' + keys.hint('record'), e => sound.choose(e.currentTarget as HTMLElement));
 const linksBtn = iconBtn('links', 'Links and backlinks', () => { panelOpen = !panelOpen; localStorage.setItem('inkmap.panel', panelOpen ? '1' : '0'); layout(); drawPanel(); });
 const blank = h('div', { cls: 'blank' }, h('p', {}, 'No note is open.'), h('button', { type: 'button', cls: 'primary', onclick: () => newNote('') }, 'New note'));
 const head = h('header', { cls: 'head' }, iconBtn('menu', 'Show or hide the sidebar', () => showSide(document.body.classList.contains('side-off'))),
-  h('div', { cls: 'names' }, crumb, title, days), tagRow, status, readBtn, seg, linksBtn, iconBtn('more', 'Note actions', e => noteMenu(e.currentTarget as HTMLElement)));
-const mainEl = h('main', {}, page, board.el, map.el, tasksEl, journalView.el, blank, panel, plugins.el, talk.el);
-document.getElementById('app')!.append(side, h('div', { cls: 'work' }, head, mainEl));
+  h('div', { cls: 'names' }, crumb, title, days), tagRow, status, recBtn, readBtn, seg, linksBtn, iconBtn('more', 'Note actions', e => noteMenu(e.currentTarget as HTMLElement)));
+const mainEl = h('main', {}, page, board.el, map.el, tasksEl, markedEl, journalView.el, blank, panel, plugins.el, talk.el);
+document.getElementById('app')!.append(side, h('div', { cls: 'work' }, head, mainEl, sound.el), sound.pill, speech.bar);
 function layout() {
   const note = screen === 'note' && !!cur;
   page.hidden = !note || mode === 'canvas'; board.el.hidden = !note || mode === 'page';
-  map.el.hidden = screen !== 'map'; tasksEl.hidden = screen !== 'tasks'; journalView.el.hidden = screen !== 'journal'; blank.hidden = screen !== 'note' || !!cur; panel.hidden = !note || !panelOpen;
+  map.el.hidden = screen !== 'map'; tasksEl.hidden = screen !== 'tasks'; markedEl.hidden = screen !== 'marked'; recBtn.hidden = !note; recBtn.classList.toggle('has', !!cur?.board.audio?.length); if (!note) sound.close(); journalView.el.hidden = screen !== 'journal'; blank.hidden = screen !== 'note' || !!cur; panel.hidden = !note || !panelOpen;
   head.classList.toggle('bare', !note); readBtn.hidden = !note || mode === 'canvas';
   linksBtn.setAttribute('aria-pressed', String(panelOpen));
   for (const b of seg.children) b.setAttribute('aria-pressed', String((b as HTMLElement).dataset.m === mode));
 }
 const typing = (e: Event) => !!(e.target as HTMLElement).closest?.('input,textarea,select,[contenteditable=true],dialog');
 const onBoard = () => screen === 'note' && !!cur && mode !== 'page' && !document.querySelector('dialog[open]');
+/** Keys that work wherever the cursor is. */
+function globalKey(e: KeyboardEvent): boolean {
+  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), act = keys.action(e), go = act && goes[act];
+  if (mod && k === 's') { board.finishEditing(); run(flush)(); } else if (go) { if (!e.repeat) go(); } else if (!act && mod && k === 'p') switcher(); else return false;
+  e.preventDefault(); return true;
+}
 addEventListener('keydown', e => {
-  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
-  if (locked || document.querySelector('dialog[open]')) return;
-  if (mod && k === 's') { e.preventDefault(); board.finishEditing(); run(flush)(); return; }
-  const act = keys.action(e), go = act && goes[act];
-  if (go) { e.preventDefault(); if (!e.repeat) go(); return; }
-  if (!act && mod && k === 'p') { e.preventDefault(); switcher(); return; }
+  if (locked || document.querySelector('dialog[open]') || globalKey(e)) return;
   if (typing(e) || !onBoard()) return;
   // Space must still press a focused button.
   if (e.key === ' ' && (e.target as HTMLElement).closest('button')) return;
+  // Marks the selection on the canvas; the page editor handles its own lines.
+  if (e.altKey && /^[0-9]$/.test(e.key)) { if (board.markItems(e.key === '0' ? '' : marks()[Number(e.key) - 1]?.[0] ?? '')) e.preventDefault(); return; }
   if (board.keydown(e)) e.preventDefault();
 });
 addEventListener('keyup', e => board.keyup(e));
@@ -720,18 +982,22 @@ showSide(localStorage.getItem('inkmap.side') !== '0' && innerWidth >= 800);
 layout();
 async function start() {
   const st = await api.status();
-  hasModel = st.model;
+  hasVisual = await Visual.there(); hasModel = st.model; hasOffice = st.office;
   if (st.state === 'locked') { showLock(); return; }
   if (unsaved) {
-    const u = unsaved, r = await api.save(u.path, u.rev, u.mdDirty ? u.md : undefined, u.inkDirty ? u.board : undefined);
+    const u = unsaved, r = u.secret ? await api.saveLocked(u.path, u.secret, u.rev, u.md, u.board) : await api.save(u.path, u.rev, u.mdDirty ? u.md : undefined, u.inkDirty ? u.board : undefined);
     unsaved = null;
     if (r.conflict) toast(`Your last changes were saved as “${baseName(r.conflict)}”.`);
   }
   await refresh();
+  awaitClip(async (name, md) => { await make('Clips/' + name, { md, unique: true }); setMode('page'); setReading(true); });
   const want = [history.state?.note, decodeURIComponent(location.hash.slice(1)), memory().getItem('inkmap.last') ?? '', 'Welcome'].find(p => p && info(p)) ?? index.notes[0]?.path;
   if (want) await openNote(want);
   await document.fonts.ready; board.remeasure(); readSoon();
   await plugins.start();
   talk.start();
+  void sound.rescue().catch(() => {});
 }
+/** The desktop window calls this before it closes. */
+(window as unknown as { inkmapClose(): Promise<void> }).inkmapClose = async () => { if (locked) return; await sound.stop(); await hooks.flush(); };
 run(start)();

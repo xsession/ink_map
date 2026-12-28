@@ -10,7 +10,7 @@ import { Changed, WebDav } from './webdav.ts';
 
 export const dataDir = () => path.join(process.env.XDG_DATA_HOME || path.join(homedir(), '.local', 'share'), 'inkmap');
 const hash = (b: Buffer) => createHash('sha256').update(b).digest('hex');
-const KEYS = '.inkmap/vault.json', LAYOUT = '.inkmap/map.json', BASE_MAX = 4 * 1024 * 1024;
+const KEYS = '.inkmap/vault.json', LAYOUT = '.inkmap/map.json', SHELF = '.inkmap/shelf.json', BASE_MAX = 4 * 1024 * 1024;
 
 interface Config { url: string; user: string; pass: string; auto: boolean; last?: number; error?: string; files: Record<string, { hash: string; etag: string }> }
 
@@ -59,10 +59,10 @@ export class Sync {
   }
   private wanted(rel: string, secret: boolean) {
     if (secret) return rel === KEYS || !!SecretStore.idOf(rel);
-    return rel === LAYOUT || (!rel.split('/').some(s => s.startsWith('.') || !s.trim()) && !SecretStore.idOf(rel) && (/\.(md|ink\.json)$/.test(rel) || rel.startsWith('assets/')));
+    return rel === LAYOUT || rel === SHELF || (!rel.split('/').some(s => s.startsWith('.') || !s.trim()) && !SecretStore.idOf(rel) && (/\.(md|ink\.json)$/.test(rel) || rel.startsWith('assets/')));
   }
   private async local(secret: boolean) {
-    const rels = (await this.disk.list()).map(e => e.rel).concat(secret ? KEYS : LAYOUT).filter(r => this.wanted(r, secret)), out = new Map<string, string>();
+    const rels = (await this.disk.list()).map(e => e.rel).concat(secret ? [KEYS] : [LAYOUT, SHELF]).filter(r => this.wanted(r, secret)), out = new Map<string, string>();
     for (const r of rels) { const d = await this.disk.read(r); if (d) out.set(r, hash(d)); }
     return out;
   }
@@ -157,7 +157,7 @@ export class Sync {
     }
   }
   private merge(rel: string, base: Buffer | null, mine: Buffer, theirs: Buffer): Buffer | null {
-    if (rel === LAYOUT || rel === KEYS) return rel === LAYOUT ? mine : theirs;
+    if (rel === LAYOUT || rel === SHELF || rel === KEYS) return rel === KEYS ? theirs : mine;
     const id = SecretStore.idOf(rel), key = this.vault.secret;
     try {
       if (id) {

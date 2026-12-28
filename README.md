@@ -30,6 +30,15 @@ an existing Obsidian vault:
 npm start -- --vault /path/to/vault
 ```
 
+### In a window of its own
+
+```bash
+./start.sh
+```
+
+On Windows, double-click `start.bat`. Both install and build what is missing, then open InkMap with Electron. Options such as
+`--vault` work here too. See [docs/desktop.md](docs/desktop.md).
+
 ### Draw on a tablet
 
 ```bash
@@ -75,6 +84,39 @@ you trust.
   `{{tomorrow}}` and `{{prompt:Your question}}`, which asks you.
 - **Today** opens the note of the day. The calendar beside it shows each day as a picture of its note, with the number of
   tasks due. Click a week number for a weekly note.
+
+### Visual editor
+
+While editing a page, *Visual* switches between Markdown and an editor that shows the page as it will look. The file stays
+Markdown: blocks you do not touch are kept letter for letter, and what the visual editor cannot show is marked
+*Kept as written*. It comes from [vscode-markdown-wysiwyg](externals/vscode-markdown-wysiwyg), a Git submodule:
+
+```bash
+git submodule update --init
+```
+
+The next `npm start` or `npm run build` builds it, which takes some minutes the first time. Without the submodule InkMap works, but has no
+*Visual* button. Mind the licence of the result, see [Licence](#licence).
+
+### Recordings, markers and order
+
+- **Alt+R** records sound. During playback, what you wrote or typed at that moment lights up; click it to hear what was said.
+- **Alt+1** to **Alt+9** put a marker such as ⭐ Important on a line. **Marked** in the sidebar collects them from all notes.
+- Drag notes in the sidebar to order them, or onto another note to make a subpage. Favourites and colours are in the note menu.
+- `12*3=` on a page is worked out. Scratch over ink to delete it. **L** is a laser pointer.
+- *Read aloud*, *Replay the drawing* and *Only the note, full screen* are in the list of commands.
+- *Lock with a password* in the note menu encrypts a single note. A forgotten password cannot be recovered.
+
+### Bring in, send out, back up
+
+Import Word, ODT, RTF, HTML, MHT, Markdown, text and PDF files. From OneNote, export pages as Word or PDF first; `.one` files
+cannot be read directly. Office files can also be printed onto the canvas, which needs LibreOffice. Settings has a bookmark that
+saves web pages as notes, and a daily backup into a folder you choose. A notebook exports as a zip file.
+
+### Dense style
+
+Settings → Style → *Dense, industrial* makes everything small and tight: thin lines, square corners, tools along the top.
+It works in light and dark.
 
 ### Assistant, skills and MCP
 
@@ -149,7 +191,7 @@ handwriting model are in `~/.local/share/inkmap`.
 - Handwriting recognition makes mistakes, more so with joined-up writing. Its makers report
   61% on English handwriting; there is no published figure for Hungarian.
 - Password-protected PDFs have to be saved without the password first.
-- No audio recording, reminders or layers. Obsidian plugins do not work.
+- No reminders or layers. Recordings are not turned into text. Obsidian plugins do not work.
 
 ## Develop
 
@@ -163,4 +205,11 @@ npm run build   # typecheck and bundle
 `server/` is a small Node server that owns the files. In `src/`, `ink.ts`
 is pure geometry, `render.ts` draws, `board.ts` is the canvas, `editor.ts` the page,
 `map.ts` the map, `ocr.ts` and `pdf.ts` handwriting and PDFs, and `main.ts` ties them together. `server/tools.ts` has the
-tools that the assistant (`assistant.ts`, `ai.ts`) and the MCP server (`mcp.ts`) share.
+tools that the assistant (`assistant.ts`, `ai.ts`) and the MCP server (`mcp.ts`) share. `visual.ts` and `roundtrip.ts` hold the visual
+editor, which `wysiwyg/` builds and `public/wysiwyg/` hosts. `electron/main.js` is the window.
+
+## Licence
+
+The source of InkMap is under the MIT licence. The visual editor is not: vscode-markdown-wysiwyg is under GPL-3.0 and CKEditor 5 under
+GPL-2.0 or later. A built copy of InkMap that contains the visual editor may only be passed on under the terms of the GPL, version 3.
+Built without the submodule, it contains neither.

@@ -5,14 +5,17 @@
   "description": "Handwriting-first, local-first notes: ink, canvas, linked Markdown and a visual map.",
   "license": "MIT",
   "type": "module",
+  "main": "electron/main.js",
   "engines": {
     "node": ">=22.18"
   },
   "scripts": {
-    "start": "vite build --logLevel warn && node server/main.ts",
+    "start": "node wysiwyg/build.mjs && vite build --logLevel warn && node server/main.ts",
     "serve": "node server/main.ts",
+    "app": "electron .",
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "tsc && node wysiwyg/build.mjs && vite build",
+    "visual": "node wysiwyg/build.mjs",
     "typecheck": "tsc",
     "test": "node --test 'tests/*.test.ts'"
   },
@@ -31,6 +34,7 @@
     "codemirror": "^6.0.2",
     "dompurify": "^3.5.2",
     "marked": "^18.4.4",
+    "mediabunny": "^1.66.8",
     "node-diff3": "^4.0.0",
     "onnxruntime-web": "^1.31.1",
     "pdfjs-dist": "^6.5.438",
@@ -40,6 +44,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "electron": "^45.8.2",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   }

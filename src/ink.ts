@@ -4,13 +4,16 @@ import { uid, type Box, type BoxItem, type Item, type Shape, type Stroke } from 
 const r1 = (n: number) => Math.round(n * 10) / 10;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
-export function outline(s: Pick<Stroke, 'p' | 'w' | 'tool' | 'sim'>, done = true): number[][] {
+/** How much each pen swells with pressure or speed. */
+const THIN = { ball: 0, pencil: 0.3, brush: 0.85, ink: 0.55 };
+export const inkAlpha = (s: Pick<Stroke, 'tool' | 'nib'>) => (s.tool === 'marker' ? 0.38 : s.nib === 'pencil' ? 0.62 : 1);
+export function outline(s: Pick<Stroke, 'p' | 'w' | 'tool' | 'sim' | 'nib'>, done = true): number[][] {
   const pts: number[][] = [];
   for (let i = 0; i < s.p.length; i += 3) pts.push([s.p[i], s.p[i + 1], s.p[i + 2]]);
   const pen = s.tool === 'pen';
   return getStroke(pts, {
-    size: s.w, thinning: pen ? 0.55 : 0, smoothing: 0.5, streamline: pen ? 0.35 : 0.5,
-    simulatePressure: pen && !!s.sim, last: done,
+    size: s.w, thinning: pen ? THIN[s.nib ?? 'ink'] : 0, smoothing: 0.5, streamline: pen ? 0.35 : 0.5,
+    simulatePressure: pen && !!s.sim, ...(pen && s.nib === 'brush' && { start: { taper: s.w * 2 }, end: { taper: done ? s.w * 4 : 0 } }), last: done,
   });
 }
 
@@ -50,7 +53,7 @@ export function compact(p: number[], min: number): number[] {
   return out;
 }
 
-export const isBox = (i: Item): i is BoxItem => i.t === 'card' || i.t === 'doc' || i.t === 'image' || i.t === 'note' || i.t === 'pdf';
+export const isBox = (i: Item): i is BoxItem => i.t === 'card' || i.t === 'doc' || i.t === 'image' || i.t === 'note' || i.t === 'pdf' || i.t === 'file';
 
 const strokeBox = new WeakMap<Item, Box>();
 export function bounds(i: Item): Box {
@@ -159,6 +162,31 @@ export function scale<T extends Item>(i: T, s: number, ox: number, oy: number): 
   if (n.t === 'shape') n.sw = r2(n.sw * s);
   if (n.t === 'card' || n.t === 'doc') n.w = Math.max(120, n.w);
   return n;
+}
+
+/** Items a tight zigzag was drawn over, which strikes them out. Ordinary writing never counts. */
+export function scratched(p: number[], items: Item[]): Item[] {
+  const n = p.length / 3;
+  if (n < 12) return [];
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, len = 0;
+  for (let k = 0; k < n; k++) { const x = p[k * 3], y = p[k * 3 + 1]; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); if (k) len += Math.hypot(x - p[k * 3 - 3], y - p[k * 3 - 2]); }
+  const w = x1 - x0, h = y1 - y0, axis = w >= h ? 0 : 1, wide = Math.max(w, h);
+  if (wide < 24 || len < wide * 4.5) return [];
+  // Count long strokes back and forth; loops of letters are short compared with the whole width.
+  let turns = 0, far = p[axis], dir = 0;
+  for (let k = 1; k < n; k++) {
+    const v = p[k * 3 + axis], d = v - far;
+    if (dir && Math.sign(d) === dir) far = v; else if (Math.abs(d) > wide * 0.45) { if (dir) turns++; dir = Math.sign(d); far = v; } else if (!dir && Math.abs(d) > wide * 0.2) { dir = Math.sign(d); far = v; }
+  }
+  if (turns < 4) return [];
+  const area = { x: x0 - 4, y: y0 - 4, w: w + 8, h: h + 8 };
+  return items.filter(i => {
+    if (i.fixed || (i.t !== 'stroke' && i.t !== 'shape') || !overlaps(bounds(i), area)) return false;
+    const q = i.t === 'stroke' ? i.p : shapePoints(i), step = i.t === 'stroke' ? 3 : 2;
+    let inside = 0;
+    for (let k = 0; k < q.length; k += step) if (contains(area, q[k], q[k + 1])) inside++;
+    return inside >= (q.length / step) * 0.7;
+  });
 }
 
 /** Turn a rough drawing into a clean line, box or ellipse, if it looks like one. */

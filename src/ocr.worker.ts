@@ -1,7 +1,8 @@
+import { textLines, toGrey, type Grey } from './scan.ts';
 import wasm from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import * as ort from 'onnxruntime-web/wasm';
 
-export interface Ask { id: number; strokes: number[][] }
+export interface Ask { id: number; strokes?: number[][]; picture?: { rgba: Uint8ClampedArray; w: number; h: number } }
 export interface Answer { id: number; text?: string; conf?: number; error?: string }
 
 ort.env.wasm.wasmPaths = { wasm };
@@ -44,8 +45,22 @@ function draw(strokes: number[][]): ImageData {
   }
   return g.getImageData(0, 0, w, H);
 }
-async function read(strokes: number[][]): Promise<{ text: string; conf: number }> {
-  const { net, chars } = await load(), im = draw(strokes), n = im.width * H, x = new Float32Array(3 * n);
+/** Cut one line out of a picture, dark on white and 48 px high. */
+function cutLine(g: Grey, b: { x: number; y: number; w: number; h: number }): ImageData {
+  const pad = Math.round(b.h * 0.18) + 1, x0 = Math.max(0, b.x - pad), y0 = Math.max(0, b.y - pad), w = Math.min(g.w, b.x + b.w + pad) - x0, h = Math.min(g.h, b.y + b.h + pad) - y0, im = new ImageData(w, h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const v = g.d[(y0 + y) * g.w + x0 + x], k = (y * w + x) * 4; im.data[k] = im.data[k + 1] = im.data[k + 2] = v; im.data[k + 3] = 255; }
+  const from = new OffscreenCanvas(w, h); from.getContext('2d')!.putImageData(im, 0, 0);
+  const wide = Math.max(H, Math.min(3000, Math.round((w * H) / h))), c = new OffscreenCanvas(wide, H).getContext('2d', { willReadFrequently: true })!;
+  c.imageSmoothingQuality = 'high'; c.fillStyle = '#fff'; c.fillRect(0, 0, wide, H); c.drawImage(from, 0, 0, Math.min(wide, Math.round((w * H) / h)), H);
+  return c.getImageData(0, 0, wide, H);
+}
+async function readPicture(p: NonNullable<Ask['picture']>): Promise<{ text: string; conf: number }> {
+  const g = toGrey(p.rgba, p.w, p.h), out: string[] = [];
+  for (const b of textLines(g)) { const r = await read(cutLine(g, b)); if (r.text && r.conf >= 0.72) out.push(r.text); }
+  return { text: out.join('\n'), conf: 1 };
+}
+async function read(im: ImageData): Promise<{ text: string; conf: number }> {
+  const { net, chars } = await load(), n = im.width * H, x = new Float32Array(3 * n);
   for (let i = 0; i < n; i++) x[i] = x[i + n] = x[i + 2 * n] = im.data[i * 4] / 127.5 - 1;
   const out = await net.run({ [net.inputNames[0]]: new ort.Tensor('float32', x, [1, 3, H, im.width]) }), t = out[net.outputNames[0]];
   const [, steps, classes] = t.dims, d = t.data as Float32Array;
@@ -62,9 +77,9 @@ async function read(strokes: number[][]): Promise<{ text: string; conf: number }
 }
 let queue = Promise.resolve();
 self.onmessage = (e: MessageEvent<Ask>) => {
-  const { id, strokes } = e.data;
+  const { id, strokes, picture } = e.data;
   queue = queue.then(async () => {
-    try { self.postMessage({ id, ...(await read(strokes)) } satisfies Answer); }
+    try { self.postMessage({ id, ...(await (picture ? readPicture(picture) : read(draw(strokes!)))) } satisfies Answer); }
     catch (err) { self.postMessage({ id, error: String((err as Error)?.message ?? err) } satisfies Answer); }
   });
 };

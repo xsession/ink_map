@@ -1,12 +1,18 @@
 import { autocompletion, completionKeymap, type CompletionContext } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
-import { EditorState } from '@codemirror/state';
-import { Decoration, drawSelection, EditorView, keymap, MatchDecorator, placeholder, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
+import { HighlightStyle, syntaxHighlighting, syntaxTree } from '@codemirror/language';
+import { EditorSelection, EditorState, type Range } from '@codemirror/state';
+import { Decoration, drawSelection, EditorView, keymap, MatchDecorator, placeholder, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 
-interface Opts { change(md: string): void; open(target: string): void; upload(f: Blob): Promise<string>; notes(): string[]; tags(): string[] }
+import { answer } from './calc.ts';
+import { markLine } from './links.ts';
+
+interface Opts {
+  /** Turn pasted rich text into Markdown. */
+  rich(html: string): Promise<string>; icons(): string[]; typed(line: number, text: string): void;
+  change(md: string): void; open(target: string): void; upload(f: File): Promise<string>; notes(): string[]; tags(): string[] }
 
 const style = HighlightStyle.define([
   { tag: t.heading1, fontSize: '1.7em', fontWeight: '650' }, { tag: t.heading2, fontSize: '1.35em', fontWeight: '650' },
@@ -25,10 +31,63 @@ const wiki = ViewPlugin.fromClass(class {
   update(u: ViewUpdate) { this.decorations = matcher.updateDeco(u, this.decorations); }
 }, { decorations: v => v.decorations });
 
+class Tick extends WidgetType {
+  on: boolean;
+  constructor(on: boolean) { super(); this.on = on; }
+  eq(o: Tick) { return o.on === this.on; }
+  toDOM(v: EditorView) {
+    const b = document.createElement('input'); b.type = 'checkbox'; b.checked = this.on; b.className = 'cm-tick'; b.setAttribute('aria-label', 'Done');
+    b.onmousedown = e => { e.preventDefault(); const at = v.posAtDOM(b); v.dispatch({ changes: { from: at + 1, to: at + 2, insert: this.on ? ' ' : 'x' } }); };
+    return b;
+  }
+  ignoreEvent() { return true; }
+}
+class Dot extends WidgetType { eq() { return true; } toDOM() { const s = document.createElement('span'); s.className = 'cm-dot'; s.textContent = '•'; return s; } }
+/** Hide the signs of Markdown except on the lines being edited, so a page looks finished while it is written. */
+const quiet = ViewPlugin.fromClass(class {
+  decorations: DecorationSet;
+  constructor(v: EditorView) { this.decorations = this.make(v); }
+  update(u: ViewUpdate) { if (u.docChanged || u.selectionSet || u.viewportChanged || u.focusChanged || syntaxTree(u.state) !== syntaxTree(u.startState)) this.decorations = this.make(u.view); }
+  make(v: EditorView): DecorationSet {
+    const out: Range<Decoration>[] = [], doc = v.state.doc, busy = (from: number, to = from) => v.hasFocus && v.state.selection.ranges.some(r => r.from <= doc.lineAt(to).to && r.to >= doc.lineAt(from).from), hide = Decoration.replace({});
+    for (const { from, to } of v.visibleRanges) {
+      syntaxTree(v.state).iterate({ from, to, enter: n => {
+        if (n.name === 'FencedCode' || n.name === 'Table') return false;
+        if (busy(n.from, Math.min(n.to, doc.lineAt(n.from).to))) return;
+        if (n.name === 'HeaderMark' && n.node.parent?.name.startsWith('ATX')) out.push(hide.range(n.from, Math.min(doc.lineAt(n.from).to, n.to + 1)));
+        else if (n.name === 'EmphasisMark' || n.name === 'StrikethroughMark' || (n.name === 'CodeMark' && n.node.parent?.name === 'InlineCode')) out.push(hide.range(n.from, n.to));
+        else if (n.name === 'TaskMarker') out.push(Decoration.replace({ widget: new Tick(/x/i.test(doc.sliceString(n.from, n.to))) }).range(n.from, n.to));
+        else if (n.name === 'ListMark' && /^[-*+]$/.test(doc.sliceString(n.from, n.to))) {
+          const task = /^\s\[[ xX]\]\s/.test(doc.sliceString(n.to, n.to + 5));
+          out.push(task ? hide.range(n.from, n.to + 1) : Decoration.replace({ widget: new Dot() }).range(n.from, n.to));
+        } else if (n.name === 'Link') {
+          const m = /^\[([^\]]+)\]\([^)]*\)$/.exec(doc.sliceString(n.from, n.to));
+          if (m) { out.push(hide.range(n.from, n.from + 1), hide.range(n.from + 1 + m[1].length, n.to)); return false; }
+        }
+      } });
+      const text = doc.sliceString(from, to);
+      for (const m of text.matchAll(/(?<!!)\[\[([^[\]|\n]+)(?:\|([^[\]\n]+))?\]\]|==(?![\s=])([^\n]+?)(?<![\s=])==(?!=)/g)) {
+        const a = from + m.index, z = a + m[0].length, inCode = /Code/.test(syntaxTree(v.state).resolveInner(a + 1).name);
+        if (inCode) continue;
+        if (m[3]) out.push(Decoration.mark({ class: 'cm-hl' }).range(a, z));
+        if (busy(a)) continue;
+        const lead = m[3] ? 2 : m[2] ? m[1].length + 3 : 2;
+        out.push(hide.range(a, a + lead), hide.range(z - 2, z));
+      }
+    }
+    // Two rules may want the same spot; overlapping replacements are not allowed.
+    out.sort((a, b) => a.from - b.from || a.to - b.to);
+    let last = -1;
+    return Decoration.set(out.filter(r => { if (r.value.spec.class) return true; if (r.from < last || r.from === r.to) return false; last = r.to; return true; }), true);
+  }
+}, { decorations: p => p.decorations });
+
 export class Editor {
   view: EditorView;
   private make: (doc: string) => EditorState;
+  private icons: () => string[];
   constructor(o: Opts) {
+    this.icons = o.icons;
     const complete = (c: CompletionContext) => {
       const w = c.matchBefore(/\[\[[^\]\n]*/);
       if (w) return { from: w.from + 2, options: o.notes().map(n => ({ label: n, apply: (v: EditorView, _: unknown, from: number, to: number) => {
@@ -39,15 +98,25 @@ export class Editor {
       return g ? { from: g.from + g.text.indexOf('#') + 1, options: o.tags().map(label => ({ label })) } : null;
     };
     const upload = (files: Iterable<File>, v: EditorView) => {
-      const imgs = [...files].filter(f => f.type.startsWith('image/'));
-      for (const f of imgs) { const doc = this.make; void o.upload(f).then(src => { if (doc === this.make) v.dispatch(v.state.replaceSelection(`![](${src})\n`)); }).catch(() => {}); }
+      const imgs = [...files];
+      for (const f of imgs) { const doc = this.make; void o.upload(f).then(src => { if (doc === this.make) v.dispatch(v.state.replaceSelection(f.type.startsWith('image/') ? `![](${src})\n` : `[${f.name.replace(/[[\]]/g, '')}](${src})\n`)); }).catch(() => {}); }
       return imgs.length > 0;
     };
     const ext = [
-      history(), drawSelection(), EditorView.lineWrapping, markdown({ base: markdownLanguage }), syntaxHighlighting(style), wiki,
+      history(), drawSelection(), EditorView.lineWrapping, markdown({ base: markdownLanguage }), syntaxHighlighting(style), wiki, quiet,
       autocompletion({ override: [complete], icons: false }), placeholder('Write in Markdown. Type [[ to link a note.'),
+      keymap.of([
+        ...([['Mod-b', '**'], ['Mod-i', '*'], ['Mod-Shift-x', '~~'], ['Mod-Shift-h', '==']] as const).map(([key, m]) => ({ key, run: () => { this.wrap(m); return true; } })),
+        ...Array.from({ length: 9 }, (_, k) => ({ key: `Alt-${k + 1}`, run: () => { this.mark(o.icons()[k] ?? ''); return true; } })), { key: 'Alt-0', run: () => { this.mark(''); return true; } },
+      ]),
+      EditorView.inputHandler.of((v, from, to, text) => {
+        if (text !== '=' || from !== to || /Code/.test(syntaxTree(v.state).resolveInner(from).name)) return false;
+        const l = v.state.doc.lineAt(from), r = answer(v.state.sliceDoc(l.from, from) + '=');
+        if (r) v.dispatch({ changes: { from, insert: '=' + r }, selection: { anchor: from + 1 + r.length }, userEvent: 'input.type' });
+        return !!r;
+      }),
       keymap.of([...completionKeymap, ...historyKeymap, ...defaultKeymap, indentWithTab]),
-      EditorView.updateListener.of(u => { if (u.docChanged) o.change(u.state.doc.toString()); }),
+      EditorView.updateListener.of(u => { if (!u.docChanged) return; o.change(u.state.doc.toString()); if (u.transactions.some(t => t.isUserEvent('input'))) { const l = u.state.doc.lineAt(u.state.selection.main.head); o.typed(l.number, l.text); } }),
       EditorView.contentAttributes.of({ 'aria-label': 'Note text', spellcheck: 'true' }),
       EditorView.domEventHandlers({
         mousedown: e => {
@@ -55,7 +124,19 @@ export class Editor {
           if (!n) return false;
           e.preventDefault(); o.open(n); return true;
         },
-        paste: (e, v) => { if (!upload(e.clipboardData?.files ?? [], v)) return false; e.preventDefault(); return true; },
+        paste: (e, v) => {
+          const html = e.clipboardData?.getData('text/html') ?? '', plain = e.clipboardData?.getData('text/plain') ?? '';
+          // Word and OneNote put a picture of the text beside the text itself.
+          if (html && plain.trim()) {
+            // Code editors colour their text; that is no reason to change it.
+            if (!/<(h[1-6]|ul|ol|table|b|strong|em|i|a|img|p)[\s>]/i.test(html) || /vscode|<pre/i.test(html)) return false;
+            e.preventDefault(); const doc = this.make;
+            void o.rich(html).then(md => { if (doc === this.make) v.dispatch(v.state.replaceSelection(md || plain), { scrollIntoView: true, userEvent: 'input.paste' }); }, () => v.dispatch(v.state.replaceSelection(plain)));
+            return true;
+          }
+          if (!upload(e.clipboardData?.files ?? [], v)) return false;
+          e.preventDefault(); return true;
+        },
         drop: (e, v) => { if (!upload(e.dataTransfer?.files ?? [], v)) return false; e.preventDefault(); return true; },
       }),
     ];
@@ -64,6 +145,30 @@ export class Editor {
   }
   get text() { return this.view.state.doc.toString(); }
   get cursor() { return this.view.state.selection.main.head; }
+  /** Put a sign around the selection, or take it off. */
+  wrap(m: string) {
+    const v = this.view;
+    v.dispatch(v.state.changeByRange(r => {
+      const t = v.state.sliceDoc(r.from, r.to), out = v.state.sliceDoc(r.from - m.length, r.from) === m && v.state.sliceDoc(r.to, r.to + m.length) === m;
+      if (out) return { changes: [{ from: r.from - m.length, to: r.from }, { from: r.to, to: r.to + m.length }], range: EditorSelection.range(r.from - m.length, r.to - m.length) };
+      return { changes: { from: r.from, to: r.to, insert: m + t + m }, range: EditorSelection.range(r.from + m.length, r.to + m.length) };
+    }));
+    v.focus();
+  }
+  /** Change the start of each selected line. */
+  private lines(f: (line: string, k: number) => string) {
+    const v = this.view, { from, to } = v.state.selection.main, a = v.state.doc.lineAt(from).number, b = v.state.doc.lineAt(to).number, changes = [];
+    for (let n = a; n <= b; n++) { const l = v.state.doc.line(n), next = f(l.text, n - a); if (next !== l.text) changes.push({ from: l.from, to: l.to, insert: next }); }
+    v.dispatch({ changes, ...(a === b && { selection: { anchor: Math.max(0, to + (changes[0]?.insert.length ?? 0) - (changes[0] ? changes[0].to - changes[0].from : 0)) } }) }); v.focus();
+  }
+  mark(icon: string) { this.lines(l => (l.trim() || icon ? markLine(l, icon, this.icons()) : l)); }
+  /** Make lines a heading, list or tasks; the same again makes them plain. */
+  prefix(p: string) {
+    this.lines((l, k) => { const m = /^(\s*)(#{1,6} |[-*+] \[[ xX]\] |[-*+] |\d+[.)] |> )?/.exec(l)!, own = p === '1. ' ? `${k + 1}. ` : p, same = p === '1. ' ? /^\d/.test(m[2] ?? '') : m[2] === p; return m[1] + (same ? '' : own) + l.slice(m[0].length); });
+  }
+  insert(text: string) { this.view.dispatch(this.view.state.replaceSelection(text), { scrollIntoView: true }); this.view.focus(); }
+  /** Go to a line, counted from 0. */
+  goto(line: number) { const l = this.view.state.doc.line(Math.min(this.view.state.doc.lines, line + 1)); this.view.dispatch({ selection: { anchor: l.to }, effects: EditorView.scrollIntoView(l.from, { y: 'center' }) }); this.view.focus(); }
   /** Put a block at the cursor's line, with empty lines around it, or in place of `from`-`to`. */
   block(text: string, from?: number, to?: number) {
     const doc = this.view.state.doc;

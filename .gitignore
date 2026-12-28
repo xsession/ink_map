@@ -2,3 +2,6 @@ node_modules/
 dist/
 vault/
 *.log
+public/wysiwyg/ckeditor.js
+public/wysiwyg/init.js
+public/wysiwyg/LICENSE.txt

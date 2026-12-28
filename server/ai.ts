@@ -1,4 +1,4 @@
-import Anthropic from '@anthropic-ai/sdk';
+import type Anthropic from '@anthropic-ai/sdk';
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import http from 'node:http';
@@ -229,6 +229,8 @@ export class Ai {
     return { text: thoughts.text.trim(), calls, cut };
   }
   private async claude(s: Held, messages: Message[], tools: Offered[], tell: Tell, signal: AbortSignal): Promise<Reply> {
+    // Loaded on first use: it is large, and most starts of InkMap never need it.
+    const { default: Claude } = await import('@anthropic-ai/sdk');
     const out: Anthropic.Beta.BetaMessageParam[] = [];
     for (const m of messages) {
       if (m.role === 'system') continue;
@@ -241,7 +243,7 @@ export class Ai {
     }
     try {
       // Without a saved key the SDK looks for ANTHROPIC_API_KEY or a sign-in made with `ant auth login`.
-      const client = new Anthropic(s.claudeKey ? { apiKey: s.claudeKey, authToken: null } : {}), fallback = s.claudeModel !== 'claude-haiku-5-5';
+      const client = new Claude(s.claudeKey ? { apiKey: s.claudeKey, authToken: null } : {}), fallback = s.claudeModel !== 'claude-haiku-5-5';
       const stream = client.beta.messages.stream({
         model: s.claudeModel, max_tokens: 32000, system: messages.find(m => m.role === 'system')?.text, messages: out, cache_control: { type: 'ephemeral' },
         thinking: { type: 'adaptive', display: 'summarized' }, output_config: { effort: 'medium' },
@@ -261,13 +263,13 @@ export class Ai {
       const calls = r.stop_reason === 'tool_use' ? blocks.flatMap(b => (b.type === 'tool_use' ? [{ id: b.id, name: b.name, args: JSON.stringify(b.input ?? {}) }] : [])) : [];
       return { text, calls, cut: false, raw: blocks as Anthropic.Beta.BetaContentBlockParam[] };
     } catch (e) {
-      if (signal.aborted || e instanceof Anthropic.APIUserAbortError) return { text: '', calls: [], cut: false };
+      if (signal.aborted || e instanceof Claude.APIUserAbortError) return { text: '', calls: [], cut: false };
       if (e instanceof ModelError) throw e;
-      if (e instanceof Anthropic.AuthenticationError) throw new ModelError('Claude did not accept the key or sign-in');
-      if (e instanceof Anthropic.RateLimitError) throw new ModelError('Claude is at your account’s limit. Wait a little and ask again');
-      if (e instanceof Anthropic.APIConnectionError) throw new ModelError('Claude cannot be reached. Is this computer online?');
-      if (e instanceof Anthropic.APIError) throw new ModelError(`Claude: ${e.message}`.slice(0, 400));
-      if (e instanceof Anthropic.AnthropicError) throw new ModelError('Claude needs a sign-in (`ant auth login`) or an API key. Settings › Assistant');
+      if (e instanceof Claude.AuthenticationError) throw new ModelError('Claude did not accept the key or sign-in');
+      if (e instanceof Claude.RateLimitError) throw new ModelError('Claude is at your account’s limit. Wait a little and ask again');
+      if (e instanceof Claude.APIConnectionError) throw new ModelError('Claude cannot be reached. Is this computer online?');
+      if (e instanceof Claude.APIError) throw new ModelError(`Claude: ${e.message}`.slice(0, 400));
+      if (e instanceof Claude.AnthropicError) throw new ModelError('Claude needs a sign-in (`ant auth login`) or an API key. Settings › Assistant');
       throw e;
     }
   }
