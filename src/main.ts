@@ -11,7 +11,7 @@ import { Keys } from './keys.ts';
 import { awaitClip, cropPicture, fileToMarkdown, keepPicture, speech } from './extra.ts';
 import { toMarkdown } from './richtext.ts';
 import { Sound } from './sound.ts';
-import { baseName, cleanTag, folderOf, frontTags, headings, MARKS, pageText, parseTags, resolveLink, setFrontList, toggleTask, underTag } from './links.ts';
+import { baseName, cleanTag, folderOf, frontTags, headings, MARKS, pageText, parseTags, resolveNote, setFrontList, toggleTask, underTag } from './links.ts';
 import { JournalView } from './journal.ts';
 import { ACTIONS, type ActionId } from './keys.ts';
 import { PluginHost } from './plugins.ts';
@@ -25,7 +25,14 @@ import { confirmBox, lockScreen, modal, passwordBox, settings, syncNow, type Set
 import { exportPDF, exportSVG, SHEETS, svgToPNG } from './export.ts';
 import { INKS, thumbnail } from './render.ts';
 import { blankTable, gridEditor } from './table.ts';
-import { emptyBoard, type Board, type Index, type Item, type Marked, type NoteData, type NoteInfo, type Recording, type Replace, type Rev, type Shelf, type Task } from './types.ts';
+import { swapBlock } from './base.ts';
+import { diagram } from './diagram.ts';
+import { setProp } from './props.ts';
+import { PropPanel } from './propui.ts';
+import { FILTERS } from './query.ts';
+import { Reminders } from './remind.ts';
+import { baseView, newBase, redrawViews } from './views.ts';
+import { emptyBoard, type Board, type Index, type Item, type Marked, type NoteData, type NoteInfo, type PropValue, type Recording, type Replace, type Rev, type Shelf, type Task } from './types.ts';
 
 type Mode = 'page' | 'both' | 'canvas';
 interface Current { path: string; md: string; board: Board; rev: Rev; mdDirty: boolean; inkDirty: boolean;
@@ -39,7 +46,7 @@ let mode: Mode = (localStorage.getItem('inkmap.mode') as Mode) || 'canvas';
 let reading = localStorage.getItem('inkmap.reading') !== '0';
 let screen: 'note' | 'map' | 'tasks' | 'journal' | 'marked' = 'note';
 let hasOffice = false;
-let shelf: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [] };
+let shelf: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [], searches: [], kinds: {} };
 const marks = (): [string, string][] => [...MARKS, ...shelf.marks];
 async function setShelf(o: Partial<Shelf>) { shelf = await api.setShelf(o); drawSide(); }
 let hasModel = false;
@@ -51,7 +58,7 @@ const memory = () => (index.encrypted ? sessionStorage : localStorage);
 const newBoard = (): Board => ({ ...emptyBoard(), paper: (localStorage.getItem('inkmap.paper') as Board['paper']) || 'dots' });
 const paths = () => index.notes.map(n => n.path);
 const info = (p: string): NoteInfo | undefined => index.notes.find(n => n.path === p);
-const resolve = (t: string) => resolveLink(t, paths(), cur?.path ?? '');
+const resolve = (t: string) => resolveNote(t, index.notes, cur?.path ?? '');
 const fail = (e: unknown) => { if (e instanceof ApiError && e.status === 423) { showLock(); return; } toast(e instanceof ApiError ? e.message : 'Something went wrong'); };
 /** Wrap an async handler so failures reach the user. */
 const run = <A extends unknown[]>(f: (...a: A) => Promise<unknown>) => (...a: A) => { f(...a).catch(e => { if (!(e instanceof ApiError)) console.error(e); fail(e); }); };
@@ -81,7 +88,32 @@ async function thumb(target: string, w = 236, hh = 130): Promise<HTMLCanvasEleme
 }
 const render = (md: string, check?: (n: number) => void, resized?: () => void, table?: (n: number) => void) => renderMarkdown(md, {
   exists: t => !!resolve(t), open: (t, head) => openAt(t, head), folded: check ? folds : undefined, tag: t => { filter = { tag: t }; search.value = ''; showSide(true); drawSide(); },
-  embed: t => thumb(t, 560, 300).catch(() => null), check, resized, table, block: (l, c) => plugins.block(l, c) });
+  embed: t => thumb(t, 560, 300).catch(() => null), check, resized, table, block: (l, c) => plugins.block(l, c) ?? (l === 'mermaid' ? diagram(c) : null),
+  base: (code, n) => baseView(code, { notes: () => index.notes, kinds: () => shelf.kinds, here: cur?.path ?? '', id: `${check ? cur?.path : 'card'}\n${n}${check ? '' : code}`, open: p => run(openNote)(p), edit: editNote, create: createIn, fail, thumb: p => thumb(p, 220, 110),
+    ...(check && cur?.md === md && { save: next => { visual.settle(); const out = cur && swapBlock(cur.md, 'base', n, code, next); if (out) setMd(out); else toast('Change this view in the text of the page.'); } }) }) });
+/** Change the text of any note, the open one included. */
+async function editNote(path: string, f: (md: string) => string) {
+  if (cur?.path === path) { visual.settle(); setMd(f(cur.md)); await flush(); await refresh(); return; }
+  await flush();
+  const n = await api.read(path);
+  if (n.locked) { toast('This note has its own password. Open it to change it.'); return; }
+  const next = f(n.md); if (next === n.md) return;
+  const r = await api.save(path, n.rev, next);
+  if (r.conflict) toast(`“${baseName(path)}” was changed meanwhile. Your change is in “${baseName(r.conflict)}”.`);
+  await refresh();
+}
+/** Make a note that belongs to a view, and stay where we are. */
+async function createIn(folder: string, props: Record<string, PropValue>, tags: string[]) {
+  const name = await ask({ title: folder ? `New note in ${folder}` : 'New note', placeholder: 'Name', ok: 'Create' });
+  if (!name) return;
+  await flush();
+  const t = templateFor(folder, templates()), from = t ? await filled(t, baseName(name), new Date()) : { md: '', board: newBoard() };
+  if (!from) return;
+  let md = from.md; for (const [k, v] of Object.entries(props)) md = setProp(md, k, v);
+  if (tags.length) md = setFrontList(md, 'tags', [...new Set([...frontTags(md), ...tags])]);
+  const n = await api.create((folder ? folder + '/' : '') + name, { md, board: from.board, unique: true });
+  await refresh(); toast(`“${baseName(n.path)}” was made.`, { label: 'Open', run: () => run(openNote)(n.path) });
+}
 
 // ---- saving ------------------------------------------------------------------
 let timer = 0, saving: Promise<void> | null = null;
@@ -129,7 +161,7 @@ addEventListener('beforeunload', e => {
 
 let refreshTimer = 0;
 function refreshSoon() { clearTimeout(refreshTimer); refreshTimer = window.setTimeout(() => void refresh().catch(() => {}), 400); }
-async function refresh() { [index, shelf] = await Promise.all([api.index(), api.shelf()]); board.memory = memory(); drawSide(); drawPanel(); if (cur && info(cur.path)?.unread?.some(x => !triedPictures.has(x))) readSoon(); }
+async function refresh() { [index, shelf] = await Promise.all([api.index(), api.shelf()]); board.memory = memory(); drawSide(); drawPanel(); redrawViews(); if (cur && info(cur.path)?.unread?.some(x => !triedPictures.has(x))) readSoon(); }
 /** Pick up edits made by other programs or devices. */
 addEventListener('focus', () => void (async () => {
   if (locked || document.querySelector('dialog[open]')) return;
@@ -149,6 +181,7 @@ function named(path: string, push = false) {
 const folds = new Set<string>();
 function show(n: { path: string; md: string; board: Board; rev: Rev }, secret?: string) {
   if (cur?.path !== n.path) { sound.close(); speech.stop(); folds.clear(); }
+  if (cur?.path !== n.path) props.wanted = false;
   cur = { path: n.path, md: n.md, board: n.board, rev: n.rev, mdDirty: false, inkDirty: false, ...(secret && { secret }) };
   named(n.path, true);
   screen = 'note'; layout();
@@ -170,8 +203,29 @@ async function openNote(path: string) {
 /** Follow a link that may point at a heading. */
 const openAt = run(async (t: string, head?: string) => {
   if (t) { const p = resolve(t); if (!p) { await make(t.trim()); return; } await openNote(p); }
-  if (head) goHeading(head);
+  if (head?.startsWith('^')) goBlock(head.slice(1)); else if (head) goHeading(head);
 });
+/** Show the paragraph with this id. */
+function goBlock(id: string) {
+  const lines = cur?.md.split('\n') ?? [], at = lines.findIndex(l => l.trimEnd().endsWith('^' + id));
+  if (at < 0) { toast('That paragraph is no longer there.'); return; }
+  if (mode === 'canvas') setMode('both');
+  if (!reading) { goLine(at, lines[at].replace(/\s*\^\S+\s*$/, '')); return; }
+  folds.clear(); drawPage();
+  const el = [...pageBody.querySelectorAll<HTMLElement>('[data-block]')].find(x => x.dataset.block === id);
+  if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1800); }
+}
+/** Give the paragraph with the cursor an id and copy a link to it. */
+async function copyBlockLink() {
+  const c = cur; if (!c || mode === 'canvas' || reading || visualOn()) { toast('Edit the page as Markdown and put the cursor into the paragraph first.'); return; }
+  const v = editor.view, doc = v.state.doc; let l = doc.lineAt(v.state.selection.main.head);
+  if (!l.text.trim()) { toast('Put the cursor into a paragraph first.'); return; }
+  const starts = /^\s*(?:[-*+]|\d+[.)]|#{1,6}|>)\s/;
+  while (l.number < doc.lines && doc.line(l.number + 1).text.trim() && !starts.test(doc.line(l.number + 1).text)) l = doc.line(l.number + 1);
+  let id = /\s\^([\p{L}\p{N}-]+)\s*$/u.exec(l.text)?.[1];
+  if (!id) { id = Math.random().toString(36).slice(2, 8); v.dispatch({ changes: { from: l.to, insert: ` ^${id}` } }); }
+  await navigator.clipboard.writeText(`[[${baseName(c.path)}#^${id}]]`); toast('A link to this paragraph is in the clipboard.');
+}
 /** Show a heading of the open page. */
 function goHeading(text: string) {
   const c = cur, want = text.trim().toLowerCase(), at = c && headings(c.md).find(x => x.text.toLowerCase() === want);
@@ -265,8 +319,8 @@ function fuzzy(q: string, s: string): number {
   return i === q.length ? score : -1;
 }
 function choices(q: string): Choice[] {
-  const out: Choice[] = (q ? index.notes.map(n => ({ n, s: Math.max(fuzzy(q, baseName(n.path)), fuzzy(q, n.path) - 1) })).filter(x => x.s > 0).sort((a, b) => b.s - a.s).map(x => x.n)
-    : index.notes.toSorted((a, b) => b.mtime - a.mtime)).slice(0, 30).map(n => ({ label: baseName(n.path), hint: folderOf(n.path), value: n.path }));
+  const out: Choice[] = (q ? index.notes.map(n => ({ n, s: Math.max(fuzzy(q, baseName(n.path)), fuzzy(q, n.path) - 1, ...(n.aliases ?? []).map(a => fuzzy(q, a) - 2)) })).filter(x => x.s > 0).sort((a, b) => b.s - a.s).map(x => x.n)
+    : index.notes.toSorted((a, b) => b.mtime - a.mtime)).slice(0, 30).map(n => ({ label: baseName(n.path), hint: [q && n.aliases?.find(a => fuzzy(q, a) > fuzzy(q, baseName(n.path))), folderOf(n.path)].filter(Boolean).join(' · '), value: n.path }));
   if (q && !paths().some(p => p.toLowerCase() === q.toLowerCase())) out.push({ label: `Create “${q}”`, value: q });
   return out;
 }
@@ -428,9 +482,14 @@ const focusPage = () => { if (visualOn()) visual.focus(); else editor.view.focus
 async function attachToPage(files: File[]) {
   for (const f of files) { const pic = /^image\/(png|jpeg|webp|gif|avif)$/.test(f.type), src = await (pic ? api.upload(f) : api.attach(f)); (visualOn() ? visual : editor).insert(pic ? `![](${src})\n` : `[${f.name.replace(/[[\]]/g, '')}](${src})\n`); }
 }
-const page = h('section', { cls: 'page', 'aria-label': 'Page' }, writeBar, pageBody);
+const props = new PropPanel({ md: () => { visual.settle(); return cur?.md ?? ''; }, notes: () => index.notes, kinds: () => shelf.kinds, setKind: async (key, kind) => { await setShelf({ kinds: { ...shelf.kinds, [key]: kind } }); }, change: md => setMd(md), open: t => openTarget(t), exists: t => !!resolve(t), markdown: () => { if (wantVisual) setVisual(false); setReading(false); } });
+const page = h('section', { cls: 'page', 'aria-label': 'Page' }, writeBar, props.el, pageBody);
+/** Show the properties of the note, and ask for the first one if it has none. */
+function openProps() { if (!cur) return; if (mode === 'canvas') setMode('page'); if (!reading && !visualOn()) setReading(true); props.wanted = true; props.show(cur.md); if (!props.el.querySelector('.key')) void props.add(); }
 function drawPage() {
   drawTags();
+  // While Markdown is written, the properties stand in the text itself.
+  props.show(cur && screen === 'note' && mode !== 'canvas' && (reading || visualOn()) ? cur.md : null);
   writeBar.hidden = reading;
   if (!cur || screen !== 'note' || mode === 'canvas') { visual.close(); return; }
   readBtn.textContent = reading ? 'Edit' : 'Done';
@@ -524,6 +583,8 @@ function noteMenu(at: HTMLElement) {
     { label: 'Insert table…', icon: 'table', run: run(insertTable) },
     { label: 'Version history…', icon: 'history', run: run(versions) },
     { label: 'Tags…', icon: 'tag', run: () => editTags() },
+    { label: 'Properties…', icon: 'props', run: openProps },
+    { label: 'Insert a table, board or calendar of notes…', icon: 'views', run: () => viewMenu(at, true) },
     { label: 'New subpage', icon: 'plus', run: run(async () => { await make(cur!.path + '/Untitled', { unique: true }); title.focus(); title.select(); }) },
     { label: shelf.pins.includes(cur.path) ? 'Remove from favourites' : 'Add to favourites', icon: 'pin', run: run(() => togglePin(cur!.path)) },
     { label: speech.bar.hidden ? 'Read aloud' : 'Stop reading aloud', icon: 'speak', run: readAloud },
@@ -686,18 +747,23 @@ const tasksEl = h('section', { cls: 'tasks', 'aria-label': 'Tasks' });
 async function drawTasks() {
   const all = (await api.tasks()).filter(t => !t.done && !t.path.startsWith(FOLDER)), now = today();
   const groups: [string, Task[]][] = [['Overdue', all.filter(t => t.due && t.due < now)], ['Today', all.filter(t => t.due === now)], ['Later', all.filter(t => t.due && t.due > now)], ['No date', all.filter(t => !t.due)]];
-  tasksEl.replaceChildren(h('div', {}, h('h1', {}, 'Tasks'), ...(all.length ? groups.filter(g => g[1].length).flatMap(([name, list]) => [h('h2', {}, name), ...list.sort((a, b) => (a.due ?? '').localeCompare(b.due ?? '')).map(taskRow)]) : [h('p', { cls: 'muted' }, 'No open tasks. Write “- [ ] something” on a page to add one, with a date like @2027-01-31 if it is due.')])));
+  tasksEl.replaceChildren(h('div', {}, h('h1', {}, 'Tasks'), ...(all.length ? groups.filter(g => g[1].length).flatMap(([name, list]) => [h('h2', {}, name), ...list.sort((a, b) => (a.due ?? '').localeCompare(b.due ?? '')).map(taskRow)]) : [h('p', { cls: 'muted' }, 'No open tasks. Write “- [ ] something” on a page to add one, with a date like @2027-01-31 or @2027-01-31 14:30 if it is due, and @every week if it comes back.')])));
+}
+/** Make a note with a view, or put a view into the open one. */
+function viewMenu(at: HTMLElement, here: boolean) {
+  const folder = cur && screen === 'note' ? folderOf(cur.path) : '', own = folder && folder !== JOURNAL && !(folder + '/').startsWith(FOLDER) ? folder : '';
+  menu(at, ([['table', 'Table', 'table'], ['kanban', 'Board', 'views'], ['calendar', 'Calendar', 'calendar'], ['cards', 'Cards', 'card']] as const).map(([type, name, icon]) => ({ label: `${name} of ${own ? `the notes in ${own}` : 'all notes'}`, icon, run: run(async () => {
+    const md = newBase({ folder: own, type, name, status: type !== 'calendar' });
+    if (here) { addText(md); if (!reading && !visualOn()) setReading(true); } else { await make(`${own ? own + '/' : ''}${name}`, { md: md + '\n', board: emptyBoard(), unique: true }); if (mode === 'canvas') setMode('page'); setReading(true); }
+  }) })));
 }
 function taskRow(t: Task) {
   const text = render(t.text), box = h('input', { type: 'checkbox', 'aria-label': t.text, onchange: run(async () => {
-    await flush();
-    const n = await api.read(t.path), next = toggleTask(n.md, t.n);
-    await api.save(t.path, n.rev, next);
-    if (cur?.path === t.path) { const d = await api.read(t.path); cur.md = d.md; cur.rev = d.rev; editor.load(d.md); board.setDoc(d.md); }
-    await refresh(); await drawTasks();
+    await editNote(t.path, md => toggleTask(md, t.n)); await drawTasks();
   }) });
-  return h('div', { cls: 'task-row' }, box, text, t.due && h('time', {}, t.due), h('button', { type: 'button', cls: 'txt', onclick: () => run(openNote)(t.path) }, baseName(t.path)));
+  return h('div', { cls: 'task-row' }, box, text, t.repeat && h('small', { cls: 'muted' }, t.repeat), t.due && h('time', {}, t.due + (t.time ? ' ' + t.time : '')), h('button', { type: 'button', cls: 'txt', onclick: () => run(openNote)(t.path) }, baseName(t.path)));
 }
+const reminders = new Reminders({ tasks: () => api.tasks(), open: p => { if (info(p)) run(openNote)(p); }, secret: () => index.encrypted, ready: () => !locked && !!index.vault });
 // ---- marked -------------------------------------------------------------------------------
 const markedEl = h('section', { cls: 'tasks', 'aria-label': 'Marked' });
 let markedOnly = '';
@@ -742,7 +808,8 @@ const openCommands = run(async () => {
   const all: { label: string; hint?: string; run: () => void }[] = [
     ...plugins.commands(), ...ACTIONS.filter(a => goes[a.id] && a.id !== 'commands' && (a.id !== 'lock' || index.encrypted)).map(a => ({ label: a.label, hint: keys.get(a.id), run: goes[a.id]! })),
     ...templates().map(t => ({ label: `New note from “${baseName(t.path)}”`, hint: 'Template', run: run(() => fromTemplate(t.path)) })),
-    ...(cur ? [{ label: 'Insert a template', run: run(insertTemplate) }, { label: 'Save this note as a template', run: run(saveTemplate) }, { label: 'Version history', run: run(versions) }, { label: 'Read aloud, or stop', run: readAloud }, { label: 'Replay the drawing', run: () => { if (mode === 'page') setMode('canvas'); setTimeout(() => board.replay(), 60); } }] : []),
+    { label: 'New table, board or calendar of notes', run: () => viewMenu(head, false) },
+    ...(cur ? [{ label: 'Properties of this note', run: openProps }, { label: 'Copy a link to this paragraph', run: run(copyBlockLink) }, { label: 'Insert a table, board or calendar of notes', run: () => viewMenu(head, true) }, { label: 'Insert a template', run: run(insertTemplate) }, { label: 'Save this note as a template', run: run(saveTemplate) }, { label: 'Version history', run: run(versions) }, { label: 'Read aloud, or stop', run: readAloud }, { label: 'Replay the drawing', run: () => { if (mode === 'page') setMode('canvas'); setTimeout(() => board.replay(), 60); } }] : []),
     { label: 'Switch between the plain and the dense style', run: () => { localStorage.setItem('inkmap.look', document.documentElement.dataset.look === 'dense' ? 'plain' : 'dense'); rethemed(); layout(); } },
     { label: 'Import from OneNote, Word or the web', run: importMenu },
     ...(cur?.path.startsWith(FOLDER) ? [{ label: 'Use this template for new notes in…', run: run(assignTemplate) }] : []),
@@ -796,6 +863,7 @@ const hooks: SettingsHooks = {
     if (cur) named(cur.path);
   },
   look: v => { if (v) { localStorage.setItem('inkmap.look', v); rethemed(); layout(); } return document.documentElement.dataset.look!; },
+  remind: { get on() { return reminders.on; }, get blocked() { return reminders.blocked; }, set: v => reminders.set(v) },
   shelf: () => shelf, setShelf: async o => { await setShelf(o); },
   replugged: () => plugins.start(), retrained: () => talk.restart(),
   keys, rekeyed: () => { board.relabel(); readBtn.title = 'Edit or read' + keys.hint('page'); },
@@ -845,7 +913,7 @@ const side = h('aside', { cls: 'side', 'aria-label': 'Sidebar' },
   h('div', { cls: 'brand' }, h('img', { src: '/icon.svg', alt: '', width: '26', height: '26' }), h('b', {}, 'InkMap'), iconBtn('theme', 'Light or dark', () => { localStorage.setItem('inkmap.theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); rethemed(); })),
   h('div', { cls: 'nav-row' }, h('button', { type: 'button', cls: 'nav new', onclick: () => newNote() }, icon('plus'), 'New note'), iconBtn('template', 'New from a template', e => newMenu(e.currentTarget as HTMLElement))),
   mapBtn, h('div', { cls: 'nav-row' }, h('button', { type: 'button', cls: 'nav', onclick: () => journal() }, icon('journal'), 'Today'), calBtn), h('div', { cls: 'nav-row' }, tasksBtn, markedBtn), aiBtn,
-  h('div', { cls: 'search-row' }, h('div', { cls: 'search' }, icon('search'), search), iconBtn('replace', 'Find and replace in all notes', () => openReplace({ find: search.value.trim() }))), clashBtn, tree, tags,
+  h('div', { cls: 'search-row' }, h('div', { cls: 'search' }, icon('search'), search), iconBtn('filter', 'Filters and saved searches', e => filterMenu(e.currentTarget as HTMLElement)), iconBtn('replace', 'Find and replace in all notes', () => openReplace({ find: search.value.trim() }))), clashBtn, tree, tags,
   h('div', { cls: 'foot' }, iconBtn('command', 'All commands' + keys.hint('commands'), () => openCommands()), iconBtn('gear', 'Settings: handwriting, encryption, sync, assistant, plugins, shortcuts', () => openSettings()), iconBtn('sync', 'Sync now', run(async () => { if ((await api.status()).sync) await syncNow(hooks); else openSettings(); })), iconBtn('trash', 'Trash', () => openTrash())));
 function showSide(v: boolean) { document.body.classList.toggle('side-off', !v); localStorage.setItem('inkmap.side', v ? '1' : '0'); }
 
@@ -858,6 +926,12 @@ function row(path: string, depth = 0, snippet = '') {
   if (n?.locked) b.append(icon('lock')); if (n?.sound && !snippet) b.append(icon('mic'));
   if (n?.tasks && !snippet) b.append(h('em', { title: 'Tasks done' }, `${n.done}/${n.tasks}`));
   return b;
+}
+/** Search for this now. */
+const searchFor = (q: string) => { search.value = q; search.dispatchEvent(new Event('input')); };
+const saveSearch = run(async () => { const q = search.value.trim(), name = q && await ask({ title: 'Save this search', value: q, ok: 'Save' }); if (name) { await setShelf({ searches: [...shelf.searches.filter(s => s.name !== name), { name, q }] }); drawSide(); } });
+function filterMenu(at: HTMLElement) {
+  menu(at, [...(search.value.trim() ? [{ label: 'Save this search', icon: 'star', run: saveSearch }] : []), ...FILTERS.map(([f, about]) => ({ label: `${f} — ${about}`, run: () => { const s = search.value.trim(), v = (s ? s + ' ' : '') + f; search.focus(); searchFor(v); const i = v.lastIndexOf('words') > 0 && f.startsWith('"') ? v.length - f.length + 1 : f.startsWith('[') ? v.length - f.length + 1 : v.length; search.setSelectionRange(i, f.startsWith('"') || f.startsWith('[') ? v.length - 1 : v.length); } }))]);
 }
 function rowMenu(at: HTMLElement, p: string) {
   const note = !!info(p), folder = index.notes.some(n => n.path.startsWith(p + '/')), dir = folderOf(p);
@@ -894,6 +968,7 @@ function drawSide() {
     const out: HTMLElement[] = [];
     const pins = shelf.pins.filter(info);
     if (pins.length) out.push(h('p', { cls: 'tree-head' }, 'Favourites'), ...pins.map(p => row(p)), h('p', { cls: 'tree-head' }, 'Notes'));
+    if (shelf.searches.length) out.splice(0, 0, h('p', { cls: 'tree-head' }, 'Saved searches'), ...shelf.searches.map(s => h('div', { cls: 'folder saved' }, h('button', { type: 'button', cls: 'note', title: s.q, onclick: () => searchFor(s.q) }, h('span', {}, s.name)), iconBtn('close', `Remove the saved search ${s.name}`, run(async () => { await setShelf({ searches: shelf.searches.filter(x => x !== s) }); drawSide(); })))), ...(pins.length ? [] : [h('p', { cls: 'tree-head' }, 'Notes')]));
     const byPath = new Map(index.notes.map(n => [n.path, n])), kids = new Map<string, Set<string>>();
     // Notebooks and notes with the same name become one entry: a note with subpages.
     for (const n of index.notes) { const parts = n.path.split('/'); for (let i = 0; i < parts.length; i++) { const dir = parts.slice(0, i).join('/'); if (!kids.has(dir)) kids.set(dir, new Set()); kids.get(dir)!.add(parts.slice(0, i + 1).join('/')); } }
@@ -930,7 +1005,7 @@ function drawSide() {
 }
 function drawPanel() {
   if (!cur || !panelOpen) return;
-  const me = cur.path, back = index.notes.filter(n => n.path !== me && n.links.some(l => resolveLink(l, paths(), n.path) === me)), out = info(me)?.links ?? [];
+  const me = cur.path, back = index.notes.filter(n => n.path !== me && n.links.some(l => resolveNote(l, index.notes, n.path) === me)), out = info(me)?.links ?? [];
   const link = (label: string, sub: string, missing: boolean, go: () => void) => h('button', { type: 'button', cls: missing ? 'missing' : '', onclick: go }, h('span', {}, label), sub && h('small', {}, sub));
   const heads = headings(cur.md);
   panel.replaceChildren(...(heads.length ? [h('h2', {}, 'On this page'), ...heads.map(x => { const b = link(x.text, '', false, () => goLine(x.line, x.text)); b.style.paddingLeft = `${10 + (x.level - 1) * 12}px`; return b; })] : []),
@@ -938,12 +1013,29 @@ function drawPanel() {
     h('h2', {}, 'Links to'), ...(out.length ? out.map(l => link(baseName(l), resolve(l) ? '' : 'Not created yet', !resolve(l), () => openTarget(l))) : [h('p', { cls: 'muted' }, 'Type [[ on the page, or select ink and choose Link.')]));
 }
 
+// ---- a look at a linked note ----
+let peekTimer = 0, peekEl: HTMLElement | null = null;
+const unpeek = () => { clearTimeout(peekTimer); peekEl?.remove(); peekEl = null; };
+document.addEventListener('mouseover', e => {
+  const a = (e.target as HTMLElement).closest?.<HTMLElement>('.md a.wiki[data-note]'), p = a?.dataset.note && resolve(a.dataset.note);
+  if (peekEl?.contains(e.target as Node)) { clearTimeout(peekTimer); return; }
+  if (!a || !p || p === cur?.path || info(p)?.locked) { if (peekEl) { clearTimeout(peekTimer); peekTimer = window.setTimeout(unpeek, 250); } else clearTimeout(peekTimer); return; }
+  clearTimeout(peekTimer);
+  peekTimer = window.setTimeout(() => void (async () => {
+    const n = await api.read(p), text = pageText(n.md).trim(), pic = n.board.items.length ? await thumb(p, 320, 150).catch(() => null) : null;
+    if (!a.isConnected || !a.matches(':hover')) return;
+    unpeek(); const box = peekEl = h('div', { cls: 'peek' }, h('b', {}, baseName(p)), pic, text ? render(text.slice(0, 1500)) : !pic && h('p', { cls: 'muted' }, 'This note is empty.')); document.body.append(box);
+    const r = a.getBoundingClientRect(), b = box.getBoundingClientRect(); box.style.left = `${Math.max(8, Math.min(r.left, innerWidth - b.width - 8))}px`; box.style.top = `${r.bottom + b.height + 8 > innerHeight ? Math.max(8, r.top - b.height - 6) : r.bottom + 6}px`;
+  })().catch(() => {}), 450);
+});
+for (const t of ['pointerdown', 'keydown', 'wheel']) addEventListener(t, e => { if (!peekEl?.contains(e.target as Node)) unpeek(); }, { capture: true, passive: true });
+
 // ---- shell ------------------------------------------------------------------------
 const recBtn = iconBtn('mic', 'Record sound, or play it' + keys.hint('record'), e => sound.choose(e.currentTarget as HTMLElement));
 const linksBtn = iconBtn('links', 'Links and backlinks', () => { panelOpen = !panelOpen; localStorage.setItem('inkmap.panel', panelOpen ? '1' : '0'); layout(); drawPanel(); });
 const blank = h('div', { cls: 'blank' }, h('p', {}, 'No note is open.'), h('button', { type: 'button', cls: 'primary', onclick: () => newNote('') }, 'New note'));
 const head = h('header', { cls: 'head' }, iconBtn('menu', 'Show or hide the sidebar', () => showSide(document.body.classList.contains('side-off'))),
-  h('div', { cls: 'names' }, crumb, title, days), tagRow, status, recBtn, readBtn, seg, linksBtn, iconBtn('more', 'Note actions', e => noteMenu(e.currentTarget as HTMLElement)));
+  h('div', { cls: 'names' }, crumb, title, days), tagRow, status, h('span', { cls: 'break' }), recBtn, readBtn, seg, linksBtn, iconBtn('more', 'Note actions', e => noteMenu(e.currentTarget as HTMLElement)));
 const mainEl = h('main', {}, page, board.el, map.el, tasksEl, markedEl, journalView.el, blank, panel, plugins.el, talk.el);
 document.getElementById('app')!.append(side, h('div', { cls: 'work' }, head, mainEl, sound.el), sound.pill, speech.bar);
 function layout() {

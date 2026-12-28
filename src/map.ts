@@ -1,6 +1,6 @@
 import { iconBtn } from './dom.ts';
 import { h } from './dom.ts';
-import { baseName, folderOf, resolveLink } from './links.ts';
+import { baseName, folderOf, resolveNote } from './links.ts';
 import { INKS, inkColor } from './render.ts';
 import type { MapLayout, NoteInfo } from './types.ts';
 
@@ -59,7 +59,7 @@ export class MapView {
   private persist() { this.o.save(Object.fromEntries([...this.nodes].filter(([, n]) => n.pin).map(([k, n]) => [k, [Math.round(n.x), Math.round(n.y)]]))); }
 
   show(notes: NoteInfo[], layout: MapLayout, current: string) {
-    const old = this.nodes, paths = notes.map(n => n.path);
+    const old = this.nodes;
     this.current = current; this.nodes = new Map();
     notes.forEach((n, i) => {
       const was = old.get(n.path), at = layout[n.path], a = i * 2.4, r = 130 * Math.sqrt(i + 0.5);
@@ -67,7 +67,7 @@ export class MapView {
     });
     const seen = new Set<string>(); this.edges = [];
     for (const n of notes) for (const l of n.links) {
-      const to = resolveLink(l, paths, n.path), k = [n.path, to].sort().join('\n');
+      const to = resolveNote(l, notes, n.path), k = [n.path, to].sort().join('\n');
       if (!to || to === n.path || seen.has(k)) continue;
       seen.add(k); this.edges.push([this.nodes.get(n.path)!, this.nodes.get(to)!]);
     }

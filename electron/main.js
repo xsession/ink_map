@@ -47,7 +47,7 @@ function open(url) {
   page.setWindowOpenHandler(({ url }) => { outside(url); return { action: 'deny' }; });
   page.on('will-navigate', (e, to) => { if (new URL(to).origin !== home) { e.preventDefault(); outside(to); } });
   // Only InkMap's own page may record sound or fill the screen, not a plugin's frame.
-  const may = (what, from, main) => main && from === home && ['media', 'fullscreen', 'clipboard-sanitized-write'].includes(what);
+  const may = (what, from, main) => main && from === home && ['media', 'fullscreen', 'clipboard-sanitized-write', 'notifications'].includes(what);
   const origin = u => { try { return new URL(u).origin; } catch { return ''; } };
   session.defaultSession.setPermissionRequestHandler((_, what, done, d) => done(may(what, origin(d.requestingUrl), d.isMainFrame) && !d.mediaTypes?.includes('video')));
   session.defaultSession.setPermissionCheckHandler((_, what, from, d) => may(what, origin(from), d.isMainFrame) && d.mediaType !== 'video');

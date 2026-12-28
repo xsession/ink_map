@@ -65,6 +65,7 @@ export interface SettingsHooks {
   replugged(): Promise<void>;
   /** The style of the window; with a value it is changed. */
   look(v?: string): string;
+  remind: { on: boolean; blocked: string; set(v: boolean): Promise<void> };
   shelf(): Shelf;
   setShelf(o: Partial<Shelf>): Promise<void>;
   /** The assistant's model was changed. */
@@ -102,6 +103,8 @@ export async function settings(k: SettingsHooks, at = '') {
       h('section', { cls: 'ai-set' }, h('h3', {}, 'Assistant'), ...assistant()),
       h('section', {}, h('h3', {}, 'Plugins'), ...plugins()),
       h('section', {}, h('h3', {}, 'Shortcuts'), ...shortcuts()),
+      h('section', {}, h('h3', {}, 'Reminders'), h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: k.remind.on, onchange: (e: Event) => { void k.remind.set((e.target as HTMLInputElement).checked).then(draw); } }), 'Remind me of tasks when they are due'),
+        h('p', { cls: 'muted' }, 'Write “@2027-01-31 14:30” in a task; without a time you are reminded at 9:00. InkMap must be open, in the background is enough.'), k.remind.on && k.remind.blocked && h('p', { cls: 'error' }, k.remind.blocked)),
       h('section', {}, h('h3', {}, 'Markers'), ...markers()),
       h('section', {}, h('h3', {}, 'Web clipper'), ...clipper()),
       h('section', { cls: 'backup-set' }, h('h3', {}, 'Vault folder and backups'), h('p', {}, s.vault), ...backups()));

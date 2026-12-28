@@ -70,6 +70,12 @@ export function resolveLink(target: string, paths: Iterable<string>, from = ''):
     Number(folderOf(b) === dir) - Number(folderOf(a) === dir) || a.length - b.length || a.localeCompare(b))[0] ?? null;
 }
 
+/** Resolve a link, also by the other names notes give themselves. */
+export function resolveNote(target: string, notes: Iterable<{ path: string; aliases?: string[] }>, from = ''): string | null {
+  const all = [...notes], hit = resolveLink(target, all.map(n => n.path), from), want = target.trim().toLowerCase();
+  return hit ?? (want ? all.find(n => n.aliases?.some(a => a.toLowerCase() === want))?.path ?? null : null);
+}
+
 /** Replace link targets; `map` returns the new target or null to leave it. */
 export function rewriteLinks(md: string, map: (target: string) => string | null): string {
   return md.replace(wiki(), (all, code, bang, target, hash = '', alias = '') => {
@@ -115,20 +121,45 @@ export function boardText(b: Board): string {
 
 // Shared with the page view so that task numbers agree everywhere.
 const TASK = () => /(```[\s\S]*?(?:```|(?![\s\S])))|^([^\S\n]*(?:>[^\S\n]*)*(?:[-*+]|\d+[.)])[^\S\n]+\[)([ xX])(\][^\S\n]+)(.*)/gm;
-/** Tasks in order. A date written as @2026-12-31 is the due date. */
+// InkMap writes @2027-01-31 14:30 and @every week. The signs are those of Obsidian's Tasks plugin.
+const DUE = /(?:^|\s)(?:@|📅\s*)(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?(?![\d-])/u;
+const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const EVERY = new RegExp(`(?:^|\\s)(?:@|🔁\\s*)(every\\s+(?:(?:\\d+\\s+)?(?:day|weekday|week|month|year)s?|${DAYS.join('|')})(?:\\s+when\\s+done)?)(?![\\p{L}\\p{N}])`, 'iu');
+/** Tasks in order. */
 export function parseTasks(md: string, path = ''): Task[] {
   const out: Task[] = [];
   for (const m of md.matchAll(TASK())) {
     if (m[1] !== undefined) continue;
-    const due = /(?:^|\s)@(\d{4}-\d{2}-\d{2})\b/.exec(m[5]);
-    out.push({ path, n: out.length, text: m[5].replace(due?.[0] ?? '\0', '').trim(), done: m[3] !== ' ', ...(due && { due: due[1] }) });
+    const due = DUE.exec(m[5]), again = EVERY.exec(m[5]);
+    out.push({ path, n: out.length, text: m[5].replace(due?.[0] ?? '\0', '').replace(again?.[0] ?? '\0', '').trim(), done: m[3] !== ' ', ...(due && { due: due[1] }), ...(due?.[2] && { time: due[2] }), ...(due && again && { repeat: again[1].toLowerCase().replace(/\s+/g, ' ') }) });
   }
   return out;
 }
+const iso = (d: Date) => `${String(d.getFullYear()).padStart(4, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+/** The next day of a repeating task: after `due`, and not in the past. */
+export function nextDue(repeat: string, due: string, today: string): string {
+  const m = /^every (?:(\d+) )?(\w+?)s?( when done)?$/.exec(repeat)!, whenDone = !!m[3], [y, mo, d] = (whenDone ? today : due).split('-').map(Number), step = Math.max(1, Number(m[1] ?? 1)), unit = m[2], named = DAYS.findIndex(x => x === unit || x === unit + 's');
+  for (let k = 1; k < 40000; k++) {
+    // The last day of a short month stands in for a day it does not have.
+    const months = unit === 'month' ? k * step : unit === 'year' ? 12 * k * step : 0;
+    const at = months ? new Date(y, mo - 1 + months, Math.min(d, new Date(y, mo + months, 0).getDate())) : new Date(y, mo - 1, d + (unit === 'day' ? k * step : unit === 'week' ? 7 * k * step : k));
+    if (unit === 'weekday' && at.getDay() % 6 === 0) continue;
+    if (named >= 0 && at.getDay() !== named) continue;
+    if (iso(at) >= today) return iso(at);
+  }
+  return today;
+}
+/** Tick a task given its line without the list sign: a repeating one leaves an open copy for next time before it. */
+const ticked = (head: string, tail: string, text: string, today: string) => {
+  const due = DUE.exec(text), again = EVERY.exec(text), done = `${head}x${tail}${text}`;
+  if (!due || !again) return done;
+  const next = nextDue(again[1].toLowerCase().replace(/\s+/g, ' '), due[1], today);
+  return `${head} ${tail}${text.replace(due[0], due[0].replace(due[1], next))}\n${done}`;
+};
 /** Flip the nth task. */
-export function toggleTask(md: string, n: number): string {
+export function toggleTask(md: string, n: number, today = iso(new Date())): string {
   let at = -1;
-  return md.replace(TASK(), (all, code, head, mark, tail, text) => (code !== undefined || ++at !== n ? all : head + (mark === ' ' ? 'x' : ' ') + tail + text));
+  return md.replace(TASK(), (all, code, head, mark, tail, text) => (code !== undefined || ++at !== n ? all : mark === ' ' ? ticked(head, tail, text, today) : `${head} ${tail}${text}`));
 }
 
 /** Markers in the order of their shortcuts, Alt+1 to Alt+9. A paragraph is marked by starting with one. */

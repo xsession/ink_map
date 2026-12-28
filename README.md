@@ -85,6 +85,44 @@ you trust.
 - **Today** opens the note of the day. The calendar beside it shows each day as a picture of its note, with the number of
   tasks due. Click a week number for a weekly note.
 
+### Properties and views
+
+- **Properties** are named values at the top of a note, such as `status`, `due` or `rating`. Add them under *Properties…* in the
+  note menu; click a name to rename it or to choose its kind (text, number, checkbox, date, list). They are stored as YAML, and
+  changing one leaves the rest of the file as it is. `aliases` gives a note more names that links and Ctrl+K find.
+- **Views** show notes as a table, a board, a calendar, cards or a list: *Insert a table, board or calendar of notes…* in the
+  note menu. Click a cell to change that note, or drag a card to another column or day. The buttons on a view choose its filter,
+  fields and order.
+- A view is a block of text named `base`, written as in Obsidian Bases. The layouts `kanban` and `calendar` are InkMap's own. What
+  InkMap does not know, it names in a message instead of leaving it out. Separate `.base` files are not read.
+
+### Search filters
+
+The button beside the search field lists the filters and saves a search to the sidebar. Filters can be combined:
+
+| Filter | Finds notes |
+| --- | --- |
+| `#work`, `in:Projects`, `name:roof` | with a tag, in a notebook, by name |
+| `has:ink` | with drawings; also `sound`, `picture`, `pdf`, `file`, `task`, `link` |
+| `task:open`, `due:7d`, `due:overdue` | with open tasks, or tasks due soon or late |
+| `changed:7d`, `changed:>2026-12-01` | changed lately |
+| `[status:done]`, `[rating:>3]`, `[status]` | with a property |
+| `"exact words"`, `-word`, `OR` | with a phrase, without a word, one or the other |
+
+### Tasks and reminders
+
+- `- [ ] pay rent @2027-01-31 14:30 @every month` is due at that time and comes back. When you tick it, an open copy with the next
+  date appears above it. Also `@every 2 weeks`, `@every monday`, `@every weekday` and `@every week when done`.
+- Settings → Reminders shows a message when a task is due. InkMap must be open, in the background is enough.
+
+### More for the page
+
+- `> [!warning] Title` starts a coloured box. `[!tip]-` starts it folded, `[!tip]+` unfolded.
+- `[^1]` in the text and `[^1]: Explanation` on a line of its own make a footnote.
+- A code block named `mermaid` is drawn as a diagram.
+- `[[Note#^id]]` leads to a single paragraph. *Copy a link to this paragraph* in the list of commands makes one.
+- Rest the pointer on a link to see the note behind it.
+
 ### Visual editor
 
 While editing a page, *Visual* switches between Markdown and an editor that shows the page as it will look. The file stays
@@ -191,7 +229,9 @@ handwriting model are in `~/.local/share/inkmap`.
 - Handwriting recognition makes mistakes, more so with joined-up writing. Its makers report
   61% on English handwriting; there is no published figure for Hungarian.
 - Password-protected PDFs have to be saved without the password first.
-- No reminders or layers. Recordings are not turned into text. Obsidian plugins do not work.
+- Reminders need an open InkMap; nothing arrives while it is closed.
+- Ticking a repeating task in the visual editor does not add the next one. Tick it on the page or in the task list.
+- No layers. Recordings are not turned into text. Obsidian plugins do not work.
 
 ## Develop
 

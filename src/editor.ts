@@ -7,7 +7,7 @@ import { Decoration, drawSelection, EditorView, keymap, MatchDecorator, placehol
 import { tags as t } from '@lezer/highlight';
 
 import { answer } from './calc.ts';
-import { markLine } from './links.ts';
+import { markLine, toggleTask } from './links.ts';
 
 interface Opts {
   /** Turn pasted rich text into Markdown. */
@@ -37,7 +37,7 @@ class Tick extends WidgetType {
   eq(o: Tick) { return o.on === this.on; }
   toDOM(v: EditorView) {
     const b = document.createElement('input'); b.type = 'checkbox'; b.checked = this.on; b.className = 'cm-tick'; b.setAttribute('aria-label', 'Done');
-    b.onmousedown = e => { e.preventDefault(); const at = v.posAtDOM(b); v.dispatch({ changes: { from: at + 1, to: at + 2, insert: this.on ? ' ' : 'x' } }); };
+    b.onmousedown = e => { e.preventDefault(); const l = v.state.doc.lineAt(v.posAtDOM(b)), next = toggleTask(l.text, 0); if (next !== l.text) v.dispatch({ changes: { from: l.from, to: l.to, insert: next } }); };
     return b;
   }
   ignoreEvent() { return true; }

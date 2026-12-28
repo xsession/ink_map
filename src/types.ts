@@ -50,6 +50,8 @@ export interface Board { version: 1; paper: Paper; items: Item[]; docHidden?: bo
   tint?: string }
 export interface Box { x: number; y: number; w: number; h: number }
 
+export type PropValue = string | number | boolean | null | (string | number | boolean)[];
+export type PropKind = 'text' | 'number' | 'checkbox' | 'date' | 'datetime' | 'list';
 export interface Rev { md: string; ink: string }
 export interface NoteData { path: string; md: string; board: Board; rev: Rev;
   /** It has its own password. The content is empty until it is opened with that. */
@@ -60,6 +62,12 @@ export interface NoteInfo {
   /** For a template: the notebooks whose new notes start from it. */
   uses?: string[];
   locked?: true;
+  /** Named values at the top of the page. */
+  props?: Record<string, PropValue>;
+  /** Other names a link may use. */
+  aliases?: string[];
+  /** Which of picture, pdf and file it contains. */
+  holds?: string[];
   /** Pictures and PDFs whose text has not been read yet. */
   unread?: string[];
 }
@@ -71,12 +79,20 @@ export interface Replace { find: string; to: string; kind: 'text' | 'tag'; match
 /** What replacing does to one note; `sample` is the text before, at and after the first match. */
 export interface Change { path: string; count: number; sample: [string, string, string] }
 /** How the sidebar is arranged. Paths of notes and notebooks. */
-export interface Shelf { pins: string[]; order: Record<string, string[]>; colors: Record<string, string>; sort: 'name' | 'new' | 'made'; marks: [icon: string, name: string][] }
+export interface Shelf { pins: string[]; order: Record<string, string[]>; colors: Record<string, string>; sort: 'name' | 'new' | 'made'; marks: [icon: string, name: string][];
+  /** Saved searches. */
+  searches: { name: string; q: string }[];
+  /** Kinds chosen for properties. */
+  kinds: Record<string, PropKind> }
 /** A marked paragraph, card or drawing. `line` is its line on the page, `item` its id on the canvas. */
 export interface Marked { path: string; icon: string; text: string; line?: number; item?: string }
 /** A recording whose window was closed before it was saved. */
 export interface Unfinished { id: string; path: string; at: number; type: string; parts: number }
-export interface Task { path: string; n: number; text: string; done: boolean; due?: string }
+export interface Task { path: string; n: number; text: string; done: boolean; due?: string;
+  /** Time of day it is due, as 14:30. */
+  time?: string;
+  /** How it comes back, such as `every 2 weeks`. */
+  repeat?: string }
 export interface Version { at: number }
 export interface Trashed { at: number; path: string }
 export interface SyncState { url: string; user: string; auto: boolean; last?: number; error?: string; running: boolean }

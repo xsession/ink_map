@@ -1,6 +1,7 @@
 import DOMPurify from 'dompurify';
 import { Marked, type Token, type Tokens } from 'marked';
 import temml from 'temml';
+import { icon } from './dom.ts';
 import { FRONT, isImage, pageText } from './links.ts';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -18,6 +19,16 @@ md.use({
     tokenizer(s: string) { const m = /^\$\$([\s\S]+?)\$\$[^\S\n]*(?:\n|$)/.exec(s); return m ? { type: 'mathBlock', raw: m[0], tex: m[1].trim() } : undefined; },
     renderer: (t: Tokens.Generic) => `<p>${math(t.tex, true)}</p>`,
   }, {
+    name: 'footnote', level: 'block',
+    start: (s: string) => { const m = /(?:^|\n)\[\^[^\]\s]+\]:/.exec(s); return m ? m.index + (m[0][0] === '\n' ? 1 : 0) : undefined; },
+    tokenizer(this: { lexer: { blockTokens(s: string, t: Token[]): Token[] } }, s: string) { const m = /^\[\^([^\]\s]+)\]:[^\S\n]*([^\n]*(?:\n(?:[^\S\n]*\n)*(?:\t| {2,})[^\n]*\S[^\n]*)*)(?:\n|$)/.exec(s); return m ? { type: 'footnote', raw: m[0], id: m[1], tokens: this.lexer.blockTokens(m[2].replace(/^(?:\t| {2,4})/gm, ''), []) } : undefined; },
+    renderer(this: { parser: { parse(t: Token[]): string } }, t: Tokens.Generic) { return `<div class="fn-def" data-fn="${esc(t.id)}">${this.parser.parse(t.tokens ?? [])}</div>`; },
+  }, {
+    name: 'footref', level: 'inline',
+    start: (s: string) => { const i = s.indexOf('[^'); return i < 0 ? undefined : i; },
+    tokenizer(s: string) { const m = /^\[\^([^\]\s]+)\]/.exec(s); return m ? { type: 'footref', raw: m[0], id: m[1] } : undefined; },
+    renderer: (t: Tokens.Generic) => `<sup class="fn" data-fn="${esc(t.id)}">${esc(t.raw)}</sup>`,
+  }, {
     name: 'math', level: 'inline',
     start: (s: string) => { const i = s.indexOf('$'); return i < 0 ? undefined : i; },
     // "$5 and $6" is money: no space inside the signs and no digit after them.
@@ -28,7 +39,7 @@ md.use({
     start: (s: string) => { const i = s.search(/!?\[\[/); return i < 0 ? undefined : i; },
     tokenizer(s: string) {
       const m = /^(!?)\[\[([^[\]|#\n]*)(#[^[\]|\n]*)?(?:\|([^[\]\n]*))?\]\]/.exec(s);
-      return m && (m[2].trim() || (m[3] && !m[1])) ? { type: 'wiki', raw: m[0], embed: !!m[1], target: m[2].trim(), head: m[3]?.slice(1).trim() ?? '', text: m[4] || (m[2].trim() ? m[2].trim() + (m[3] ?? '') : m[3].slice(1)) } : undefined;
+      return m && (m[2].trim() || (m[3] && !m[1])) ? { type: 'wiki', raw: m[0], embed: !!m[1], target: m[2].trim(), head: m[3]?.slice(1).trim() ?? '', text: m[4] || (m[2].trim() ? m[2].trim() + (m[3]?.startsWith('#^') ? '' : m[3] ?? '') : m[3].slice(1)) } : undefined;
     },
     renderer: (t: Tokens.Generic) => t.embed && isImage(t.target) ? `<img src="${esc(t.target)}" alt="">`
       : t.embed ? `<span class="embed" data-embed="${esc(t.target)}"></span>` : `<a href="#" class="wiki" data-note="${esc(t.target)}" data-head="${esc(t.head)}">${esc(t.text)}</a>`,
@@ -82,16 +93,58 @@ export interface RenderHooks {
   table?(n: number): void;
   /** A picture for a code block with this name, or null to show the code. */
   block?(lang: string, code: string): Promise<HTMLElement> | null;
+  /** A table, board or calendar over notes; `n` counts such blocks. */
+  base?(code: string, n: number): HTMLElement;
   /** Let headings fold what is under them; remembers by heading text. */
   folded?: Set<string>;
   /** Text nobody has looked at yet, such as a model's answer: nothing in it may load anything. */
   closed?: boolean;
 }
 
+const COLOURS: Record<string, string> = { note: 'blue', info: 'blue', todo: 'blue', abstract: 'blue', summary: 'blue', tldr: 'blue', tip: 'green', hint: 'green', important: 'violet', success: 'green', check: 'green', done: 'green', question: 'orange', help: 'orange', faq: 'orange', warning: 'orange', caution: 'orange', attention: 'orange', danger: 'red', error: 'red', bug: 'red', failure: 'red', fail: 'red', missing: 'red', example: 'violet', quote: 'ink', cite: 'ink' };
+const SIGNS: Record<string, string> = { blue: 'note', green: 'star', orange: 'warn', red: 'warn', violet: 'list', ink: 'text' };
+/** `> [!note] Title` becomes a coloured box; with - or + after the bracket it folds. */
+function callouts(el: HTMLElement) {
+  for (const q of [...el.querySelectorAll('blockquote')].reverse()) {
+    const p = q.firstElementChild, first = p?.firstChild, m = p?.tagName === 'P' && first?.nodeType === 3 ? /^\[!([\p{L}\p{N}_-]+)\]([+-]?)[^\S\n]*/u.exec(first.textContent!) : null;
+    if (!p || !first || !m) continue;
+    const kind = m[1].toLowerCase(), colour = COLOURS[kind] ?? 'blue', box = document.createElement(m[2] ? 'details' : 'div'), title = document.createElement(m[2] ? 'summary' : 'div');
+    if (m[2] === '+') box.setAttribute('open', '');
+    first.textContent = first.textContent!.slice(m[0].length);
+    title.append(icon(SIGNS[colour])); const text = document.createElement('span');
+    while (p.firstChild && p.firstChild.nodeName !== 'BR') text.append(p.firstChild);
+    p.firstChild?.remove(); if (!p.textContent!.trim() && !p.children.length) p.remove();
+    if (!text.textContent!.trim() && !text.children.length) text.textContent = kind[0].toUpperCase() + kind.slice(1);
+    title.className = 'callout-title'; title.append(text); box.className = 'callout'; box.dataset.kind = kind; box.style.setProperty('--tint', `var(--c-${colour})`);
+    box.append(title, ...q.childNodes); q.replaceWith(box);
+  }
+}
+/** Number the footnotes in the order they are mentioned and collect them at the end. */
+function footnotes(el: HTMLElement) {
+  const defs = new Map<string, HTMLElement>(); for (const d of el.querySelectorAll<HTMLElement>('.fn-def')) { d.remove(); if (!defs.has(d.dataset.fn!)) defs.set(d.dataset.fn!, d); }
+  if (!defs.size) return;
+  const list = document.createElement('ol'), at = new Map<string, HTMLElement>(); list.className = 'footnotes';
+  const jump = (to: HTMLElement) => (e: Event) => { e.preventDefault(); to.scrollIntoView({ block: 'center' }); to.classList.add('flash'); setTimeout(() => to.classList.remove('flash'), 1800); };
+  const item = (id: string, from?: HTMLElement) => { const li = document.createElement('li'); li.append(...defs.get(id)!.childNodes); at.set(id, li); list.append(li); if (from) { const b = document.createElement('a'); b.href = '#'; b.textContent = '↩'; b.className = 'fn-back'; b.setAttribute('aria-label', 'Back to the text'); b.onclick = jump(from); (li.lastElementChild ?? li).append(' ', b); } return li; };
+  // Footnotes may mention others, so look again after each one is added.
+  const link = (root: HTMLElement) => { for (const s of root.querySelectorAll<HTMLElement>('sup.fn')) { const id = s.dataset.fn!; if (!defs.has(id)) continue; const li = at.get(id) ?? item(id, s), a = document.createElement('a'); a.href = '#'; a.textContent = String([...list.children].indexOf(li) + 1); a.title = (li.textContent ?? '').replace(/\s*↩$/, '').trim(); a.onclick = jump(li); s.replaceChildren(a); } };
+  link(el); for (let i = 0; i < list.children.length; i++) link(list.children[i] as HTMLElement);
+  for (const id of defs.keys()) if (!at.has(id)) item(id);
+  el.append(list);
+}
+/** Hide the ids of paragraphs, such as ^a1b2, and keep them for links. */
+function blockIds(el: HTMLElement) {
+  for (const x of el.querySelectorAll<HTMLElement>('p,li,h1,h2,h3,h4,h5,h6')) for (const t of x.childNodes) {
+    if (t.nodeType !== 3 || (t.nextSibling && !/^(UL|OL|P)$/.test(t.nextSibling.nodeName))) continue;
+    const m = /(?:^|\s)\^([\p{L}\p{N}-]+)\s*$/u.exec(t.textContent!); if (m) { t.textContent = t.textContent!.slice(0, m.index); x.dataset.block = m[1]; }
+  }
+}
+
 export function renderMarkdown(src: string, k: RenderHooks): HTMLElement {
   const el = document.createElement('div');
   el.className = 'md';
   el.innerHTML = DOMPurify.sanitize(md.parse(pageText(src)) as string, { FORBID_TAGS: ['style', 'form', 'iframe', ...(k.closed ? ['img', 'picture', 'source', 'video', 'audio', 'svg'] : [])], FORBID_ATTR: ['style', 'id', ...(k.closed ? ['src', 'srcset', 'background', 'poster'] : [])] });
+  callouts(el); blockIds(el);
   for (const a of el.querySelectorAll('a')) {
     const { note, tag } = a.dataset;
     if (note !== undefined) { a.classList.toggle('missing', !!note && !k.exists(note)); a.onclick = e => { e.preventDefault(); k.open(note, a.dataset.head); }; }
@@ -109,6 +162,8 @@ export function renderMarkdown(src: string, k: RenderHooks): HTMLElement {
     void k.embed(to).then(x => { e.replaceChildren(x ?? `Missing note: ${to}`); k.resized?.(); });
     e.onclick = () => k.open(to);
   }
+  footnotes(el);
+  if (k.base) [...el.querySelectorAll<HTMLElement>('pre > code.language-base')].forEach((c, n) => c.parentElement!.replaceWith(k.base!((c.textContent ?? '').replace(/\n$/, ''), n)));
   for (const c of k.block ? el.querySelectorAll<HTMLElement>('pre > code[class*=language-]') : []) {
     const lang = /language-(\S+)/.exec(c.className)![1], pre = c.parentElement!;
     k.block!(lang, c.textContent ?? '')?.then(x => { x.addEventListener('load', () => k.resized?.()); pre.replaceWith(x); }, e => { const p = document.createElement('p'); p.className = 'error'; p.textContent = String(e.message); pre.after(p); });

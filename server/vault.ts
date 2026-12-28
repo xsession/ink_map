@@ -2,7 +2,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { bounds } from '../src/ink.ts';
-import { baseName, boardLinks, boardText, isMark, MARKS, parseLinks, parseMarks, parseTags, pageText, parseTasks, replacer, resolveLink, rewriteBoard, rewriteLinks, underTag } from '../src/links.ts';
+import { baseName, boardLinks, boardText, isMark, MARKS, parseLinks, parseMarks, parseTags, pageText, parseTasks, replacer, resolveLink, rewriteBoard, rewriteLinks, frontList } from '../src/links.ts';
+import { KINDS, propsOf } from '../src/props.ts';
+import { fold, meets, parseQuery, type Term } from '../src/query.ts';
 import { FOLDER, templateUses } from '../src/templates.ts';
 import { emptyBoard, type Board, type Change, type Clash, type Hit, type Index, type MapLayout, type Marked, type NoteData, type NoteInfo, type Replace, type Rev, type Settle, type Shelf, type Task, type Trashed, type Unfinished, type Version } from '../src/types.ts';
 import { mergeBoard } from './merge.ts';
@@ -23,10 +25,11 @@ function tidyShelf(s: Shelf): Shelf {
     pins: texts(s.pins), order: Object.fromEntries(obj(s.order).map(([k, v]) => [k, texts(v)])), colors: Object.fromEntries(obj(s.colors).filter(([, v]) => typeof v === 'string' && /^[a-z]{2,10}$/.test(v))),
     sort: ['name', 'new', 'made'].includes(s.sort) ? s.sort : 'name',
     marks: (Array.isArray(s.marks) ? s.marks : []).filter(m => Array.isArray(m) && isMark(String(m[0])) && !MARKS.some(d => d[0] === m[0])).map((m): [string, string] => [m[0], String(m[1] ?? '').slice(0, 40)]).slice(0, 40),
+    searches: (Array.isArray(s.searches) ? s.searches : []).filter(x => typeof x?.name === 'string' && typeof x.q === 'string' && x.q.trim()).map(x => ({ name: x.name.slice(0, 80), q: x.q.slice(0, 500) })).slice(0, 60),
+    kinds: Object.fromEntries(obj(s.kinds).filter(([, k]) => KINDS.some(x => x[0] === k))) as Shelf['kinds'],
   };
 }
-/** Lower-case and strip accents without changing the length, so positions still match. */
-export const fold = (s: string) => Array.from(s.normalize('NFC'), c => { const f = c.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(); return f.length === c.length ? f : c; }).join('');
+export { fold };
 
 /** True if `word` is within `max` typing errors of `term`, or starts that way. */
 function close(term: string, word: string, max: number): boolean {
@@ -427,12 +430,12 @@ export class Vault {
       const { md: file, ink } = await this.raw(id), locked = isSealed(file), md = locked ? '' : file;
       let board = emptyBoard();
       try { board = this.parseBoard(ink, id); } catch { /* still list the note; opening it reports the damage */ }
-      const body = md ?? '', typed = boardText(board), files = [...new Set(board.items.flatMap(i => (i.t === 'pdf' || i.t === 'image' ? [i.src] : [])).concat([...body.matchAll(/assets\/[0-9a-f]{16}\.(?:png|jpg|webp|gif|avif)/g)].map(m => m[0])))];
+      const body = md ?? '', props = propsOf(body), aliases = frontList(body, 'aliases'), holds = [...(board.items.some(i => i.t === 'image') || /!\[/.test(body) ? ['picture'] : []), ...(board.items.some(i => i.t === 'pdf') ? ['pdf'] : []), ...(board.items.some(i => i.t === 'file') || /(?<!!)\[[^\]]*\]\(assets\//.test(body) ? ['file'] : [])], typed = boardText(board), files = [...new Set(board.items.flatMap(i => (i.t === 'pdf' || i.t === 'image' ? [i.src] : [])).concat([...body.matchAll(/assets\/[0-9a-f]{16}\.(?:png|jpg|webp|gif|avif)/g)].map(m => m[0])))];
       const texts = await Promise.all(files.map(p => this.text(p + '.txt'))), pdfText = texts.filter(Boolean).join('\n'), unread = files.filter((_, k) => texts[k] === null);
       const written = (board.ocr ?? []).map(l => l.text).join('\n'), tasks = parseTasks(body, id);
       next.set(id, { stamp, tasks, text: `${body}\n${typed}\n${(board.audio ?? []).map(r => r.name ?? '').join('\n')}\n${pdfText}`, ink: written, info: {
         path: id, mtime, tags: parseTags(`${body}\n${typed}`), links: [...new Set([...parseLinks(body), ...boardLinks(board)])],
-        ...(locked && { locked }), ...(unread.length && { unread }), sound: board.audio?.length ?? 0, strokes: board.items.filter(i => i.t === 'stroke').length, items: board.items.length,
+        ...(locked && { locked }), ...(Object.keys(props).length && { props }), ...(aliases.length && { aliases }), ...(holds.length && { holds }), ...(unread.length && { unread }), sound: board.audio?.length ?? 0, strokes: board.items.filter(i => i.t === 'stroke').length, items: board.items.length,
         excerpt: (pageText(body).trim() || typed || written).slice(0, 280), ...(id.startsWith(FOLDER) && { uses: templateUses(body) }),
         tasks: tasks.length, done: tasks.filter(t => t.done).length } });
     }
@@ -445,17 +448,20 @@ export class Vault {
 
   /** Ignores accents. Recognised handwriting also matches with small errors. */
   async search(q: string): Promise<Hit[]> {
-    const words = fold(q).split(/\s+/).filter(Boolean), tags = words.filter(w => /^#./.test(w)).map(w => w.slice(1)), terms = words.filter(w => !/^#./.test(w));
-    if (!words.length) return [];
-    const out: (Hit & { score: number })[] = [];
+    const groups = parseQuery(q), out: (Hit & { score: number })[] = [];
+    if (!groups.length) return [];
     for (const [id, e] of await this.scan()) {
-      if (!tags.every(t => e.info.tags.some(x => underTag(fold(x), t)))) continue;
-      const title = fold(id), text = fold(e.text), ink = fold(e.ink), words = ink.split(/[^\p{L}\p{N}]+/u);
-      const inInk = (t: string) => ink.includes(t) || (t.length > 3 && words.some(w => close(t, w, t.length > 7 ? 2 : 1)));
-      if (!terms.every(t => title.includes(t) || text.includes(t) || inInk(t))) continue;
+      const title = fold(id), text = fold(e.text), ink = fold(e.ink), written = ink.split(/[^\p{L}\p{N}]+/u);
+      const inInk = (t: string) => ink.includes(t) || (t.length > 3 && written.some(w => close(t, w, t.length > 7 ? 2 : 1)));
+      const names = (t: string) => title.includes(t) || !!e.info.aliases?.some(a => fold(a).includes(t));
+      // Words to leave out must stand there exactly; a misread word should not hide a note.
+      const has = (t: Term) => (t.kind === 'text' ? ((v: string) => names(v) || text.includes(v) || (t.not ? ink.includes(v) : inInk(v)))(fold(t.value)) : meets(t, e.info, e.tasks));
+      const group = groups.find(g => g.every(t => has(t) !== t.not));
+      if (!group) continue;
+      const terms = group.filter(t => t.kind === 'text' && !t.not).map(t => fold(t.value));
       const typed = !terms.length || terms.some(t => text.includes(t)), src = typed || !e.ink ? e.text : e.ink, low = typed || !e.ink ? text : ink;
-      const at = Math.max(0, Math.min(...terms.map(t => { const i = low.indexOf(t); return i < 0 ? Infinity : i; }).concat(typed ? low.length : 0)) - 30);
-      out.push({ path: id, snippet: src.normalize('NFC').slice(at, at + 140).replace(at ? /^\S*\s/ : /^/, '').replace(/\s+/g, ' ').trim(), score: terms.filter(t => title.includes(t)).length * 1e14 + (typed ? 1e13 : 0) + e.info.mtime });
+      const at = !terms.length ? 0 : Math.max(0, Math.min(...terms.map(t => { const i = low.indexOf(t); return i < 0 ? Infinity : i; }).concat(typed ? low.length : 0)) - 30);
+      out.push({ path: id, snippet: (terms.length ? src.normalize('NFC') : pageText(src).normalize('NFC')).slice(at, at + 140).replace(at ? /^\S*\s/ : /^/, '').replace(/\s+/g, ' ').trim(), score: terms.filter(names).length * 1e14 + (typed ? 1e13 : 0) + e.info.mtime });
     }
     return out.sort((a, b) => b.score - a.score).slice(0, 60).map(({ path, snippet }) => ({ path, snippet }));
   }
@@ -545,7 +551,7 @@ export class Vault {
   }
   private pluginFile(id: string) { if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id)) throw new VaultError(400, 'Invalid plugin'); return `${PLUGINS}/${id}.json`; }
   async shelf(): Promise<Shelf> {
-    const none: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [] };
+    const none: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [], searches: [], kinds: {} };
     try { return tidyShelf({ ...none, ...JSON.parse((await this.text(SHELF)) ?? '{}') }); } catch (e) { if (e instanceof VaultError) throw e; return none; }
   }
   private async writeShelf(s: Shelf) { await (await this.store()).write(SHELF, Buffer.from(JSON.stringify(s, null, 1))); }
