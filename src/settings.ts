@@ -4,11 +4,12 @@ import { renderSVG } from 'uqr';
 import { DAYS_AS, sayDay, showDay, showMoment } from './dates.ts';
 import { cleanName, FONTS, hasFont, SIZES, WIDTHS, type Part } from './fonts.ts';
 import { readPrefs, writePrefs } from './prefs.ts';
+import { reader } from './proof.ts';
 import { languageName, languagePicker, languages, windowSpelling, type Spelling } from './spell.ts';
 import { saveFile } from './stage.ts';
 import { ACTIONS, combo, type Keys } from './keys.ts';
 import { isMark, MARKS } from './links.ts';
-import type { FolderList, AiShown, LanState, PluginInfo, Provider, Shelf, Status, SyncResult } from './types.ts';
+import type { FolderList, AiShown, LanState, PluginInfo, Provider, Shelf, Status, SyncResult, SpeechState } from './types.ts';
 
 type Child = Node | string | null | undefined | false;
 /** Modal with a title and a close button. Resolves when it closes. */
@@ -80,6 +81,10 @@ export interface SettingsHooks {
   dates(k: 'date' | 'clock' | 'week', v?: string): string;
   /** Spell check in a browser. */
   spelling(v?: boolean): boolean;
+  /** Grammar check while writing. */
+  grammar(v?: boolean): boolean;
+  /** Clean up dictated text with the assistant's model. */
+  cleanUp(v?: boolean): boolean;
   /** Save everything; then the result loads the window again. */
   reload(): Promise<() => void>;
   /** Show the notes of another folder. The window loads again. */
@@ -118,7 +123,7 @@ export async function syncNow(k: Pick<SettingsHooks, 'flush' | 'changed'>): Prom
 /** The groups of the Settings window. Each section has the words people may search for that are not in it. */
 const GROUPS: { name: string; has: Record<string, string> }[] = [
   { name: 'Look', has: { 'look-set': 'colour color dark mode night zoom bigger smaller typeface margin column compact', 'date-set': 'calendar format clock hour first day monday', 'focus-set': 'sidebar adhd distraction calm' } },
-  { name: 'Writing', has: { 'spell-set': 'spelling grammar dictionary proofread language autocorrect', 'visual-set': 'wysiwyg rich text markdown word processor', 'handwriting-set': 'ocr recognition ink pen', 'markers-set': 'emoji icon tag', 'shortcuts-set': 'keyboard hotkey key binding' } },
+  { name: 'Writing', has: { 'spell-set': 'spelling grammar dictionary proofread language autocorrect', 'visual-set': 'wysiwyg rich text markdown word processor', 'dictation-set': 'speech voice microphone talk recognition parakeet', 'handwriting-set': 'ocr recognition ink pen', 'markers-set': 'emoji icon tag', 'shortcuts-set': 'keyboard hotkey key binding' } },
   { name: 'Notes', has: { 'folder-set': 'vault git repository location path directory storage', 'backup-set': 'zip export restore copy', 'sync-set': 'webdav nextcloud cloud', 'encryption-set': 'password lock security recovery key privacy' } },
   { name: 'Devices', has: { 'lan-set': 'phone tablet network pair qr code wifi mobile', 'prefs-set': 'export import transfer move preferences json', 'reminders-set': 'notification alert due', 'clip-set': 'browser bookmark web page save' } },
   { name: 'Add-ons', has: { 'ai-set': 'ai assistant model claude ollama lm studio llama chat', 'plugins-set': 'extension addon' } },
@@ -167,6 +172,7 @@ export async function settings(k: SettingsHooks, at = '') {
         ...([['calm', 'Short sidebar', 'Shows Now, Today, Tasks and search. “More” brings the rest back.'], ['was', 'Say when a note was last open', 'Only after a break of half an hour or more.'], ['dim', 'Dim all paragraphs but the one I write', 'In the Markdown editor.']] as const).map(([id, name, about]) => h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: k.want(id), onchange: (e: Event) => { k.want(id, (e.target as HTMLInputElement).checked); } }), h('span', {}, name, h('small', { cls: 'muted' }, ' ' + about)))),
         h('label', { cls: 'field' }, h('span', {}, 'Tabs that stay open'), h('select', { onchange: (e: Event) => { k.tabs(Number((e.target as HTMLSelectElement).value)); } }, ...[1, 3, 4, 6, 8, 10, 0].map(n => h('option', { value: String(n), selected: k.tabs() === n }, n ? String(n) : 'Any number')))),
         h('p', { cls: 'muted' }, 'When there are more, the one you have not used for longest is put away. It stays in the list at the end of the tab row. Pinned tabs do not count.')),
+      h('section', { cls: 'dictation-set' }, h('h3', {}, 'Dictation'), ...dictation()),
       h('section', { cls: 'handwriting-set' }, h('h3', {}, 'Handwriting'), ...handwriting()),
       h('section', { cls: 'encryption-set' }, h('h3', {}, 'Encryption'), ...encryption()),
       h('section', { cls: 'lan-set' }, h('h3', {}, 'Other devices'), ...devices()),
@@ -228,7 +234,12 @@ export async function settings(k: SettingsHooks, at = '') {
       choice('A week starts on', [['1', 'Monday'], ['0', 'Sunday'], ['6', 'Saturday']], k.dates('week') || '1', v => { k.dates('week', v === '1' ? '' : v); }),
       h('p', { cls: 'muted' }, 'Your notes keep dates such as 2026-12-28, in due dates, properties and names of journal notes, so that sorting and other programs work. Only what you see changes, and the date that “Insert date and time” writes. Week numbers stay those of the ISO calendar.')];
   };
-  const GRAMMAR = () => h('p', { cls: 'muted' }, '“Check spelling and grammar” in the note menu has the assistant’s model read a page. It expects the languages chosen here.');
+  const GRAMMAR = (): HTMLElement => {
+    const off = ai.provider === 'off', box = h('input', { type: 'checkbox', checked: k.grammar(), disabled: off && !k.grammar(), onchange: () => { k.grammar(box.checked); } });
+    return h('div', { cls: 'grammar' }, h('label', { cls: 'check' }, box, 'Mark grammar mistakes too'),
+      h('p', { cls: 'muted' }, `After a pause, the assistant’s model reads the paragraph you just wrote. ${off ? 'No model is chosen yet: see Add-ons, Assistant.' : reader(ai)} Click a marked place to fix it, or press Ctrl+. there. This works on a page in Markdown, not in the visual editor, on cards or in notes with their own password.`),
+      h('p', { cls: 'muted' }, '“Check spelling and grammar” in the note menu reads a whole page once. Both expect the languages chosen here.'));
+  };
   const spelling = (): Child[] => {
     const bridge = windowSpelling(), s = spell;
     if (!bridge || !s) return [h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: k.spelling(), onchange: (e: Event) => { k.spelling((e.target as HTMLInputElement).checked); } }), 'Mark misspelled words while I write'), h('p', { cls: 'muted' }, 'Your browser marks the words. Choose its languages in the settings of the browser.'), languagePicker([], () => {}), GRAMMAR()];
@@ -319,6 +330,33 @@ export async function settings(k: SettingsHooks, at = '') {
     return [h('p', { cls: b.error ? 'error' : 'muted' }, b.error ?? (b.last ? `Last copy: ${b.last}` : 'A backup is a zip file with the whole vault. Unpack it to get everything back. An encrypted vault stays encrypted in it.')),
       h('button', { type: 'button', cls: 'txt', onclick: async () => { await k.flush(); h('a', { href: '/export.zip', download: 'inkmap-backup.zip' }).click(); } }, 'Download a backup now'),
       form('Save', [dir.el, keep.el], async () => { await k.flush(); try { await api.backup(dir.input.value, Number(keep.input.value)); } finally { await redraw(); } })];
+  };
+  let hear: SpeechState | null = null;
+  const dictation = (): HTMLElement[] => {
+    const box = h('div', { cls: 'dictation' }), mb = (n: number) => Math.round(n / 1e6);
+    const show = () => {
+      const v = hear!, key = k.keys.get('dictate') || 'the key you choose under Shortcuts';
+      if (!v.able) { box.replaceChildren(h('p', { cls: 'muted' }, 'Dictation is not available: the program for it, sherpa-onnx, has no build for this system or was left out by “npm install”.')); return; }
+      if (v.busy) {
+        box.replaceChildren(h('p', { role: 'status' }, `Downloading the speech model: ${mb(v.busy.done)} of ${mb(v.busy.of)} MB…`), h('progress', { value: String(v.busy.done), max: String(v.busy.of) }));
+        setTimeout(() => { if (box.isConnected) void load(); }, 1000); return;
+      }
+      const dir = field('Folder of the model', 'text', { value: v.dir, placeholder: 'For example ~/models', spellcheck: 'false', autocomplete: 'off' });
+      const choose = s.near ? h('details', {}, h('summary', {}, 'Use a model that is already here'), form('Use this folder', [dir.el], async () => { if (!dir.input.value.trim()) throw new Error('Give the folder first'); await api.speechDir(dir.input.value); await load(); }), h('p', { cls: 'muted' }, 'A folder above it will do; InkMap looks three levels deep.'), ...(v.dir ? [h('button', { type: 'button', cls: 'txt', onclick: async () => { await api.speechDir(''); await load(); } }, 'Go back to InkMap’s own folder')] : [])) : null;
+      if (!v.ready) {
+        box.replaceChildren(h('p', {}, `Hold ${key}, speak, and the text appears at the cursor. Your voice is recognised on this computer and never sent anywhere. It needs the speech model Parakeet Redux from Hugging Face (${mb(v.size)} MB, one time). It knows 25 European languages, English, Hungarian and German among them, and finds out by itself which one you speak.`),
+          ...(v.error ? [h('p', { cls: 'error' }, `${v.error}.`)] : []), ...(s.near ? [form('Download the model', [], async () => { await api.fetchSpeech(); await load(); }), choose!] : [h('p', { cls: 'muted' }, 'Set it up on the computer where InkMap runs.')]));
+        return;
+      }
+      const clean = h('input', { type: 'checkbox', checked: k.cleanUp(), disabled: !v.local && !k.cleanUp(), onchange: () => { k.cleanUp(clean.checked); } });
+      box.replaceChildren(h('p', {}, `Hold ${key}, speak, and let go. A short press keeps listening until you press again; Escape discards. The text goes where the cursor is, or on a new card on the canvas. Sound is recognised on this computer and not kept.`),
+        h('label', { cls: 'check' }, clean, 'Clean up what I say'),
+        h('p', { cls: 'muted' }, `The assistant’s model leaves out “um”, repeated words and slips of the tongue, and makes lists of what you count off. It takes a few seconds more. ${v.local ? 'It runs on this computer, so nothing is sent out.' : 'This needs a model that runs on this computer: see Add-ons, Assistant.'} Notes with their own password are left out.`),
+        ...(choose ? [choose] : []));
+    };
+    const load = async () => { try { hear = await api.speech(); show(); } catch (e) { box.replaceChildren(h('p', { cls: 'error' }, (e as Error).message)); } };
+    if (hear) show(); void load();
+    return [box];
   };
   const handwriting = () => {
     if (!s.model) return [h('p', {}, 'Handwriting can be read so that search finds it. This works on your computer, without sending anything out, but needs a model from Hugging Face (21 MB, one time).'), form('Download the model', [], async () => { await api.fetchModel(); k.reading.set(true); await redraw(); })];

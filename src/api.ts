@@ -1,4 +1,4 @@
-import type { AiShown, Board, Change, Clash, Hit, Index, LanState, MapLayout, Marked, ModelRow, NoteData, PluginInfo, Replace, Rev, Settle, Shelf, Skill, Status, SyncResult, Talk, Task, Trashed, Unfinished, Version, FolderList } from './types.ts';
+import type { AiShown, Board, Change, Clash, Hit, Index, LanState, MapLayout, Marked, ModelRow, NoteData, PluginInfo, Replace, Rev, Settle, Shelf, Skill, SpeechState, Status, SyncResult, Talk, Task, Trashed, Unfinished, Version, FolderList } from './types.ts';
 
 export class ApiError extends Error { status: number; constructor(status: number, m: string) { super(m); this.status = status; } }
 
@@ -70,6 +70,12 @@ export const api = {
   clashes: () => call<Clash[]>('GET', '/api/clashes'),
   clash: (file: string) => call<{ md: string; board: Board }>('GET', `/api/clash?file=${q(file)}`),
   settle: (file: string, how: Settle) => call<{ path: string }>('POST', '/api/settle', { file, how }),
+  speech: () => call<SpeechState>('GET', '/api/speech'),
+  speechDir: (dir: string) => call('PUT', '/api/speech', { dir }),
+  fetchSpeech: () => call('POST', '/api/speech-model', {}),
+  /** 16-bit sound with 16000 values a second; an empty one gets the model ready. */
+  hear: (sound: ArrayBuffer) => call<{ text: string }>('POST', '/api/speech', new Blob([sound], { type: 'application/octet-stream' })),
+  cleanUp: (text: string, signal: AbortSignal) => call<{ text: string; changed: boolean }>('POST', '/api/speech-clean', { text }, false, signal),
   fetchModel: () => call('POST', '/api/model', {}),
   setSync: (o: { url: string; user: string; pass: string; auto: boolean }) => call('PUT', '/api/sync', o),
   sync: (confirm = false) => call<SyncResult>('POST', '/api/sync', { confirm }),

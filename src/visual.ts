@@ -5,7 +5,7 @@ import { load, merge, type Loaded } from './roundtrip.ts';
 interface Opts {
   change(md: string): void; upload(f: File): Promise<string>; icons(): string[];
   /** Any use of the editor; its frame keeps events to itself. */
-  used(): void; key(e: KeyboardEvent): void; open(target: string, heading?: string): void; typed(line: number, text: string): void; 
+  used(): void; key(e: KeyboardEvent): void; /** Dictation listens to its key before anything else, also when it is let go. */ dictate(e: KeyboardEvent): boolean; open(target: string, heading?: string): void; typed(line: number, text: string): void; 
   /** Files other than pictures, dropped on the page or pasted. */
   files(f: File[]): void;
   /** The editor cannot go on: show the page as Markdown. */
@@ -71,8 +71,10 @@ export class Visual {
       this.give(this.page.text);
       win.addEventListener('error', e => this.broke(e.error)); win.addEventListener('unhandledrejection', e => this.broke(e.reason));
       // InkMap's own keys come first, so that they mean the same as everywhere else.
+      win.addEventListener('keyup', e => { this.o.dictate(e); }, true);
       win.addEventListener('keydown', e => {
         this.o.used();
+        if (this.o.dictate(e)) return;
         if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'h') { e.preventDefault(); this.wrap('=='); } else this.o.key(e);
         if (e.defaultPrevented) e.stopImmediatePropagation();
       }, true);
@@ -137,6 +139,8 @@ export class Visual {
   focus() { this.ready(ck => { this.el!.focus(); ck.editing.view.focus(); }); }
   insert(md: string) { this.ready(ck => { ck.model.insertContent(ck.data.parse(md)); this.focus(); }); }
   /** Plain text, such as a link to a note. */
+  /** What stands before the cursor in its piece of text. */
+  before(): string { const s = this.win?.getSelection(); return s?.anchorNode?.nodeType === 3 ? (s.anchorNode.textContent ?? '').slice(0, s.anchorOffset) : ''; }
   type(text: string) { this.ready(ck => { ck.execute('input', { text }); this.focus(); }); }
   /** What a tool of the editor stands at: whether it can be used, and whether it applies at the cursor. */
   at(name: string): { on: boolean; value: unknown } { const c = this.ck?.commands.get(name); return { on: !!c?.isEnabled, value: c?.value }; }

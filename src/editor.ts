@@ -8,9 +8,11 @@ import { Decoration, drawSelection, EditorView, keymap, MatchDecorator, placehol
 import { tags as t } from '@lezer/highlight';
 
 import { answer } from './calc.ts';
+import { grammar, regrammar, type GrammarOpts } from './grammar.ts';
 import { markLine, toggleTask } from './links.ts';
 
 interface Opts {
+  grammar: GrammarOpts;
   /** Turn pasted rich text into Markdown. */
   rich(html: string): Promise<string>; icons(): string[]; typed(line: number, text: string): void;
   change(md: string): void; open(target: string): void; upload(f: File): Promise<string>; notes(): string[]; tags(): string[] }
@@ -116,7 +118,7 @@ export class Editor {
       return imgs.length > 0;
     };
     const ext = [
-      history(), drawSelection(), EditorView.lineWrapping, markdown({ base: markdownLanguage }), syntaxHighlighting(style), wiki, quiet, near,
+      history(), drawSelection(), EditorView.lineWrapping, markdown({ base: markdownLanguage }), syntaxHighlighting(style), wiki, quiet, near, grammar(o.grammar),
       autocompletion({ override: [complete], icons: false }), placeholder('Write in Markdown. Type [[ to link a note.'),
       keymap.of([
         ...([['Mod-b', '**'], ['Mod-i', '*'], ['Mod-Shift-x', '~~'], ['Mod-Shift-h', '==']] as const).map(([key, m]) => ({ key, run: () => { this.wrap(m); return true; } })),
@@ -179,6 +181,8 @@ export class Editor {
   prefix(p: string) {
     this.lines((l, k) => { const m = /^(\s*)(#{1,6} |[-*+] \[[ xX]\] |[-*+] |\d+[.)] |> )?/.exec(l)!, own = p === '1. ' ? `${k + 1}. ` : p, same = p === '1. ' ? /^\d/.test(m[2] ?? '') : m[2] === p; return m[1] + (same ? '' : own) + l.slice(m[0].length); });
   }
+  /** The text on both sides of the cursor in its line. */
+  around(): [string, string] { const s = this.view.state, r = s.selection.main, l = s.doc.lineAt(r.from), e = s.doc.lineAt(r.to); return [s.sliceDoc(l.from, r.from), s.sliceDoc(r.to, e.to)]; }
   insert(text: string) { this.view.dispatch(this.view.state.replaceSelection(text), { scrollIntoView: true }); this.view.focus(); }
   /** Go to a line, counted from 0. */
   goto(line: number) { const l = this.view.state.doc.line(Math.min(this.view.state.doc.lines, line + 1)); this.view.dispatch({ selection: { anchor: l.to }, effects: EditorView.scrollIntoView(l.from, { y: 'center' }) }); this.view.focus(); }
@@ -201,7 +205,7 @@ export class Editor {
     while (z < was.length - a && z < next.length - a && was[was.length - 1 - z] === next[next.length - 1 - z]) z++;
     this.view.dispatch({ changes: { from: a, to: was.length - z, insert: next.slice(a, next.length - z) } });
   }
-  /** Spell check was switched on or off. */
-  respell() { this.view.dispatch({}); }
+  /** Spell or grammar check was switched on or off. */
+  respell() { this.view.dispatch({}); regrammar(this.view); }
   load(md: string) { this.view.setState(this.make(md)); }
 }

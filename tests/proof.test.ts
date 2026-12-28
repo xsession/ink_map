@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { corrections, partsOf, take, type Correction } from '../src/proof.ts';
+import { corrections, partsOf, reader, take, tidy, type Correction } from '../src/proof.ts';
 import { answerText, proofread } from '../server/proof.ts';
 
 const say = (l: Correction[] | null) => l?.map(c => `${c.before}>${c.after}`);
@@ -33,4 +33,15 @@ test('the server asks for the chosen languages and tidies the answer', async () 
   assert.deepEqual(await proofread(ai('<text>\nHi the\n</text>'), 'Hi teh', ['hu', 'en-GB', 'x"; bad', 5], sig), { corrected: 'Hi the' }); assert.match(asked, /written in Hungarian or British English;/);
   await proofread(ai('x'), 'x', [], sig); assert.match(asked, /Find out which language/); assert.equal(answerText('```\nabc\n```', 'abd'), 'abc');
   await assert.rejects(proofread(ai('x', true), 'x', [], sig), /did not finish/); await assert.rejects(proofread(ai(''), 'x', [], sig), /no answer/); await assert.rejects(proofread(ai('x'), 'x'.repeat(6001), [], sig), /At most/); await assert.rejects(proofread(ai('x'), 7, [], sig), /no text/);
+});
+test('while writing, each paragraph is read alone and a missing full stop is no mistake', () => {
+  const md = '# Plan\n\nOne teh.\nSame paragraph.\n\n- teh list\n\n```\ncode here\n```\n';
+  assert.deepEqual(partsOf(md, 1500, true).map(p => p.text), ['# Plan', 'One teh.\nSame paragraph.', '- teh list']); assert.equal(partsOf(md).length, 1);
+  const t = 'we wnet to the see', c = corrections(t, 'we went to the sea.')!; assert.deepEqual(say(tidy(t, c)), ['wnet>went', 'see>sea']);
+  assert.deepEqual(tidy('buy milk and bread', corrections('buy milk and bread', 'buy milk and bread.')!), []);
+  const q = 'They was here .'; assert.deepEqual(tidy(q, corrections(q, 'They were here.')!), corrections(q, 'They were here.'));
+});
+test('it is said where the text goes', () => {
+  const a = { ollamaUrl: 'http://localhost:11434', netUrl: 'http://10.0.0.5:1234' };
+  assert.match(reader({ ...a, provider: 'ollama' }), /stays/); assert.match(reader({ ...a, provider: 'llamacpp' }), /stays/); assert.match(reader({ ...a, provider: 'network' }), /sent to http:\/\/10/); assert.match(reader({ ...a, provider: 'claude' }), /Anthropic/);
 });

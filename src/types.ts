@@ -107,6 +107,8 @@ export interface Status { vault: string;
   autoLock: number;
   /** Asked from the computer InkMap runs on. */
   near: boolean }
+/** Dictation. `able` is false where the recogniser has no build for the system; `local` tells whether the assistant's model runs here. */
+export interface SpeechState { able: boolean; ready: boolean; dir: string; size: number; busy: { done: number; of: number } | null; error: string; local?: boolean }
 export interface LanState { on: boolean; running: boolean; forced: boolean; error: string; port: number; hosts: string[]; fingerprint: string; devices: { id: string; name: string; made: number; seen: number }[] }
 export interface SyncResult { sent: number; received: number; removed: number; merged: number; conflicts: string[] }
 export interface Hit { path: string; snippet: string }

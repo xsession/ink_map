@@ -3,6 +3,11 @@
 Handwriting-first notes that live as plain files on your own disk, encrypted if you
 want.
 
+![A note with its page and its canvas side by side](docs/media/both.png)
+
+**[Tutorial](docs/tutorial.md)**: twelve short lessons with recordings · **[How InkMap works](docs/how-it-works.md)**: the ideas behind it, with
+diagrams · **[Tour](docs/media/tour.mp4)**: two minutes of video
+
 Every note has a **page** (Markdown) and a **canvas** (ink, cards, images). The
 **map** shows all notes as pictures of their own drawings, joined by links.
 
@@ -169,6 +174,8 @@ These belong to the device you set them on:
 - **Check spelling and grammar**, in the note menu and the bar above the page, has the assistant's model read a page, in any language it
   knows. Each correction is fixed or ignored on its own. Code, links, tags and properties are never changed. The window says where the text
   goes before you start.
+- **Mark grammar mistakes too** (off at first) has the same model read each paragraph you write, after a pause. Click a marked place, or press Ctrl+.
+  there, to fix it. It works on pages in Markdown, not in the visual editor, on cards or in notes with their own password.
 - **Settings as a file** takes the look, fonts, dates, pens, shortcuts and switches to another device. The file holds no note names,
   passwords or keys, and *Settings* lists what it leaves out.
 
@@ -222,6 +229,20 @@ git submodule update --init
 The next `npm start` or `npm run build` builds it, which takes some minutes the first time. If that fails, InkMap starts without it and says
 why; `npm run visual` tries again. Without the submodule InkMap works, but has no
 *Visual* button. Mind the licence of the result, see [Licence](#licence).
+
+### Dictation
+
+Hold **Alt+S**, speak, and let go: the text appears at the cursor, with punctuation. A short press keeps listening until you press again, Escape
+discards. It works on pages, in cards, in the visual editor and in text fields; on the canvas without a cursor it makes a card.
+
+- Your voice is recognised on the computer InkMap runs on. The sound is not kept and not sent anywhere.
+- Settings → Writing → *Dictation* downloads the model once: Parakeet Redux, 671 MB, for 25 European languages, Hungarian among them. It finds out by
+  itself which one you speak. If you already have the model, choose its folder there.
+- “New line” and “new paragraph” between two pauses do what they say, in Hungarian “új sor” and “új bekezdés”.
+- *Clean up what I say* (off at first) has the assistant's model leave out “um”, repetitions and slips of the tongue. This works only with a
+  model on this computer.
+- Expect mistakes, above all with names. While you dictate, the model takes about 1 GB of memory, until 15 minutes after the last use. Loading it takes
+  some seconds, from a slow disk up to a minute. You can speak meanwhile; nothing is lost.
 
 ### Recordings, markers and order
 
@@ -340,10 +361,13 @@ tools that the assistant (`assistant.ts`, `ai.ts`) and the MCP server (`mcp.ts`)
 editor, which `wysiwyg/` builds and `public/wysiwyg/` hosts. `mindmap.ts` and `machine.ts` hold what the two kinds of drawings mean,
 `mindmapui.ts` and `machineui.ts` their editors, and `stage.ts` what these share.
 `dates.ts` shows dates and `prefs.ts` lists the settings that go into a file. `proof.ts` in both
-folders checks spelling and grammar; it follows the checker of Chrono. `electron/main.js` is the window, `electron/spell.js` its spell check.
+folders checks spelling and grammar; it follows the checker of Chrono. `grammar.ts` marks mistakes while you write. `dictate.ts` listens, `spoken.ts` cuts the sound at pauses and tidies the text, and `server/speech.ts` runs the model in a process of its own. `electron/main.js` is the window, `electron/spell.js` its spell check.
 
 ## Licence
 
 The source of InkMap is under the MIT licence. The visual editor is not: vscode-markdown-wysiwyg is under GPL-3.0 and CKEditor 5 under
 GPL-2.0 or later. A built copy of InkMap that contains the visual editor may only be passed on under the terms of the GPL, version 3.
 Built without the submodule, it contains neither.
+
+Dictation uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0) and the model Parakeet Redux by Moondream, after NVIDIA's Parakeet TDT 0.6B
+v3 (CC-BY-4.0). The model is downloaded only when you ask for it.

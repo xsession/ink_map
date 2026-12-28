@@ -125,7 +125,8 @@ test('stopping ends an answer that is being written', async t => {
   const { v } = await fresh(t), s = http.createServer((q, r) => { if (q.method === 'GET') { r.end('{"data":[{"id":"m"}]}'); return; } r.write('data: {"choices":[{"delta":{"content":"Hal"}}]}\n\n'); });
   await new Promise<void>(ok => s.listen(0, '127.0.0.1', ok)); t.after(() => { s.closeAllConnections(); s.close(); });
   const ai = new Ai(path.join(await tmp(t), 'ai.json')); await ai.save({ provider: 'network', netUrl: `http://127.0.0.1:${(s.address() as any).port}` });
-  const a = new Assistant(ai, v); await a.ask('x'); await assert.rejects(a.ask('y'), /still working/); await new Promise(r => setTimeout(r, 200)); a.stop(); await a.job;
+  const a = new Assistant(ai, v); await a.ask('x'); await assert.rejects(a.ask('y'), /still working/); for (let i = 0; i < 200 && !(await a.poll(0)).entries.some(e => e.text === 'Hal'); i++) await new Promise(r => setTimeout(r, 50));
+  a.stop(); await a.job;
   assert.deepEqual((await a.poll(0)).entries.map(e => [e.kind, e.text]), [['user', 'x'], ['assistant', 'Hal'], ['note', 'Stopped.']]); assert.equal(a.working, false);
 });
 test('a long conversation is cut to fit a small model', async t => {

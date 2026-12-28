@@ -1,11 +1,12 @@
 /* Checking spelling and grammar with a model, one correction at a time. The way single corrections are worked out from a
    corrected text comes from Chrono (MIT); here it also knows Markdown, and long pages are checked in parts. */
+import type { AiShown } from './types.ts';
 export interface Correction { start: number; end: number; before: string; after: string; kind: 'spelling' | 'grammar' | 'punctuation' }
 export interface Part { at: number; text: string }
 
 const SIZE = 2500;
 /** The written text of a page, in parts a small model can handle. Properties, code, formulas and HTML are left out. */
-export function partsOf(md: string, size = SIZE): Part[] {
+export function partsOf(md: string, size = SIZE, /** One part for each paragraph. */ each = false): Part[] {
   const out: Part[] = []; let from = -1, to = 0, at = 0, fence = '', math = false;
   const end = () => {
     if (from >= 0) for (let s = from; s < to;) {
@@ -28,7 +29,7 @@ export function partsOf(md: string, size = SIZE): Part[] {
     if (math) { if (line.endsWith('$$')) math = false; continue; }
     if (line.startsWith('$$')) { end(); math = line === '$$' || !line.endsWith('$$'); continue; }
     if (/^<[/!a-z]/i.test(line)) { end(); continue; }
-    if (!line) { if (from >= 0 && start - from > size * .6) end(); continue; }
+    if (!line) { if (from >= 0 && (each || start - from > size * .6)) end(); continue; }
     if (from >= 0 && at - from > size) end();
     if (from < 0) from = start;
     to = at;
@@ -115,6 +116,18 @@ export function corrections(text: string, fixed: string): Correction[] | null {
   }
   const counts = (t: Token) => isWord(t) && !t.fixed, words = a.filter(counts).length, kept = [...same].filter(n => a[n] && counts(a[n])).length;
   return words >= 6 && kept < words * .4 ? null : out;
+}
+/** Corrections worth showing while somebody writes: a line without an end sign is a note or not finished, not a mistake. */
+export function tidy(text: string, list: Correction[]): Correction[] {
+  if (!/[\p{L}\p{N}]$/u.test(text)) return list;
+  return list.map(c => (c.end === text.length ? { ...c, after: c.after.replace(/[.!?…;:,]+$/, '') } : c)).filter(c => c.after !== c.before);
+}
+const near = (url: string) => { try { return /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(new URL(url).hostname); } catch { return false; } };
+/** Who gets to see the text. */
+export function reader(a: Pick<AiShown, 'provider' | 'ollamaUrl' | 'netUrl'>): string {
+  if (a.provider === 'claude') return 'It is sent to Claude (Anthropic).';
+  const url = a.provider === 'llamacpp' ? '' : a.provider === 'ollama' ? a.ollamaUrl : a.netUrl;
+  return !url || near(url) ? 'It stays on the computer InkMap runs on.' : `It is sent to ${url}.`;
 }
 /** Take over some corrections. The others, in `rest`, move to where they are in the new text. */
 export function take(md: string, list: Correction[], rest: Correction[] = []): { md: string; rest: Correction[] } {

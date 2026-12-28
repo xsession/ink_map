@@ -108,6 +108,11 @@ export class Ai {
     try { raw = JSON.parse(await fs.readFile(this.file, 'utf8')); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') console.error('The assistant’s settings could not be read:', (e as Error).message); }
     return (this.held = { ...DEFAULTS, ...raw });
   }
+  /** Whether the chosen model runs on this computer. */
+  async near(): Promise<boolean> {
+    const s = await this.settings(), here = (u: string) => /^(localhost|127(\.\d+){3}|\[::1\])$/.test(new URL(u).hostname);
+    return s.provider === 'llamacpp' || (s.provider === 'network' && here(s.netUrl)) || (s.provider === 'ollama' && here(s.ollamaUrl));
+  }
   async shown(): Promise<AiShown> { const { netKey, claudeKey, ...s } = await this.settings(); return { ...s, netKeySaved: !!netKey, claudeKeySaved: !!claudeKey, claudeModels: CLAUDE, log: this.llama.log.slice(-60) }; }
   /** A key: text keeps it, null removes it, empty text leaves it as it is. */
   async save(b: Record<string, unknown>): Promise<void> {

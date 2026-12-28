@@ -17,6 +17,7 @@ import { Lan } from './lan.ts';
 import { officeReady, officeToPdf } from './office.ts';
 import { gitOf, listFolder, recentFolders, saveFolder, startFolder, usable } from './place.ts';
 import { frame, Plugins } from './plugins.ts';
+import { cleanUp, LONGEST, Speech } from './speech.ts';
 import { dataDir, Sync } from './sync.ts';
 import { Tools } from './tools.ts';
 import { Vault, VaultError } from './vault.ts';
@@ -29,7 +30,8 @@ const { values: opt } = parseArgs({ options: {
 } });
 const port = Number(opt.port);
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
-const place = startFolder(opt.vault), ai = new Ai(), plugins = new Plugins();
+const place = startFolder(opt.vault), ai = new Ai(), plugins = new Plugins(), speech = new Speech();
+await speech.load();
 // A chosen folder may be on a disk that is not connected. An empty one made in its place would look like lost notes.
 if (place.from === 'saved') { if (!(await fs.stat(place.root).catch(() => null))?.isDirectory()) { console.error(`The notes folder ${place.root} is not there. Connect its disk, or start InkMap with --vault and another folder.`); process.exit(1); } }
 else await fs.mkdir(place.root, { recursive: true });
@@ -105,6 +107,7 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
   if (route === 'POST /api/sound') { await vault.addSound(q('id'), Number(q('n')), await body(req), { path: q('path'), at: Number(q('at')), type: req.headers['content-type'] ?? '' }); return {}; }
   if (route === 'POST /api/print') { await vault.index(); return { src: await vault.addAsset('application/pdf', await officeToPdf(q('name'), await body(req))) }; }
   if (route === 'POST /api/office-html') { await vault.index(); return { html: (await officeToPdf(q('name'), await body(req), 'html')).toString('utf8') }; }
+  if (route === 'POST /api/speech') return { text: await speech.hear(await body(req, LONGEST)) };
   let b: any = {};
   if (req.method !== 'GET') {
     try { b = JSON.parse((await body(req)).toString('utf8')); }
@@ -147,6 +150,13 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
       const gone = new AbortController(), off = () => gone.abort(); req.socket.once('close', off);
       try { return await proofread(ai, b.text, b.languages, AbortSignal.any([gone.signal, AbortSignal.timeout(600_000)])); } finally { req.socket.off('close', off); }
     }
+    case 'POST /api/speech-clean': {
+      const gone = new AbortController(), off = () => gone.abort(); req.socket.once('close', off);
+      try { return await cleanUp(ai, b.text, AbortSignal.any([gone.signal, AbortSignal.timeout(60_000)])); } finally { req.socket.off('close', off); }
+    }
+    case 'GET /api/speech': return { ...await speech.state(), local: await ai.near() };
+    case 'PUT /api/speech': here(); await speech.use(b.dir); return {};
+    case 'POST /api/speech-model': here(); await speech.fetch(); return {};
     case 'GET /api/ai/models': return ai.listed();
     case 'GET /api/ai/nearby': return ai.nearby();
     case 'POST /api/ai/test': return ai.test();

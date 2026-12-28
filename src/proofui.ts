@@ -1,14 +1,10 @@
 import { api } from './api.ts';
 import { h } from './dom.ts';
-import { corrections, partsOf, take, type Correction } from './proof.ts';
+import { corrections, partsOf, reader, take, type Correction } from './proof.ts';
 import { modal } from './settings.ts';
 import { languagePicker, languages, windowSpelling } from './spell.ts';
-import type { AiShown } from './types.ts';
 
 interface Opts { md: string; /** Put `next` in place of `was`. False if the page is no longer `was`. */ put(was: string, next: string): boolean; choose(): void }
-const near = (url: string) => { try { return /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(new URL(url).hostname); } catch { return false; } };
-/** Who gets to see the text. */
-const reader = (a: AiShown): string => (a.provider === 'claude' ? 'It is sent to Claude (Anthropic).' : a.provider === 'llamacpp' ? 'It stays on the computer InkMap runs on.' : (u => (near(u) ? 'It stays on the computer InkMap runs on.' : `It is sent to ${u}.`))(a.provider === 'ollama' ? a.ollamaUrl : a.netUrl));
 const same = (a: Correction, b: Correction) => a.before === b.before && a.after === b.after;
 
 /** Check the spelling and grammar of a page. Each correction is taken or ignored on its own. */

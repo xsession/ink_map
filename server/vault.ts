@@ -459,7 +459,7 @@ export class Vault {
       const group = groups.find(g => g.every(t => has(t) !== t.not));
       if (!group) continue;
       const terms = group.filter(t => t.kind === 'text' && !t.not).map(t => fold(t.value));
-      const typed = !terms.length || terms.some(t => text.includes(t)), src = typed || !e.ink ? e.text : e.ink, low = typed || !e.ink ? text : ink;
+      const seen = (where: string) => terms.filter(t => where.includes(t)).length, typed = !terms.length || (seen(text) > 0 && seen(text) >= seen(ink)), src = typed || !e.ink ? e.text : e.ink, low = typed || !e.ink ? text : ink;
       const at = !terms.length ? 0 : Math.max(0, Math.min(...terms.map(t => { const i = low.indexOf(t); return i < 0 ? Infinity : i; }).concat(typed ? low.length : 0)) - 30);
       out.push({ path: id, snippet: (terms.length ? src.normalize('NFC') : pageText(src).normalize('NFC')).slice(at, at + 140).replace(at ? /^\S*\s/ : /^/, '').replace(/\s+/g, ' ').trim(), score: terms.filter(names).length * 1e14 + (typed ? 1e13 : 0) + e.info.mtime });
     }

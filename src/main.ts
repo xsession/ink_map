@@ -16,7 +16,10 @@ import { JournalView } from './journal.ts';
 import { ACTIONS, type ActionId } from './keys.ts';
 import { PluginHost } from './plugins.ts';
 import { proofDialog } from './proofui.ts';
-import { applySpelling, matchSpelling, setSpelling, spellOn } from './spell.ts';
+import { Dictate, type Put } from './dictate.ts';
+import { grammarOn, setGrammar } from './grammar.ts';
+import { fit } from './spoken.ts';
+import { applySpelling, languages, matchSpelling, setSpelling, spellOn } from './spell.ts';
 import { dayStyle, showDay, showMoment, showStored, showTime } from './dates.ts';
 import { dayName, DAYS, EVERYWHERE, fill, FOLDER, FOR, JOURNAL, journalDate, questions, templateFor, templateUses, weekName, WEEKS } from './templates.ts';
 import { MapView } from './map.ts';
@@ -504,6 +507,9 @@ async function readAll(progress: (n: number, of: number) => void): Promise<numbe
 }
 
 // ---- views -----------------------------------------------------------------------
+/** Keeps the cursor where it is, since the text goes there. */
+const dictateBtn = iconBtn('dictate', 'Dictate' + keys.hint('dictate'), () => { void dictate.press(); });
+dictateBtn.addEventListener('mousedown', e => e.preventDefault());
 const sound = new Sound({
   path: () => (cur && screen === 'note' ? cur.path : ''), board: () => cur?.board ?? null, fail: e => fail(e),
   keep: async (path, change) => {
@@ -513,6 +519,42 @@ const sound = new Sound({
   tick: (r, ms) => { board.hearing(r, ms); hearText(r, ms); },
   changed: () => { recBtn.setAttribute('aria-pressed', String(sound.recording)); recBtn.classList.toggle('has', !!cur?.board.audio?.length); if (cur && info(cur.path)) refreshSoon(); },
 });
+// ---- dictation ---------------------------------------------------------------------
+const cleanOn = () => localStorage.getItem('inkmap.dictate.clean') === '1';
+/** Where dictated text goes: the text field or page the cursor is in, or else a new card in the middle of the canvas. */
+function dictatePlace(): { put: Put; secret: boolean } | null {
+  const el = document.activeElement as HTMLElement | null, c = cur, secret = !!c?.secret;
+  const field = (el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && /^(text|search|url)$/.test(el.type))) && !el.readOnly ? el : null;
+  if (field) return { secret, put: t => {
+    if (!field.isConnected) return false;
+    field.focus(); const s = field.selectionStart ?? field.value.length, e = field.selectionEnd ?? s;
+    return document.execCommand('insertText', false, fit(field.value.slice(0, s), field instanceof HTMLInputElement ? t.replace(/\s*\n\s*/g, ' ') : t, field.value.slice(e)));
+  } };
+  if (el?.isContentEditable && !el.closest('.cm-editor')) return { secret, put: t => {
+    if (!el.isConnected) return false;
+    el.focus(); const s = getSelection(), n = s?.anchorNode; return document.execCommand('insertText', false, fit(n?.nodeType === 3 ? (n.textContent ?? '').slice(0, s!.anchorOffset) : '', t));
+  } };
+  if (!c || screen !== 'note' || document.querySelector('dialog[open]')) return null;
+  const onPage = mode === 'page' || (mode === 'both' && !board.el.contains(el)), writing = onPage && !reading;
+  return { secret, put: t => {
+    if (cur !== c && cur?.path !== c.path || screen !== 'note' || locked) return false;
+    if (writing && !reading && mode !== 'canvas') { if (visualOn()) { if (t.includes('\n')) visual.insert(t.trim()); else visual.type(fit(visual.before(), t)); } else { const [a, b] = editor.around(); editor.insert(fit(a, t, b)); } }
+    else if (!onPage && mode !== 'page') board.place([{ id: 'x', t: 'card', x: 0, y: 0, w: 280, h: 48, text: t.trim(), c: 'ink' }]);
+    else addText(t.trim());
+    return true;
+  } };
+}
+let canHear = false;
+const dictate = new Dictate({ place: dictatePlace, ready: async () => (canHear ||= (await api.speech()).ready), setup: () => openSettings('.dictation-set'), clean: cleanOn });
+/** Whether a key was meant for dictation. It works in every text field, so it comes before all others. */
+function dictateKey(e: KeyboardEvent): boolean {
+  if (e.type === 'keyup') { dictate.release(e); return false; }
+  if (locked || (e.target as Element | null)?.closest?.('.shortcuts-set')) return false;
+  if (dictate.on && e.key === 'Escape') dictate.cancel(); else if (keys.action(e) !== 'dictate') return false; else if (!e.repeat) void dictate.press(e);
+  e.preventDefault(); e.stopImmediatePropagation(); return true;
+}
+addEventListener('keydown', dictateKey, true); addEventListener('keyup', dictateKey, true);
+addEventListener('blur', () => dictate.release());
 /** Underline what was typed at this point of a recording. */
 function hearText(r: Recording | null, ms: number) {
   const line = r?.typed?.findLast(t => t[0] <= ms)?.[1], flat = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, ' ').trim(), want = line && flat(line);
@@ -568,10 +610,16 @@ const visual = new Visual({
   // The wish for the visual editor stays, so the next start tries it again.
   fail: why => { toast(why); setVisual(false, false); },
   open: (t, head) => openAt(t, head), typed: (line, text) => { if (cur) sound.typed(line, text, cur.path); },
+  dictate: e => dictateKey(e),
   key: e => { if (locked || document.querySelector('dialog[open]')) return; if (globalKey(e)) return; if (e.altKey && /^[0-9]$/.test(e.key)) { e.preventDefault(); visual.mark(e.key === '0' ? '' : marks()[Number(e.key) - 1]?.[0] ?? ''); } },
 });
 const editor = new Editor({
   change: md => wrote(md), open: t => openTarget(t), upload: f => uploadAny(f),
+  grammar: {
+    // A note with its own password is only read when that is asked for.
+    may: () => !!cur && !cur.secret, check: async (text, signal) => (await api.proof(text, languages(), signal)).corrected,
+    failed: m => toast(`Grammar is not being checked: ${m.replace(/\.$/, '')}.`),
+  },
   rich: html => toMarkdown(html, keepPicture()), icons: () => marks().map(m => m[0]), typed: (line, text) => { if (cur) sound.typed(line, text, cur.path); },
   notes: () => index.notes.map(n => (index.notes.filter(m => baseName(m.path) === baseName(n.path)).length > 1 ? n.path : baseName(n.path))), tags: () => tagCounts().map(t => t[0]),
 });
@@ -615,7 +663,7 @@ const setMark = (icon: string) => (visualOn() ? visual.mark(icon) : editor.mark(
 const visualBtn = h('button', { type: 'button', cls: 'txt', title: 'Write as in a word processor, without signs of Markdown', onclick: () => setVisual(!wantVisual) }, 'Visual');
 const linkBtn = tool('[[ ]]', 'Link a note', () => run(linkNote)());
 const writeBar = h('div', { cls: 'write-bar', role: 'toolbar', 'aria-label': 'Formatting' }, visualBtn, pageTools, linkBtn, iconBtn('star', 'Marker', e => menu(e.currentTarget as HTMLElement, [...marks().map(([m, name], i) => ({ label: `${m}  ${name}${i < 9 ? `  (Alt+${i + 1})` : ''}`, run: () => setMark(m) })), { label: 'No marker  (Alt+0)', run: () => setMark('') }])),
-  iconBtn('spell', 'Check spelling and grammar', () => proof()), iconBtn('mind', 'Mind map or state machine', e => drawingMenu(e.currentTarget as HTMLElement)), iconBtn('clip', 'Picture or any file', () => { const f = h('input', { type: 'file', multiple: true, onchange: () => run(attachToPage)([...(f.files ?? [])]) }); f.click(); }));
+  dictateBtn, iconBtn('spell', 'Check spelling and grammar', () => proof()), iconBtn('mind', 'Mind map or state machine', e => drawingMenu(e.currentTarget as HTMLElement)), iconBtn('clip', 'Picture or any file', () => { const f = h('input', { type: 'file', multiple: true, onchange: () => run(attachToPage)([...(f.files ?? [])]) }); f.click(); }));
 /** Pick a note and put a link to it at the cursor. */
 async function linkNote() {
   const names = index.notes.map(n => (index.notes.some(m => m !== n && baseName(m.path) === baseName(n.path)) ? n.path : baseName(n.path)));
@@ -748,6 +796,7 @@ function noteMenu(at: HTMLElement) {
     { label: 'Properties…', icon: 'props', run: openProps },
     { label: 'Insert a table, board or calendar of notes…', icon: 'views', run: () => viewMenu(at, true) },
     { label: 'Mind map or state machine…', icon: 'mind', run: () => drawingMenu(at) },
+    { label: 'Dictate', icon: 'dictate', run: () => void dictate.press() },
     { label: 'Check spelling and grammar…', icon: 'spell', run: () => proof() },
     { label: 'New subpage', icon: 'plus', run: run(async () => { await make(cur!.path + '/Untitled', { unique: true }); title.focus(); title.select(); }) },
     { label: shelf.pins.includes(cur.path) ? 'Remove from favourites' : 'Add to favourites', icon: 'pin', run: run(() => togglePin(cur!.path)) },
@@ -965,7 +1014,7 @@ const talk = new AssistantPanel({
 });
 const goes: Partial<Record<ActionId, () => void>> = {
   switcher: () => switcher(), commands: () => openCommands(), map: () => openMap(), new: () => newNote(), tasks: () => openTasks(), today: () => journal(), journal: () => openJournal(), tag: () => editTags(), assistant: () => talk.toggle(),
-  record: () => { if (sound.recording) void sound.stop(); else if (cur && screen === 'note') void sound.start(); }, marked: () => openMarked(), stamp, focus: focusMode,
+  dictate: () => { void dictate.press(); }, record: () => { if (sound.recording) void sound.stop(); else if (cur && screen === 'note') void sound.start(); }, marked: () => openMarked(), stamp, focus: focusMode,
   replace: () => openReplace(), table: run(insertTable), lock: () => { if (index.encrypted) run(hooks.lock)(); }, page: () => { if (mode === 'canvas') setMode('page'); setReading(!reading); },
   now: run(() => nowBar.choose()), thought: () => thought(), next: () => leaveNext(), beside: () => chooseBeside(), tabnew: run(async () => { const p = await ask({ title: 'Open in a new tab', placeholder: 'Find or create a note', choices }); if (p) await (info(p) ? openNote(p, 'tab') : make(p)); }), tabnext: () => stepTab(1), tabprev: () => stepTab(-1), tabclose: () => { if (cur) closeTab(cur.path); }, tabback: () => { const p = tabs.away[0]; if (p) run(openNote)(p, 'tab'); else toast('Nothing was put away.'); },
   other: () => { if (PANE) window.parent.focus(); else if (beside()) beside()!.focus(); },
@@ -1042,6 +1091,8 @@ const hooks: SettingsHooks = {
   width: v => { if (v !== undefined) { setWidth(v); void refonted(); } return widthOf(); },
   dates: (k, v) => { const key = 'inkmap.' + k; if (v !== undefined) { if (v) localStorage.setItem(key, v); else localStorage.removeItem(key); redated(); } return localStorage.getItem(key) ?? ''; },
   spelling: v => { if (v !== undefined) { setSpelling(v); editor.respell(); beside()?.theme(); } return spellOn(); },
+  cleanUp: v => { if (v !== undefined) { if (v) localStorage.setItem('inkmap.dictate.clean', '1'); else localStorage.removeItem('inkmap.dictate.clean'); } return cleanOn(); },
+  grammar: v => { if (v !== undefined) { setGrammar(v); editor.respell(); beside()?.theme(); } return grammarOn(); },
   reload: async () => { await sound.stop(); await flushAll(); return () => { sessionStorage.setItem('inkmap.set', '1'); location.reload(); }; },
   theme: v => { if (v !== undefined) { if (v === 'system') localStorage.removeItem('inkmap.theme'); else localStorage.setItem('inkmap.theme', v); rethemed(); } return localStorage.getItem('inkmap.theme') ?? 'system'; },
   font: (part, v) => { if (v !== undefined) { setFont(part, v); void refonted(); } return fontOf(part); },
@@ -1369,7 +1420,7 @@ const head = h('header', { cls: 'head' }, iconBtn('menu', 'Show or hide the side
 const mainEl = h('main', {}, page, board.el, map.el, tasksEl, markedEl, journalView.el, blank, panel, plugins.el, talk.el);
 const work = h('div', { cls: 'work' }, nowBar.el, tabBar, head, wasBar, mainEl, sound.el);
 document.body.classList.toggle('pane', PANE);
-document.getElementById('app')!.append(side, work, split, sound.pill, speech.bar, h('button', { type: 'button', cls: 'txt unfocus', onclick: () => focusMode() }, 'Show everything'));
+document.getElementById('app')!.append(side, work, split, sound.pill, dictate.el, speech.bar, h('button', { type: 'button', cls: 'txt unfocus', onclick: () => focusMode() }, 'Show everything'));
 function layout() {
   const note = screen === 'note' && !!cur;
   page.hidden = !note || mode === 'canvas'; board.el.hidden = !note || mode === 'page';

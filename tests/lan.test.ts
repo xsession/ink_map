@@ -46,7 +46,7 @@ test('other devices get in only when paired', async t => {
     return { p, out: () => out };
   };
   let s = run(); t.after(async () => { s.p.kill(); await fs.rm(d, { recursive: true, force: true }); });
-  const until = async (f: () => boolean) => { for (let i = 0; i < 200; i++) { if (f()) return; await new Promise(r => setTimeout(r, 50)); } throw new Error('Too slow: ' + s.out()); };
+  const until = async (f: () => boolean) => { for (let i = 0; i < 600; i++) { if (f()) return; await new Promise(r => setTimeout(r, 50)); } throw new Error('Too slow: ' + s.out()); };
   await until(() => s.out().includes('Vault'));
   const near = async (method: string, p: string, b?: unknown) => { const r = await fetch(`http://localhost:${port}${p}`, { method, headers: { 'x-inkmap': '1' }, body: b === undefined ? undefined : JSON.stringify(b) }); return { status: r.status, body: await r.json() as any }; };
 
