@@ -1,3 +1,4 @@
+import { showStored } from './dates.ts';
 import { ask, h, iconBtn, menu, toast, type Choice } from './dom.ts';
 import { addStep, parseTasks, stepsOf, toggleTask } from './links.ts';
 import type { Task } from './types.ts';
@@ -31,7 +32,7 @@ export class NowBar {
   /** Choose from the open tasks, or write what it is. */
   async choose() {
     const all = offered(await this.o.tasks()), pick = (q: string): Choice[] => {
-      const list = all.map((t, i) => ({ t, i })).filter(x => !q || x.t.text.toLowerCase().includes(q.toLowerCase())).slice(0, 7).map(({ t, i }) => ({ label: t.text, hint: t.due ? `${t.due} · ${t.path}` : t.path, value: String(i) }));
+      const list = all.map((t, i) => ({ t, i })).filter(x => !q || x.t.text.toLowerCase().includes(q.toLowerCase())).slice(0, 7).map(({ t, i }) => ({ label: t.text, hint: t.due ? `${showStored(t.due)} · ${t.path}` : t.path, value: String(i) }));
       return q ? [...list, { label: `Start “${q}”`, value: '+' + q }] : list;
     };
     const v = await ask({ title: 'What are you doing now?', placeholder: 'One thing: choose a task or write it', choices: pick });

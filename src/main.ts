@@ -15,6 +15,9 @@ import { baseName, cleanTag, folderOf, frontTags, headings, MARKS, pageText, par
 import { JournalView } from './journal.ts';
 import { ACTIONS, type ActionId } from './keys.ts';
 import { PluginHost } from './plugins.ts';
+import { proofDialog } from './proofui.ts';
+import { applySpelling, matchSpelling, setSpelling, spellOn } from './spell.ts';
+import { dayStyle, showDay, showMoment, showStored, showTime } from './dates.ts';
 import { dayName, DAYS, EVERYWHERE, fill, FOLDER, FOR, JOURNAL, journalDate, questions, templateFor, templateUses, weekName, WEEKS } from './templates.ts';
 import { MapView } from './map.ts';
 import { renderMarkdown, tablesIn } from './markdown.ts';
@@ -25,7 +28,10 @@ import { confirmBox, lockScreen, modal, passwordBox, settings, syncNow, type Set
 import { exportPDF, exportSVG, SHEETS, svgToPNG } from './export.ts';
 import { INKS, thumbnail } from './render.ts';
 import { blankTable, gridEditor } from './table.ts';
-import { swapBlock } from './base.ts';
+import { blocksIn, swapBlock } from './base.ts';
+import { editMachine, machineView, newMachine } from './machineui.ts';
+import { editMap, mapView, newMap } from './mindmapui.ts';
+import { parseMap } from './mindmap.ts';
 import { diagram } from './diagram.ts';
 import { propsOf, setProp, showValue } from './props.ts';
 import { PropPanel } from './propui.ts';
@@ -33,6 +39,7 @@ import { FILTERS } from './query.ts';
 import { Reminders } from './remind.ts';
 import { flushOutbox, worker } from './outbox.ts';
 import { NowBar } from './now.ts';
+import { applyFonts, fontOf, setFont, setSize, setWidth, SIZES, sizeOf, usedFont, widthOf } from './fonts.ts';
 import { Tabs, howOf, type How } from './tabs.ts';
 import { baseView, newBase, redrawViews } from './views.ts';
 import { emptyBoard, type Board, type Index, type Item, type Marked, type NoteData, type NoteInfo, type PropValue, type Recording, type Replace, type Rev, type Shelf, type Task } from './types.ts';
@@ -78,9 +85,12 @@ function applyTheme() {
   const t = localStorage.getItem('inkmap.theme'), dark = t ? t === 'dark' : media.matches, root = document.documentElement;
   root.dataset.theme = dark ? 'dark' : 'light'; root.dataset.look = localStorage.getItem('inkmap.look') === 'dense' ? 'dense' : 'plain';
   for (const [k, v] of Object.entries(INKS)) root.style.setProperty(`--c-${k}`, v[dark ? 1 : 0]);
+  applyFonts();
 }
 applyTheme();
 const rethemed = () => { applyTheme(); board.retheme(); map.retheme(); drawPage(); plugins.retheme(); if (screen === 'journal') journalView.show(...journalArgs()); beside()?.theme(); };
+/** Text has another size in another font, so measure the canvas again. */
+async function refonted() { applyFonts(); await Promise.all((['ui', 'read'] as const).flatMap(p => [400, 600].map(w => document.fonts.load(`${w} 16px ${usedFont(p)}`)))).catch(() => {}); rethemed(); board.rerender(); }
 media.addEventListener('change', () => rethemed());
 
 // ---- shared rendering --------------------------------------------------------
@@ -98,8 +108,38 @@ async function thumb(target: string, w = 236, hh = 130): Promise<HTMLCanvasEleme
 const render = (md: string, check?: (n: number) => void, resized?: () => void, table?: (n: number) => void) => renderMarkdown(md, {
   exists: t => !!resolve(t), open: (t, head) => openAt(t, head), folded: check ? folds : undefined, tag: t => showTag(t),
   embed: t => thumb(t, 560, 300).catch(() => null), check, resized, table, block: (l, c) => plugins.block(l, c) ?? (l === 'mermaid' ? diagram(c) : null),
+  drawing: (lang, code, n) => drawingView(lang, code, n, md, !!check),
   base: (code, n) => baseView(code, { notes: () => index.notes, kinds: () => shelf.kinds, here: cur?.path ?? '', id: `${check ? cur?.path : 'card'}\n${n}${check ? '' : code}`, open: p => run(openNote)(p), edit: editNote, create: createIn, fail, thumb: p => thumb(p, 220, 110),
     ...(check && cur?.md === md && { save: next => { visual.settle(); const out = cur && swapBlock(cur.md, 'base', n, code, next); if (out) setMd(out); else toast('Change this view in the text of the page.'); } }) }) });
+/** A mind map or state machine in a page. It can be edited where the page itself is shown, not in cards and previews. */
+function drawingView(lang: string, code: string, n: number, md: string, live: boolean): HTMLElement {
+  const edit = live && cur?.md === md ? () => editDrawing(lang, code, n) : undefined;
+  return lang === 'mindmap' ? mapView(code, live ? { open: (t, head) => openAt(t, head), exists: t => !!resolve(t), edit } : {}) : machineView(code, edit);
+}
+/** Open the editor for a drawing: the `n`th of its kind in the page, or a new one for `n` null. */
+function editDrawing(lang: string, code: string, n: number | null) {
+  const c = cur; if (!c) return;
+  const put = (md: string) => { setMd(md); }, block = (next: string) => `\`\`\`${lang}\n${next}\n\`\`\``;
+  const save = (next: string): string | null => {
+    if (cur !== c) return 'Another note is open now, so this could not be saved.';
+    visual.settle();
+    if (n === null) { addText(block(next)); if (mode === 'canvas') setMode('page'); if (!reading) setReading(true); return null; }
+    const out = swapBlock(c.md, lang, n, code, next);
+    if (out) { put(out); return null; }
+    // The text around it changed while the window was open. Nothing drawn may be lost.
+    put(`${c.md.trimEnd()}\n\n${block(next)}\n`); toast('The page changed meanwhile, so the drawing was added at its end.'); return null;
+  };
+  const shut = () => { if (!reading) focusPage(); };
+  if (lang === 'mindmap') void editMap(code, { save, exists: t => !!resolve(t), names: index.notes.map(x => (index.notes.some(y => y !== x && baseName(y.path) === baseName(x.path)) ? x.path : baseName(x.path))) }).then(shut, fail);
+  else try { void editMachine(code, { save }).then(shut, fail); } catch (e) { toast(`This state machine cannot be opened. ${(e as Error).message}`); }
+}
+const newDrawing = (lang: string) => { if (cur) editDrawing(lang, lang === 'mindmap' ? newMap(baseName(cur.path)) : newMachine(baseName(cur.path)), null); };
+/** The drawings of the page, to edit them without leaving the way of writing, and new ones. */
+function drawingMenu(at: HTMLElement) {
+  if (!cur) return; visual.settle(); const md = cur.md, maps = blocksIn(md, 'mindmap'), machines = blocksIn(md, 'statemachine');
+  menu(at, [...maps.map((c, n) => ({ label: `Edit “${parseMap(c).text.slice(0, 40) || 'Mind map'}”`, icon: 'mind', run: () => editDrawing('mindmap', c, n) })), ...machines.map((c, n) => ({ label: `Edit “${/^\s*machine[ \t]+(\S+)/.exec(c)?.[1] ?? 'State machine'}”`, icon: 'states', run: () => editDrawing('statemachine', c, n) })),
+    { label: 'New mind map…', icon: 'mind', run: () => newDrawing('mindmap') }, { label: 'New state machine…', icon: 'states', run: () => newDrawing('statemachine') }]);
+}
 /** List the notes with a tag in the sidebar. */
 function showTag(t: string) { const m = mainPane(); if (m) { m.tag(t); return; } filter = { tag: t }; search.value = ''; showSide(true); drawSide(); }
 /** Change the text of any note, the open one included. */
@@ -198,7 +238,8 @@ const wants = { calm: true, dim: false, was: true };
 type Want = keyof typeof wants;
 const want = (k: Want): boolean => { const v = localStorage.getItem('inkmap.want.' + k); return v === null ? wants[k] : v === '1'; };
 function setWant(k: Want, v: boolean) { localStorage.setItem('inkmap.want.' + k, v ? '1' : '0'); applyWants(); drawWas(); beside()?.theme(); }
-function applyWants() { document.body.classList.toggle('calm', want('calm')); document.body.classList.toggle('dim', want('dim')); moreBtn.setAttribute('aria-expanded', String(!want('calm'))); moreBtn.lastChild!.textContent = want('calm') ? 'More' : 'Less'; }
+function applyWants() {
+  applySpelling(); document.body.classList.toggle('calm', want('calm')); document.body.classList.toggle('dim', want('dim')); moreBtn.setAttribute('aria-expanded', String(!want('calm'))); moreBtn.lastChild!.textContent = want('calm') ? 'More' : 'Less'; }
 const placeOf = (p: string): Place | null => { try { return JSON.parse(memory().getItem('inkmap.place:' + p) ?? 'null'); } catch { return null; } };
 /** Remember the part of the page that is on screen, by its paragraph, so that a resized window does not matter. */
 function keepPlace() {
@@ -225,7 +266,7 @@ let hiddenWas = '';
 function drawWas() {
   const c = cur, next = c ? nextIn(c.md) : '', show = !!c && screen === 'note' && (!!next || (away > 0 && want('was'))) && hiddenWas !== c.path + next;
   wasBar.hidden = !show; if (!show) return;
-  const d = new Date(away), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(away).setHours(0, 0, 0, 0)) / 864e5), when = `${days < 1 ? 'today' : days === 1 ? 'yesterday' : d.toLocaleDateString([], { day: 'numeric', month: 'long' })}, ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  const d = new Date(away), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(away).setHours(0, 0, 0, 0)) / 864e5), when = `${days < 1 ? 'today' : days === 1 ? 'yesterday' : showDay(d, { day: 'numeric', month: 'long' })}, ${showTime(d)}`;
   wasBar.replaceChildren(...[next && h('span', {}, h('b', {}, 'Next step: '), next), next && h('button', { type: 'button', cls: 'txt', onclick: () => { if (cur === c) setMd(setProp(c.md, NEXT, null)); drawWas(); } }, 'Done'), away > 0 && h('span', { cls: 'muted' }, `You were last here ${when}.`),
     !next && h('button', { type: 'button', cls: 'txt', onclick: () => leaveNext() }, 'Set a next step'), h('span', { cls: 'gap' }), iconBtn('close', 'Hide this line', () => { hiddenWas = c.path + next; away = 0; drawWas(); })].filter((x): x is HTMLElement => !!x));
 }
@@ -523,10 +564,11 @@ const uploadAny = (f: File) => (/^(image\/(png|jpeg|webp|gif|avif)|application\/
 let hasVisual = false, wantVisual = localStorage.getItem('inkmap.visual') === '1';
 const visualOn = () => hasVisual && wantVisual;
 const visual = new Visual({
-  change: wrote, upload: uploadAny, icons: () => marks().map(m => m[0]), used: () => used(), fail: why => { toast(why); setVisual(false); },
+  change: wrote, upload: uploadAny, icons: () => marks().map(m => m[0]), used: () => used(), say: t => toast(t), moved: () => drawTools(), files: f => run(attachToPage)(f),
+  // The wish for the visual editor stays, so the next start tries it again.
+  fail: why => { toast(why); setVisual(false, false); },
   open: (t, head) => openAt(t, head), typed: (line, text) => { if (cur) sound.typed(line, text, cur.path); },
   key: e => { if (locked || document.querySelector('dialog[open]')) return; if (globalKey(e)) return; if (e.altKey && /^[0-9]$/.test(e.key)) { e.preventDefault(); visual.mark(e.key === '0' ? '' : marks()[Number(e.key) - 1]?.[0] ?? ''); } },
-  command: name => { if (/readAloud|listen/.test(name)) readAloud(); else if (/mindmap/.test(name)) openMap(); },
 });
 const editor = new Editor({
   change: md => wrote(md), open: t => openTarget(t), upload: f => uploadAny(f),
@@ -539,13 +581,41 @@ const openMap = run(async () => { board.finishEditing(); await flush(); const [,
 
 const pageBody = h('div', { cls: 'page-body' });
 const tool = (label: string, name: string, go: () => void) => h('button', { type: 'button', cls: 'txt', title: name, 'aria-label': name, onmousedown: (e: Event) => e.preventDefault(), onclick: go }, label);
-const plainTools = h('span', { cls: 'tools' }, tool('H1', 'Heading', () => editor.prefix('# ')), tool('H2', 'Smaller heading', () => editor.prefix('## ')), tool('B', 'Bold (Ctrl+B)', () => editor.wrap('**')), tool('I', 'Italic (Ctrl+I)', () => editor.wrap('*')), tool('S', 'Struck out (Ctrl+Shift+X)', () => editor.wrap('~~')), tool('Mark', 'Highlight (Ctrl+Shift+H)', () => editor.wrap('==')),
-  tool('•', 'List', () => editor.prefix('- ')), tool('1.', 'Numbered list', () => editor.prefix('1. ')), tool('☑', 'Tasks', () => editor.prefix('- [ ] ')), tool('❝', 'Quote', () => editor.prefix('> ')), iconBtn('table', 'Table', () => run(insertTable)()));
+/** One bar for both ways to write: a tool puts signs into the Markdown, or runs a command of the visual editor. */
+interface Tool { el: HTMLButtonElement; cmd?: string; value?: string; seen?: boolean }
+const tools: Tool[] = [], sep = () => h('span', { cls: 'sep' }), only = new Set<HTMLElement>();
+function both(face: string, name: string, plain: (() => void) | null, see: string | (() => void), o: { icon?: boolean; value?: string } = {}): HTMLButtonElement {
+  const cmd = typeof see === 'string' ? see : undefined, go = () => { if (!visualOn()) plain?.(); else if (cmd) visual.run(cmd, o.value ? { value: o.value } : undefined); else (see as () => void)(); };
+  const el = tool(o.icon ? '' : face, name, go); if (o.icon) { el.className = 'ib'; el.append(icon(face)); }
+  tools.push({ el, cmd, value: o.value }); if (!plain) only.add(el);
+  return el;
+}
+const levels = h('select', { 'aria-label': 'Kind of paragraph', title: 'Kind of paragraph (Ctrl+1 to Ctrl+6)', onchange: () => { if (levels.value === 'paragraph') visual.run('paragraph'); else visual.run('heading', { value: levels.value }); } }, h('option', { value: 'paragraph' }, 'Text'), ...[1, 2, 3, 4, 5, 6].map(n => h('option', { value: `heading${n}` }, `Heading ${n}`)));
+only.add(levels);
+const plainHeads = [tool('H1', 'Heading', () => editor.prefix('# ')), tool('H2', 'Smaller heading', () => editor.prefix('## '))];
+const seenSep = sep(); only.add(seenSep);
+const pageTools = h('span', { cls: 'tools' }, both('undo', 'Undo (Ctrl+Z)', null, 'undo', { icon: true }), both('redo', 'Redo (Ctrl+Y)', null, 'redo', { icon: true }), seenSep, levels, ...plainHeads, sep(),
+  both('B', 'Bold (Ctrl+B)', () => editor.wrap('**'), 'bold'), both('I', 'Italic (Ctrl+I)', () => editor.wrap('*'), 'italic'), both('U', 'Underlined (Ctrl+U)', null, 'underline'), both('S', 'Struck out (Ctrl+Shift+X)', () => editor.wrap('~~'), 'strikethrough'), both('Mark', 'Highlight (Ctrl+Shift+H)', () => editor.wrap('=='), () => visual.wrap('==')), both('<>', 'Code in the line', () => editor.wrap('`'), 'code'), sep(),
+  both('•', 'List', () => editor.prefix('- '), 'bulletedList'), both('1.', 'Numbered list', () => editor.prefix('1. '), 'numberedList'), both('☑', 'Tasks', () => editor.prefix('- [ ] '), 'todoList'), both('❝', 'Quote', () => editor.prefix('> '), 'blockQuote'), both('{ }', 'Block of code', null, 'codeBlock'), both('table', 'Table', () => run(insertTable)(), () => visual.table(), { icon: true }), both('―', 'Line across the page', null, 'horizontalLine'), sep(),
+  both('open', 'Link to a web page', null, () => visual.link(), { icon: true }));
+/** Show which tools apply at the cursor of the visual editor. */
+function drawTools() {
+  const seen = !reading && visualOn();
+  for (const el of only) el.hidden = !seen;
+  for (const el of plainHeads) el.hidden = seen;
+  for (const t of tools) {
+    if (!seen || !t.cmd) { t.el.disabled = false; t.el.removeAttribute('aria-pressed'); continue; }
+    const c = visual.at(t.cmd); t.el.disabled = !c.on;
+    if (/^(undo|redo|horizontalLine)$/.test(t.cmd)) continue;
+    t.el.setAttribute('aria-pressed', String(!!c.value));
+  }
+  if (seen) { const l = visual.at('heading'); levels.disabled = !l.on && !visual.at('paragraph').on; levels.value = typeof l.value === 'string' ? l.value : 'paragraph'; }
+}
 const setMark = (icon: string) => (visualOn() ? visual.mark(icon) : editor.mark(icon));
 const visualBtn = h('button', { type: 'button', cls: 'txt', title: 'Write as in a word processor, without signs of Markdown', onclick: () => setVisual(!wantVisual) }, 'Visual');
 const linkBtn = tool('[[ ]]', 'Link a note', () => run(linkNote)());
-const writeBar = h('div', { cls: 'write-bar', role: 'toolbar', 'aria-label': 'Formatting' }, visualBtn, plainTools, linkBtn, iconBtn('star', 'Marker', e => menu(e.currentTarget as HTMLElement, [...marks().map(([m, name], i) => ({ label: `${m}  ${name}${i < 9 ? `  (Alt+${i + 1})` : ''}`, run: () => setMark(m) })), { label: 'No marker  (Alt+0)', run: () => setMark('') }])),
-  iconBtn('clip', 'Picture or any file', () => { const f = h('input', { type: 'file', multiple: true, onchange: () => run(attachToPage)([...(f.files ?? [])]) }); f.click(); }));
+const writeBar = h('div', { cls: 'write-bar', role: 'toolbar', 'aria-label': 'Formatting' }, visualBtn, pageTools, linkBtn, iconBtn('star', 'Marker', e => menu(e.currentTarget as HTMLElement, [...marks().map(([m, name], i) => ({ label: `${m}  ${name}${i < 9 ? `  (Alt+${i + 1})` : ''}`, run: () => setMark(m) })), { label: 'No marker  (Alt+0)', run: () => setMark('') }])),
+  iconBtn('spell', 'Check spelling and grammar', () => proof()), iconBtn('mind', 'Mind map or state machine', e => drawingMenu(e.currentTarget as HTMLElement)), iconBtn('clip', 'Picture or any file', () => { const f = h('input', { type: 'file', multiple: true, onchange: () => run(attachToPage)([...(f.files ?? [])]) }); f.click(); }));
 /** Pick a note and put a link to it at the cursor. */
 async function linkNote() {
   const names = index.notes.map(n => (index.notes.some(m => m !== n && baseName(m.path) === baseName(n.path)) ? n.path : baseName(n.path)));
@@ -557,7 +627,7 @@ async function linkNote() {
   if (picked && !reading) { if (visualOn()) visual.type(`[[${picked}]]`); else editor.insert(`[[${picked}]]`); }
 }
 /** Switch between the visual editor and Markdown. */
-function setVisual(v: boolean) { visual.settle(); wantVisual = v; localStorage.setItem('inkmap.visual', v ? '1' : '0'); if (!v && cur) editor.load(cur.md); drawPage(); if (!reading) focusPage(); }
+function setVisual(v: boolean, keep = true) { visual.settle(); wantVisual = v; if (keep) localStorage.setItem('inkmap.visual', v ? '1' : '0'); if (!v && cur) editor.load(cur.md); drawPage(); if (!reading) focusPage(); }
 const focusPage = () => { if (visualOn()) visual.focus(); else editor.view.focus(); };
 async function attachToPage(files: File[]) {
   for (const f of files) { const pic = /^image\/(png|jpeg|webp|gif|avif)$/.test(f.type), src = await (pic ? api.upload(f) : api.attach(f)); (visualOn() ? visual : editor).insert(pic ? `![](${src})\n` : `[${f.name.replace(/[[\]]/g, '')}](${src})\n`); }
@@ -574,8 +644,8 @@ function drawPage() {
   if (!cur || screen !== 'note' || mode === 'canvas') { visual.close(); return; }
   readBtn.textContent = reading ? 'Edit' : 'Done';
   const seen = !reading && visualOn();
-  page.classList.toggle('wide', seen); visualBtn.hidden = !hasVisual; visualBtn.setAttribute('aria-pressed', String(wantVisual)); plainTools.hidden = seen;
-  if (seen) { visual.show(pageBody, cur.md); return; }
+  page.classList.toggle('wide', seen); visualBtn.hidden = !hasVisual; visualBtn.setAttribute('aria-pressed', String(wantVisual)); drawTools();
+  if (seen) { visual.show(pageBody, cur.md, cur.path); return; }
   visual.close();
   if (!reading) { pageBody.replaceChildren(editor.view.dom); editor.view.requestMeasure(); return; }
   const view = pageText(cur.md).trim() ? render(cur.md, n => { if (cur) setMd(toggleTask(cur.md, n)); }, undefined, n => run(editTable)(n))
@@ -590,6 +660,16 @@ function drawPage() {
   pageBody.replaceChildren(view);
 }
 function setMd(md: string) { if (!cur) return; cur.md = md; cur.mdDirty = true; editor.load(md); board.setDoc(md); drawPage(); touch(); }
+/** Have the page's text corrected, one mistake at a time. */
+const proof = run(async () => {
+  const c = cur; if (!c) return; visual.settle(); board.finishEditing();
+  if (!c.md.trim()) { toast('There is no typed text on this page.'); return; }
+  await proofDialog({ md: c.md, choose: () => openSettings('.ai-set'), put: (was, next) => {
+    if (cur !== c || c.md !== was) return false;
+    if (mode !== 'canvas' && !reading && !visualOn()) editor.swap(next); else setMd(next);
+    return cur.md === next;
+  } });
+});
 /** Edit a table in the text through the grid. */
 async function editTable(n: number) {
   const c = cur, was = c?.md ?? '', { src, tables } = tablesIn(was), t = tables[n];
@@ -667,6 +747,8 @@ function noteMenu(at: HTMLElement) {
     { label: 'Tags…', icon: 'tag', run: () => editTags() },
     { label: 'Properties…', icon: 'props', run: openProps },
     { label: 'Insert a table, board or calendar of notes…', icon: 'views', run: () => viewMenu(at, true) },
+    { label: 'Mind map or state machine…', icon: 'mind', run: () => drawingMenu(at) },
+    { label: 'Check spelling and grammar…', icon: 'spell', run: () => proof() },
     { label: 'New subpage', icon: 'plus', run: run(async () => { await make(cur!.path + '/Untitled', { unique: true }); title.focus(); title.select(); }) },
     { label: shelf.pins.includes(cur.path) ? 'Remove from favourites' : 'Add to favourites', icon: 'pin', run: run(() => togglePin(cur!.path)) },
     { label: speech.bar.hidden ? 'Read aloud' : 'Stop reading aloud', icon: 'speak', run: readAloud },
@@ -703,7 +785,7 @@ function readAloud() {
   if (text) run(() => speech.start(text))(); else toast('There is no text to read.');
 }
 function stamp() {
-  const d = new Date(), text = `${dayName(d)} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  const d = new Date(), text = `${dayStyle() ? showDay(d) : dayName(d)} ${showTime(d)}`;
   if (!cur || screen !== 'note') return;
   if (mode !== 'canvas' && !reading) { if (visualOn()) visual.type(text); else editor.insert(text); } else if (mode !== 'page') board.place([{ id: 'x', t: 'card', x: 0, y: 0, w: 200, h: 48, text, c: 'ink' }]); else addText(text);
 }
@@ -813,7 +895,7 @@ async function versions() {
       view.replaceChildren(v.board.items.length ? thumbnail(v.board, v.md, 460, 260) : '', render(v.md),
         h('div', { cls: 'row' }, h('button', { type: 'button', cls: 'primary', onclick: run(async () => { await flush(); show(await api.revert(n.path, at)); await refresh(); close(); toast('Restored. The version you had is in the history too.'); }) }, 'Restore this version')));
     };
-    const side = h('div', { cls: 'version-list' }, ...list.map(v => h('button', { type: 'button', onclick: (e: Event) => run(pick)(v.at, e.currentTarget as HTMLElement) }, new Date(v.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))));
+    const side = h('div', { cls: 'version-list' }, ...list.map(v => h('button', { type: 'button', onclick: (e: Event) => run(pick)(v.at, e.currentTarget as HTMLElement) }, showMoment(new Date(v.at)))));
     void pick(list[0].at, side.firstElementChild as HTMLElement).catch(fail);
     return [h('div', { cls: 'versions' }, side, view)];
   }, true);
@@ -821,7 +903,7 @@ async function versions() {
 const openTrash = run(async () => {
   const list = await api.trashed();
   await modal('Trash', close => list.length ? [
-    h('div', { cls: 'trash' }, ...list.map(t => h('div', {}, h('span', {}, t.path, h('small', {}, new Date(t.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))), h('button', { type: 'button', cls: 'txt', onclick: run(async () => { const r = await api.restore(t); close(); await refresh(); await openNote(r.path); }) }, 'Restore')))),
+    h('div', { cls: 'trash' }, ...list.map(t => h('div', {}, h('span', {}, t.path, h('small', {}, showMoment(new Date(t.at)))), h('button', { type: 'button', cls: 'txt', onclick: run(async () => { const r = await api.restore(t); close(); await refresh(); await openNote(r.path); }) }, 'Restore')))),
     h('div', { cls: 'row' }, h('button', { type: 'button', cls: 'danger', onclick: run(async () => { if (await confirmBox('Empty the trash?', `${list.length} ${list.length === 1 ? 'note' : 'notes'} will be deleted for good. This cannot be undone.`, 'Delete for good')) { await api.emptyTrash(); close(); toast('The trash is empty.'); } }) }, 'Empty trash')),
   ] : [h('p', {}, 'The trash is empty.')]);
 });
@@ -843,7 +925,7 @@ function taskRow(t: Task) {
   const text = render(t.text), box = h('input', { type: 'checkbox', 'aria-label': t.text, onchange: run(async () => {
     await editNote(t.path, md => toggleTask(md, t.n)); await drawTasks();
   }) });
-  return h('div', { cls: 'task-row' }, box, text, t.repeat && h('small', { cls: 'muted' }, t.repeat), t.due && h('time', {}, t.due + (t.time ? ' ' + t.time : '')), iconBtn('target', 'Do this now', () => run(() => nowBar.start(t))()), h('button', { type: 'button', cls: 'txt', onclick: () => run(openNote)(t.path) }, baseName(t.path)));
+  return h('div', { cls: 'task-row' }, box, text, t.repeat && h('small', { cls: 'muted' }, t.repeat), t.due && h('time', {}, showStored(t.due + (t.time ? ' ' + t.time : ''))), iconBtn('target', 'Do this now', () => run(() => nowBar.start(t))()), h('button', { type: 'button', cls: 'txt', onclick: () => run(openNote)(t.path) }, baseName(t.path)));
 }
 const reminders = new Reminders({ tasks: () => api.tasks(), open: p => { if (info(p)) run(openNote)(p); }, secret: () => index.encrypted, ready: () => !PANE && !locked && !!index.vault });
 // ---- marked -------------------------------------------------------------------------------
@@ -878,7 +960,7 @@ const plugins = new PluginHost({
 });
 const talk = new AssistantPanel({
   note: () => (cur && screen === 'note' ? cur.path : ''), before: () => hooks.flush(), after: () => reloadAll(), fail,
-  render: md => renderMarkdown(md, { closed: true, exists: t => !!resolve(t), open: t => { if (resolve(t)) openTarget(t); else toast('There is no such note.'); }, tag: t => showTag(t), embed: t => thumb(t, 280, 160).catch(() => null) }),
+  render: md => renderMarkdown(md, { closed: true, drawing: (lang, code) => (lang === 'mindmap' ? mapView(code, {}) : machineView(code)), exists: t => !!resolve(t), open: t => { if (resolve(t)) openTarget(t); else toast('There is no such note.'); }, tag: t => showTag(t), embed: t => thumb(t, 280, 160).catch(() => null) }),
   settings: () => openSettings('.ai-set'), toggled: on => aiBtn.setAttribute('aria-pressed', String(on)),
 });
 const goes: Partial<Record<ActionId, () => void>> = {
@@ -896,8 +978,9 @@ const openCommands = run(async () => {
     ...templates().map(t => ({ label: `New note from “${baseName(t.path)}”`, hint: 'Template', run: run(() => fromTemplate(t.path)) })),
     { label: 'Quick note', run: run(async () => { await flush(); location.assign('/capture.html'); }) },
     { label: 'New table, board or calendar of notes', run: () => viewMenu(head, false) },
-    ...(cur ? [{ label: 'Properties of this note', run: openProps }, { label: 'Copy a link to this paragraph', run: run(copyBlockLink) }, { label: 'Insert a table, board or calendar of notes', run: () => viewMenu(head, true) }, { label: 'Insert a template', run: run(insertTemplate) }, { label: 'Save this note as a template', run: run(saveTemplate) }, { label: 'Version history', run: run(versions) }, { label: 'Read aloud, or stop', run: readAloud }, { label: 'Replay the drawing', run: () => { if (mode === 'page') setMode('canvas'); setTimeout(() => board.replay(), 60); } }] : []),
+    ...(cur ? [{ label: 'Check spelling and grammar', run: () => proof() }, { label: 'New mind map', run: () => newDrawing('mindmap') }, { label: 'New state machine', run: () => newDrawing('statemachine') }, { label: 'Properties of this note', run: openProps }, { label: 'Copy a link to this paragraph', run: run(copyBlockLink) }, { label: 'Insert a table, board or calendar of notes', run: () => viewMenu(head, true) }, { label: 'Insert a template', run: run(insertTemplate) }, { label: 'Save this note as a template', run: run(saveTemplate) }, { label: 'Version history', run: run(versions) }, { label: 'Read aloud, or stop', run: readAloud }, { label: 'Replay the drawing', run: () => { if (mode === 'page') setMode('canvas'); setTimeout(() => board.replay(), 60); } }] : []),
     { label: 'Switch between the plain and the dense style', run: () => { localStorage.setItem('inkmap.look', document.documentElement.dataset.look === 'dense' ? 'plain' : 'dense'); rethemed(); layout(); } },
+    ...([['Larger text', 1], ['Smaller text', -1]] as const).map(([label, n]) => ({ label, hint: `${sizeOf()} %`, run: () => { hooks.size(SIZES[Math.max(0, Math.min(SIZES.length - 1, SIZES.indexOf(sizeOf()) + n))]); toast(`Text size ${sizeOf()} %`); } })),
     { label: 'Import from OneNote, Word or the web', run: importMenu },
     ...(cur?.path.startsWith(FOLDER) ? [{ label: 'Use this template for new notes in…', run: run(assignTemplate) }] : []),
     { label: 'Settings', run: () => openSettings() }, { label: 'Sync now', run: run(async () => { if ((await api.status()).sync) await syncNow(hooks); else openSettings(); }) }, { label: 'Trash', run: () => openTrash() },
@@ -945,15 +1028,36 @@ async function reload() {
   }
   if (cur === n && !dirty() && !saving && (disk.rev.md !== n.rev.md || disk.rev.ink !== n.rev.ink)) show(disk);
 }
+const SEATED = ['inkmap.last', 'inkmap.tabs', 'inkmap.now', 'inkmap.beside', 'inkmap.last.beside', 'inkmap.closed'];
 const hooks: SettingsHooks = {
   flush: () => flushAll(),
   lock: async () => { await flushAll(); await api.lock(); showLock(); },
   changed: async what => {
-    if (what === 'encrypted') for (const k of Object.keys(localStorage)) if (/^inkmap\.(view:|last|closed|tabs|place:|now|beside)/.test(k)) localStorage.removeItem(k);
+    if (what === 'encrypted') for (const k of Object.keys(localStorage)) if (/^inkmap\.(view:|last|closed|tabs|place:|now|beside|kept:)/.test(k)) localStorage.removeItem(k);
     if ((await api.status()).state === 'locked') { showLock(); return; }
     await reloadAll();
     if (cur) named(cur.path);
   },
+  size: v => { if (v !== undefined) { setSize(v); void refonted(); } return sizeOf(); },
+  width: v => { if (v !== undefined) { setWidth(v); void refonted(); } return widthOf(); },
+  dates: (k, v) => { const key = 'inkmap.' + k; if (v !== undefined) { if (v) localStorage.setItem(key, v); else localStorage.removeItem(key); redated(); } return localStorage.getItem(key) ?? ''; },
+  spelling: v => { if (v !== undefined) { setSpelling(v); editor.respell(); beside()?.theme(); } return spellOn(); },
+  reload: async () => { await sound.stop(); await flushAll(); return () => { sessionStorage.setItem('inkmap.set', '1'); location.reload(); }; },
+  theme: v => { if (v !== undefined) { if (v === 'system') localStorage.removeItem('inkmap.theme'); else localStorage.setItem('inkmap.theme', v); rethemed(); } return localStorage.getItem('inkmap.theme') ?? 'system'; },
+  font: (part, v) => { if (v !== undefined) { setFont(part, v); void refonted(); } return fontOf(part); },
+  openFolder: async (path, make) => {
+    const from = (await api.status()).vault;
+    await sound.stop(); await flushAll();
+    // Tabs and the like belong to a folder. Names from an encrypted one are not kept.
+    const kept: Record<string, string> = {}, old = memory();
+    for (const k of SEATED) { const v = old.getItem(k); if (v !== null) kept[k] = v; }
+    await api.openFolder(path, make);
+    if (!index.encrypted) localStorage.setItem('inkmap.kept:' + from, JSON.stringify(kept));
+    cur = null; clearTimeout(timer); clearTimeout(refreshTimer);
+    for (const m of [localStorage, sessionStorage]) for (const k of Object.keys(m)) if (SEATED.includes(k) || /^inkmap\.(view|place):/.test(k)) m.removeItem(k);
+    sessionStorage.setItem('inkmap.moved', '1'); history.replaceState(null, '', '/'); location.reload();
+  },
+  visual: v => { if (v !== undefined) setVisual(v); return { there: hasVisual, on: wantVisual }; },
   want: (k, v) => { if (v !== undefined) setWant(k as Want, v); return want(k as Want); },
   tabs: v => { if (v !== undefined) { tabs.limit = v; localStorage.setItem('inkmap.tabmax', String(v)); tabs.trim(); keepTabs(); drawTabs(); } return tabs.limit; },
   look: v => { if (v) { localStorage.setItem('inkmap.look', v); rethemed(); layout(); } return document.documentElement.dataset.look!; },
@@ -963,6 +1067,8 @@ const hooks: SettingsHooks = {
   keys, rekeyed: () => { board.relabel(); readBtn.title = 'Edit or read' + keys.hint('page'); },
   reading: { on: readingOn, set: v => { localStorage.setItem('inkmap.read', v ? '1' : '0'); void api.status().then(s => { hasModel = s.model; readSoon(0); }); }, all: readAll },
 };
+/** Dates look different now: draw again what shows some. */
+function redated() { drawPage(); drawWas(); if (screen === 'journal') journalView.show(...journalArgs()); if (screen === 'tasks') void openTasks(); beside()?.theme(); }
 const openSettings = run(async (at?: string) => { await settings(hooks, at); });
 const editing = { before: () => hooks.flush(), after: () => reloadAll() };
 const openReplace = (o: Partial<Replace> = {}) => run(() => replaceDialog(o, editing))();
@@ -1238,7 +1344,7 @@ async function followed(from: string, to: string) {
   if (p && p !== cur?.path && (p === from || p.startsWith(from + '/'))) { await refresh(); await beside()!.open(to + p.slice(from.length)); }
 }
 if (PANE) (window as Linked).inkmapBeside = {
-  path: () => cur?.path ?? '', dirty: () => dirty(), open: p => openNote(p, 'here'), flush: async () => { board.finishEditing(); await flush(); }, reload: () => reload(), lock: () => showLock(), theme: () => { applyWants(); rethemed(); },
+  path: () => cur?.path ?? '', dirty: () => dirty(), open: p => openNote(p, 'here'), flush: async () => { board.finishEditing(); await flush(); }, reload: () => reload(), lock: () => showLock(), theme: () => { applyWants(); editor.respell(); void refonted(); },
   restart: async () => { locked?.remove(); locked = null; await start(); }, focus: () => { window.focus(); flash(); },
 };
 else (window as Linked).inkmapMain = {
@@ -1301,6 +1407,7 @@ addEventListener('popstate', e => { const p = e.state?.note ?? decodeURIComponen
 
 if (!PANE) showSide(localStorage.getItem('inkmap.side') !== '0' && innerWidth >= 800);
 layout();
+if (!PANE) void matchSpelling().catch(() => {});
 async function start() {
   const st = await api.status();
   hasVisual = await Visual.there(); hasModel = st.model; hasOffice = st.office;
@@ -1314,6 +1421,12 @@ async function start() {
     await refresh(); const p = memory().getItem('inkmap.last.beside');
     if (p && info(p)) await openNote(p, 'here'); else await mainPane()?.close();
     await document.fonts.ready; board.remeasure(); readSoon(); return;
+  }
+  if (!PANE && sessionStorage.getItem('inkmap.set')) { sessionStorage.removeItem('inkmap.set'); toast('The settings from the file are in use.'); }
+  if (sessionStorage.getItem('inkmap.moved')) {
+    sessionStorage.removeItem('inkmap.moved');
+    if (st.state === 'plain') try { for (const [k, v] of Object.entries(JSON.parse(localStorage.getItem('inkmap.kept:' + st.vault) ?? '{}'))) if (SEATED.includes(k)) localStorage.setItem(k, String(v)); } catch { /* start afresh */ }
+    localStorage.removeItem('inkmap.kept:' + st.vault);
   }
   await refresh();
   // Only now is it known whether the vault is encrypted, and so where these are kept.

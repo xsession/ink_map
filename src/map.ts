@@ -1,3 +1,4 @@
+import { usedFont } from './fonts.ts';
 import { iconBtn } from './dom.ts';
 import { h } from './dom.ts';
 import { baseName, folderOf, resolveNote } from './links.ts';
@@ -153,7 +154,7 @@ export class MapView {
         n.asked = true; this.loading++;
         void this.o.thumb(n.n.path).then(p => { n.pic = p; }).catch(() => { n.pic = null; }).finally(() => { this.loading--; this.draw(); });
       }
-      g.font = '600 13px "Instrument Sans Variable", sans-serif'; g.fillStyle = css.getPropertyValue('--text');
+      g.font = `600 13px ${usedFont('ui')}`; g.fillStyle = css.getPropertyValue('--text');
       let name = baseName(n.n.path);
       if (g.measureText(name).width > W) { while (name && g.measureText(name + '…').width > W) name = name.slice(0, -1); name += '…'; }
       g.fillText(name, n.x, t + H + 17);

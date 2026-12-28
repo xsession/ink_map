@@ -82,6 +82,8 @@ export class Lan {
       }
     });
   }
+  /** Let go of the port. What is set stays as it is. */
+  close() { return this.stop(); }
   private stop() { return this.queue(async () => { clearInterval(this.timer); this.code = null; const g = this.gate; this.gate = this.tls = null; g?.close(); for (const s of this.socks) s.destroy(); }); }
   async set(on: boolean) {
     if (!on && this.forced) throw new VaultError(409, 'InkMap was started with --lan, which keeps this on');

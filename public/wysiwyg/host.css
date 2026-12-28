@@ -1,10 +1,44 @@
-.ck.ck-editor__main > .ck-content.ck-editor__editable { padding: 20px max(32px, calc(50% - 328px)) 30vh; line-height: 1.65; box-shadow: none !important; overflow-y: auto; }
-.ck.ck-toolbar, .ck.ck-balloon-panel, .ck.ck-dropdown__panel { font-family: var(--ui); }
-.ck.ck-toolbar { padding: 2px 18px; }
-.ck-content .image img { margin: 0; } .ck-content .image { margin: 12px 0; text-align: left; }
-.ck-content pre, .ck-content code { font-family: ui-monospace, monospace !important; font-size: .88em; }
-.ck.ck-editor__editable pre[data-language='Kept as written'] { border-left: 3px solid var(--faint); }
-#editor-startup-error { padding: 24px; }
-html[data-look=dense] { --ck-border-radius: 2px; --ck-ui-component-min-height: 1.9em; --ck-spacing-unit: .4em; --ck-icon-size: 15px; --ck-font-size-base: 12px; }
-[data-look=dense] .ck.ck-toolbar { padding: 0 4px; } [data-look=dense] .ck.ck-editor__main > .ck-content.ck-editor__editable { padding: 10px max(22px, calc(50% - 408px)) 30vh; line-height: 1.5; }
-[data-look=dense] .ck-content .table table :is(td, th) { padding: 2px 7px; }
+/* The visual editor as a part of InkMap's page. The colours and fonts come from InkMap; see host.js. */
+@media (max-width: 480px) { .ck.ck-editor__main > .ck-content.ck-editor__editable { padding-left: 14px !important; } }
+html { scrollbar-width: thin; scrollbar-color: var(--line) transparent; --mono: ui-monospace, 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
+  --ck-color-todo-list-checkmark: var(--accent); --ck-todo-list-checkmark-size: 16px !important; --ck-color-widget-hover-border: var(--faint) !important; --ck-color-table-focused-cell-background: transparent !important; --ck-color-engine-placeholder-text: var(--faint) !important; }
+/* The tools are in InkMap's own bar above the page. */
+.ck.ck-editor > .ck-editor__top { display: none !important; }
+#editor-startup-error { display: none; }
+.ck.ck-editor__main > .ck-content.ck-editor__editable { padding: 18px max(20px, calc(100% - 740px)) 30vh 20px; line-height: 1.65; border: 0 !important; box-shadow: none !important; overflow-y: auto; overflow-wrap: anywhere; }
+
+/* Text looks as it does on the page that is read; compare .md in src/style.css. */
+.ck.ck-content :is(h1, h2, h3, h4, h5, h6) { line-height: 1.25; margin: 1.3em 0 .4em; padding: 0; border: 0; font-weight: 650; }
+.ck.ck-content > :first-child { margin-top: 0 !important; }
+.ck.ck-content h1 { font-size: 1.7em; } .ck.ck-content h2 { font-size: 1.35em; } .ck.ck-content h3 { font-size: 1.12em; } .ck.ck-content :is(h4, h5, h6) { font-size: 1em; }
+.ck.ck-content :is(p, ul, ol, pre, blockquote) { margin: 0 0 .8em; } .ck.ck-content :is(li, td, th, blockquote) > p:last-child, .ck.ck-content :is(li ul, li ol) { margin-bottom: 0; }
+.ck.ck-content :is(ul, ol) { padding-left: 1.4em; } .ck.ck-content .todo-list { padding-left: calc(var(--ck-todo-list-checkmark-size) + 10px); } .ck.ck-content .todo-list .todo-list__label > input { left: calc(-10px - var(--ck-todo-list-checkmark-size)); margin-right: calc(0px - var(--ck-todo-list-checkmark-size)); }
+.ck.ck-content a { color: var(--link); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.ck.ck-content blockquote { background: none; margin-left: 0; padding: 0 0 0 14px; border-left: 3px solid var(--line); color: var(--muted); font-style: normal; overflow: visible; }
+.ck.ck-content :is(pre, code) { font-family: var(--mono) !important; }
+.ck.ck-content code { font-size: .86em; background: var(--hover); color: inherit; padding: .1em .35em; border-radius: 4px; }
+.ck.ck-content pre { background: var(--hover); color: var(--text); padding: 12px 14px; border-radius: 8px; min-width: 0; } .ck.ck-content pre code { background: none; padding: 0; }
+.ck.ck-editor__editable.ck-content pre[data-language]::after { font: 10.5px var(--mono); color: var(--muted); background: none; top: 4px; right: 8px; padding: 0; }
+.ck.ck-content pre[data-language='Kept as written'] { background: none; border: 1px dashed var(--line); border-left: 3px solid var(--faint); }
+.ck.ck-content hr { height: 1px; background: var(--line); border: 0; margin: 1.2em 0; }
+.ck.ck-content .table { margin: 0 0 .8em; } .ck.ck-content .table table { width: auto; border-color: var(--line); } .ck.ck-content .table table :is(td, th) { border: 1px solid var(--line); padding: 4px 10px; min-width: 2em; } .ck.ck-content .table table th { background: none; font-weight: 700; }
+.ck.ck-content .image img { margin: 0; } .ck.ck-content .image { margin: 0 0 .8em; text-align: left; }
+.ck.ck-content .todo-list .todo-list__label > input::before { border: 1px solid var(--faint); border-radius: 3px; } .ck.ck-content .todo-list .todo-list__label > input[checked]::before { background: var(--accent); border-color: var(--accent); } .ck.ck-content .todo-list .todo-list__label > input[checked]::after { border-color: var(--paper); }
+/* Signs of InkMap that are plain text to the editor; see `tint` in src/visual.ts. */
+::highlight(ink-link) { color: var(--link); } ::highlight(ink-mark) { background-color: color-mix(in srgb, var(--c-yellow) 38%, transparent); } ::highlight(ink-kind) { color: var(--accent); }
+
+/* The small bars over tables, links and pictures. */
+.ck.ck-toolbar, .ck.ck-balloon-panel, .ck.ck-dropdown__panel, .ck.ck-button, .ck.ck-input, .ck.ck-label { font-family: var(--ui) !important; }
+.ck.ck-balloon-panel, .ck.ck-dropdown__panel { background: var(--raised); border: 1px solid var(--line); box-shadow: var(--shadow); } .ck.ck-toolbar, .ck.ck-list { background: var(--raised); }
+.ck.ck-button.ck-on:not(.ck-disabled) { background: var(--pick); color: var(--pick-text); box-shadow: inset 0 0 0 1px var(--accent); }
+.ck.ck-input:focus { border-color: var(--accent) !important; box-shadow: none !important; }
+
+html[data-look=dense] { --ck-border-radius: 2px !important; --ck-ui-component-min-height: 24px !important; --ck-spacing-unit: .4em !important; --ck-icon-size: 15px !important; --ck-font-size-base: 12px !important; --ck-todo-list-checkmark-size: 13px !important; --ck-balloon-arrow-height: 5px !important; --ck-balloon-arrow-half-width: 5px !important; }
+[data-look=dense] .ck.ck-toolbar { padding: 1px; } [data-look=dense] .ck.ck-list { padding: 2px; } [data-look=dense] .ck.ck-list__item .ck-button { padding: 3px 9px; min-width: 0; }
+[data-look=dense] .ck.ck-editor__main > .ck-content.ck-editor__editable { padding: 10px max(12px, calc(100% - 1028px)) 30vh 12px; line-height: 1.5; }
+[data-look=dense] .ck.ck-content :is(pre, code) { border-radius: 2px; } [data-look=dense] .ck.ck-content pre { padding: 8px 10px; border: 1px solid var(--line); background: var(--raised); }
+[data-look=dense] .ck.ck-content pre[data-language='Kept as written'] { border: 1px dashed var(--line); border-left: 2px solid var(--faint); background: none; }
+[data-look=dense] .ck.ck-content blockquote { border-left-width: 2px; padding-left: 10px; }
+[data-look=dense] .ck.ck-content .table table :is(td, th) { padding: 2px 7px; } [data-look=dense] .ck.ck-content .table table th { background: var(--raised); }
+[data-look=dense] .ck.ck-content .todo-list .todo-list__label > input::before { border-radius: 1px; }
+[data-look=dense] .ck.ck-content [data-language]::after { letter-spacing: .06em; text-transform: uppercase; }

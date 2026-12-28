@@ -2,8 +2,10 @@ import type { Board, Replace, Task } from './types.ts';
 
 // Group 1 swallows code so links and tags inside it are ignored.
 // Inside a table the bar before a link's alias is written \|.
-const CODE = '(```[\\s\\S]*?(?:```|$)|`[^`\\n]*`)';
-const wiki = () => new RegExp(`${CODE}|(!?)\\[\\[([^\\[\\]|#\\\\\\n]+)(#[^\\[\\]|\\\\\\n]*)?(\\\\?\\|[^\\[\\]\\n]*)?\\]\\]`, 'g');
+const INNER = '```[\\s\\S]*?(?:```|$)|`[^`\\n]*`', CODE = `(${INNER})`;
+// A mind map is code to Markdown, but its links are links: only its first and last line are passed over.
+const MAP = '(?<=^|\\n)```mindmap(?=\\s)|(?<=(?:^|\\n)```mindmap\\s(?:(?!```)[\\s\\S])*)```';
+const wiki = () => new RegExp(`(${MAP}|${INNER})|(!?)\\[\\[([^\\[\\]|#\\\\\\n]+)(#[^\\[\\]|\\\\\\n]*)?(\\\\?\\|[^\\[\\]\\n]*)?\\]\\]`, 'g');
 const IMAGE = /\.(png|jpe?g|gif|webp|avif|svg)$/i;
 
 export const isImage = (s: string) => IMAGE.test(s);

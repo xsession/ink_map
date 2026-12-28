@@ -1,3 +1,4 @@
+import { showStored } from './dates.ts';
 import { toast } from './dom.ts';
 import type { Task } from './types.ts';
 
@@ -26,7 +27,7 @@ export class Reminders {
       const all = await this.o.tasks(), told = new Set<string>(JSON.parse(localStorage.getItem(PAST) ?? '[]')), due = dueNow(all, Date.now(), told);
       if (!due.length) return;
       localStorage.setItem(PAST, JSON.stringify([...told, ...due.map(d => d.id)].slice(-500)));
-      if (due.length > 3) this.say(`${due.length} tasks are due`, '', due[0].task.path, 'many'); else for (const { task, id } of due) this.say(this.o.secret() ? 'A task is due' : task.text.replace(/\[\[(?:[^\]|]*\|)?([^\]]+)\]\]/g, '$1').replace(/[*_`]|==/g, '') || 'A task is due', task.time ? `${task.due} ${task.time}` : task.due!, task.path, id);
+      if (due.length > 3) this.say(`${due.length} tasks are due`, '', due[0].task.path, 'many'); else for (const { task, id } of due) this.say(this.o.secret() ? 'A task is due' : task.text.replace(/\[\[(?:[^\]|]*\|)?([^\]]+)\]\]/g, '$1').replace(/[*_`]|==/g, '') || 'A task is due', showStored(task.time ? `${task.due} ${task.time}` : task.due!), task.path, id);
     } catch { /* locked or offline: the next look tries again */ } finally { this.busy = false; }
   }
   private say(title: string, body: string, path: string, tag: string) {

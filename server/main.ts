@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -10,33 +10,53 @@ import { seed } from './seed.ts';
 import { fetchModel, modelFile, modelReady } from './model.ts';
 import { Ai } from './ai.ts';
 import { Assistant } from './assistant.ts';
+import { proofread } from './proof.ts';
 import { Backups, zip } from './backup.ts';
 import { Idle } from './idle.ts';
 import { Lan } from './lan.ts';
 import { officeReady, officeToPdf } from './office.ts';
+import { gitOf, listFolder, recentFolders, saveFolder, startFolder, usable } from './place.ts';
 import { frame, Plugins } from './plugins.ts';
 import { dataDir, Sync } from './sync.ts';
 import { Tools } from './tools.ts';
 import { Vault, VaultError } from './vault.ts';
 
 const { values: opt } = parseArgs({ options: {
-  vault: { type: 'string', default: process.env.INKMAP_VAULT ?? path.join(homedir(), 'InkMap') },
+  vault: { type: 'string' },
   port: { type: 'string', default: process.env.INKMAP_PORT ?? '4747' },
   lan: { type: 'boolean', default: false },
   'no-examples': { type: 'boolean', default: false },
 } });
 const port = Number(opt.port);
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
-const vault = new Vault(opt.vault!);
-await fs.mkdir(vault.root, { recursive: true });
-if (!opt['no-examples'] && (await vault.state()) === 'plain') await seed(vault);
-const sync = new Sync(vault);
-await sync.load();
-const ai = new Ai(), assistant = new Assistant(ai, vault);
-const idle = new Idle(vault, () => !!sync.state()?.running || assistant.working);
-await idle.load();
-const plugins = new Plugins(), backups = new Backups(vault, dataDir());
-await backups.load();
+const place = startFolder(opt.vault), ai = new Ai(), plugins = new Plugins();
+// A chosen folder may be on a disk that is not connected. An empty one made in its place would look like lost notes.
+if (place.from === 'saved') { if (!(await fs.stat(place.root).catch(() => null))?.isDirectory()) { console.error(`The notes folder ${place.root} is not there. Connect its disk, or start InkMap with --vault and another folder.`); process.exit(1); } }
+else await fs.mkdir(place.root, { recursive: true });
+/** Everything that belongs to one notes folder. */
+async function enter(root: string) {
+  const vault = new Vault(root), sync = new Sync(vault), assistant = new Assistant(ai, vault), idle = new Idle(vault, () => !!sync.state()?.running || assistant.working), backups = new Backups(vault, dataDir());
+  await sync.load(); await idle.load(); await backups.load();
+  return { vault, sync, assistant, idle, backups, seat: createHash('sha256').update(root).digest('hex').slice(0, 16) };
+}
+let { vault, sync, assistant, idle, backups, seat } = await enter(place.root);
+if (!opt['no-examples'] && place.from !== 'saved' && (await vault.state()) === 'plain') await seed(vault);
+let moving = false;
+/** Show the notes of another folder. The present one is left as it is. */
+async function moveTo(p: unknown, make: boolean) {
+  const root = await usable(p, make);
+  if (root === vault.root) return;
+  if (moving || sync.state()?.running) throw new VaultError(409, 'Wait until the sync has finished');
+  moving = true;
+  try {
+    const old = { vault, sync, assistant, idle, backups, lan }, next = await enter(root);
+    await saveFolder(root, old.vault.root);
+    old.sync.stop(); old.idle.stop(); old.assistant.stop(); await old.assistant.clear(); await old.backups.stop();
+    // A save that is under way still belongs to the old folder.
+    await old.vault.lock(async () => { ({ vault, sync, assistant, idle, backups, seat } = next); old.vault.forget(); });
+    await old.lan.close(); lan = newLan(); await lan.load();
+  } finally { moving = false; }
+}
 // Leave through 'exit', which also ends a model server that InkMap started.
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, () => process.exit(0));
 const pdfjs = path.join(path.dirname(fileURLToPath(import.meta.resolve('pdfjs-dist/package.json'))));
@@ -72,6 +92,9 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
   const route = `${req.method} ${url.pathname}`;
   // A custom header forces a CORS preflight, so other websites cannot write to the vault.
   if (req.method !== 'GET' && req.headers['x-inkmap'] !== '1') throw new VaultError(403, 'Forbidden');
+  // A window that still shows another folder must not write its notes into this one.
+  const same = () => { const s = req.headers['x-inkmap-vault']; if (s && s !== seat) throw new VaultError(409, 'InkMap has another notes folder open now. Copy what is not saved, then reload this window'); };
+  if (route !== 'GET /api/status') same();
   await idle.check();
   // The conversation quotes notes, so it must not outlive the lock.
   if (!assistant.empty && (await vault.state()) === 'locked') await assistant.clear();
@@ -86,6 +109,7 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
   if (req.method !== 'GET') {
     try { b = JSON.parse((await body(req)).toString('utf8')); }
     catch (e) { if (e instanceof VaultError) throw e; throw new VaultError(400, 'Invalid JSON'); }
+    same();
     if (b.md !== undefined && typeof b.md !== 'string') throw new VaultError(400, 'Invalid note');
     if (b.board !== undefined && !Array.isArray(b.board?.items)) throw new VaultError(400, 'Invalid canvas');
   }
@@ -116,6 +140,12 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
       // These settings can start a program, so other devices may not change them.
       here();
       await ai.save(b); await assistant.clear(); return ai.shown();
+    }
+    case 'POST /api/proof': {
+      // Notes must not be read out through a locked vault's page, and a closed window stops the model.
+      if ((await vault.state()) === 'locked') throw new VaultError(423, 'The vault is locked');
+      const gone = new AbortController(), off = () => gone.abort(); req.socket.once('close', off);
+      try { return await proofread(ai, b.text, b.languages, AbortSignal.any([gone.signal, AbortSignal.timeout(600_000)])); } finally { req.socket.off('close', off); }
     }
     case 'GET /api/ai/models': return ai.listed();
     case 'GET /api/ai/nearby': return ai.nearby();
@@ -152,7 +182,9 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
     case 'PUT /api/lan': here(); await lan.set(b.on === true); return lan.state();
     case 'POST /api/lan/code': here(); return lan.newCode();
     case 'POST /api/lan/remove': here(); await lan.remove(String(b.id)); return lan.state();
-    case 'GET /api/status': return { near, vault: vault.root, state: await vault.state(), model: await modelReady(), office: await officeReady(), backup: backups.state, sync: sync.state(), recovery: !!(await vault.keyFile())?.recovery, autoLock: idle.minutes };
+    case 'GET /api/folders': here(); return listFolder(q('path'));
+    case 'PUT /api/folder': here(); await moveTo(b.path, b.make === true); return {};
+    case 'GET /api/status': return { near, vault: vault.root, seat, folder: { git: near ? await gitOf(vault.root) : null, recent: near ? recentFolders(vault.root) : [], given: place.from === 'given' }, state: await vault.state(), model: await modelReady(), office: await officeReady(), backup: backups.state, sync: sync.state(), recovery: !!(await vault.keyFile())?.recovery, autoLock: idle.minutes };
     case 'POST /api/unlock': await vault.unlock(String(b.password)); return {};
     case 'POST /api/lock': vault.forget(); await assistant.clear(); return {};
     case 'POST /api/encrypt': await vault.encrypt(b.password); await sync.forgetBase(); return {};
@@ -238,7 +270,8 @@ const answer = (near: boolean): http.RequestListener => async (req, res) => {
   }
 };
 const server = http.createServer(answer(true));
-const lan = new Lan(vault.root, dataDir(), port + 1, opt.lan!, answer(false));
+const newLan = () => new Lan(vault.root, dataDir(), port + 1, opt.lan!, answer(false));
+let lan = newLan();
 // Started by the desktop window: end with it, even if it crashes. Open requests, such as a last save, are finished first.
 if (process.env.INKMAP_WINDOW) process.stdin.resume().on('close', () => { server.close(() => process.exit()); server.closeIdleConnections(); setTimeout(() => process.exit(), 5000).unref(); });
 server.on('error', (e: NodeJS.ErrnoException) => {

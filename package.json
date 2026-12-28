@@ -15,7 +15,7 @@
     "app": "electron .",
     "dev": "vite",
     "build": "tsc && node wysiwyg/build.mjs && vite build",
-    "visual": "node wysiwyg/build.mjs",
+    "visual": "node wysiwyg/build.mjs --strict",
     "typecheck": "tsc",
     "test": "node --test 'tests/*.test.ts'"
   },

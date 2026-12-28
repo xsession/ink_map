@@ -39,13 +39,15 @@ export class Backups {
   state: BackupState = { dir: '', keep: 14 };
   private file: string;
   private vault: Vault;
-  private busy: Promise<void> | null = null;
+  private busy: Promise<void> | null = null; private timers: NodeJS.Timeout[] = [];
+  /** Stop looking, and wait for a copy that is being written. */
+  async stop() { for (const t of this.timers) clearTimeout(t); await this.busy; }
   constructor(vault: Vault, home: string) { this.vault = vault; this.file = path.join(home, 'backups.json'); }
   async load() {
     const all = await this.all();
     if (all[this.vault.root]) this.state = { ...this.state, ...all[this.vault.root] };
     // Look once an hour, since a computer may sleep through any fixed time.
-    setInterval(() => void this.due().catch(() => {}), 3600_000).unref(); setTimeout(() => void this.due().catch(() => {}), 20_000).unref();
+    this.timers = [setInterval(() => void this.due().catch(() => {}), 3600_000), setTimeout(() => void this.due().catch(() => {}), 20_000)]; for (const t of this.timers) t.unref();
   }
   private async all(): Promise<Record<string, BackupState>> { try { return JSON.parse(await fs.readFile(this.file, 'utf8')); } catch { return {}; } }
   private async store() { await writeAtomic(this.file, JSON.stringify({ ...(await this.all()), [this.vault.root]: this.state }, null, 1), 0o600); }

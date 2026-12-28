@@ -3,6 +3,7 @@ import { ask, h, iconBtn, menu, toast } from './dom.ts';
 import { baseName, folderOf } from './links.ts';
 import { kindOf, parseAs, PropError, setProp, showValue } from './props.ts';
 import { modal } from './settings.ts';
+import { monthGrid, showStored } from './dates.ts';
 import { addDays, dayName } from './templates.ts';
 import type { NoteInfo, PropKind, PropValue } from './types.ts';
 
@@ -36,11 +37,11 @@ export function baseView(code: string, k: ViewHooks): HTMLElement {
   /** A link to the note with its name. */
   const link = (n: NoteInfo) => h('a', { href: '#', cls: 'wiki', title: n.path, onclick: (e: Event) => { e.preventDefault(); k.open(n.path); } }, baseName(n.path));
   /** Turn `[[Note|text]]` in a value into its text. */
-  const pretty = (s: string) => s.replace(/\[\[(?:[^\]|]*\|)?([^\]]+)\]\]/g, '$1');
+  const pretty = (s: string) => showStored(s.replace(/\[\[(?:[^\]|]*\|)?([^\]]+)\]\]/g, '$1'));
   function cell(n: NoteInfo, key: string, w: World): HTMLElement | string {
     if (key === 'file.name' || key === 'file.basename') return link(n);
     const v = valueOf(key, n, w);
-    if (!canWrite(key) || n.locked) return key.startsWith('file.') && key.endsWith('time') ? show(v).slice(0, 16) : pretty(show(v));
+    if (!canWrite(key) || n.locked) return key.startsWith('file.') && key.endsWith('time') ? showStored(show(v).slice(0, 16)) : pretty(show(v));
     const own = n.props?.[key], kind = kindOf(key, own, k.kinds(), k.notes());
     if (kind === 'checkbox') return h('input', { type: 'checkbox', checked: own === true, 'aria-label': `${key} of ${baseName(n.path)}`, onchange: (e: Event) => run(() => write(n, key, (e.target as HTMLInputElement).checked))() });
     const b = h('button', { type: 'button', cls: 'cell', 'aria-label': `${key} of ${baseName(n.path)}: ${showValue(own) || 'empty'}`, onclick: () => edit(b, n, key, kind, own) }, pretty(showValue(own)));
@@ -56,14 +57,14 @@ export function baseView(code: string, k: ViewHooks): HTMLElement {
     b.replaceWith(box); i.focus(); if (i.type === 'text') i.select();
   }
   /** Fields below the name on a card. */
-  const fields = (n: NoteInfo, v: View, b: Base, w: World, skip = '') => v.order.filter(x => !/^file\.(base)?name$/.test(x) && x !== skip).flatMap(x => { const t = pretty(show(valueOf(x, n, w))); return t ? [h('small', {}, h('i', {}, nameOf(x, b) + ' '), x === 'file.mtime' ? t.slice(0, 10) : t)] : []; });
+  const fields = (n: NoteInfo, v: View, b: Base, w: World, skip = '') => v.order.filter(x => !/^file\.(base)?name$/.test(x) && x !== skip).flatMap(x => { const raw = show(valueOf(x, n, w)), t = pretty(x === 'file.mtime' ? raw.slice(0, 10) : raw); return t ? [h('small', {}, h('i', {}, nameOf(x, b) + ' '), t)] : []; });
 
   function table(v: View, b: Base, r: ReturnType<typeof runBase>) {
     const cols = v.order.length ? v.order : ['file.name'];
     const heads = cols.map(c => { const s = v.sort[0]?.property === c ? v.sort[0].direction : '', name = nameOf(c, b);
       return h('th', { 'aria-sort': s ? (s === 'ASC' ? 'ascending' : 'descending') : undefined }, k.save ? h('button', { type: 'button', title: `Sort by ${name}`, onclick: run(() => change(d => { if (s === 'DESC') d.deleteIn(['views', state.at, 'sort']); else d.setIn(['views', state.at, 'sort'], d.createNode([{ property: c, direction: s ? 'DESC' : 'ASC' }])); })) }, name, s && (s === 'ASC' ? ' ↑' : ' ↓')) : name); });
     const line = (n: NoteInfo) => h('tr', {}, ...cols.map(c => { const x = cell(n, c, r.world); return h('td', { cls: typeof n.props?.[c] === 'number' ? 'num' : undefined }, x); }));
-    return h('div', { cls: 'base-scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...heads)), h('tbody', {}, ...(v.groupBy ? r.groups.flatMap(g => [h('tr', { cls: 'group' }, h('th', { colspan: String(cols.length) }, g.key ?? 'None', h('small', {}, ` ${g.rows.length}`))), ...g.rows.map(line)]) : r.rows.map(line)))));
+    return h('div', { cls: 'base-scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...heads)), h('tbody', {}, ...(v.groupBy ? r.groups.flatMap(g => [h('tr', { cls: 'group' }, h('th', { colspan: String(cols.length) }, pretty(g.key ?? 'None'), h('small', {}, ` ${g.rows.length}`))), ...g.rows.map(line)]) : r.rows.map(line)))));
   }
   /** Let something be dragged by its note, and dropped on `el`. */
   const drag = (x: HTMLElement, n: NoteInfo) => { x.draggable = true; x.addEventListener('dragstart', e => { e.dataTransfer?.setData('application/x-inkmap', n.path); e.dataTransfer?.setData('text/plain', `[[${baseName(n.path)}]]`); e.stopPropagation(); }); };
@@ -80,7 +81,7 @@ export function baseView(code: string, k: ViewHooks): HTMLElement {
     return h('div', { cls: 'base-scroll' }, h('div', { cls: 'kanban' }, ...groups.map(g => {
       const col = h('section', { 'aria-label': g.key ?? 'None' }, h('header', {}, h('b', {}, pretty(g.key ?? 'None')), h('small', {}, String(g.rows.length)), !fixed && iconBtn('plus', `New note in ${g.key ?? 'None'}`, run(() => create(b, v, { [by]: value(g) })))),
         ...g.rows.map(n => {
-          const c = h('article', {}, link(n), !fixed && !n.locked && iconBtn('more', `Move ${baseName(n.path)}`, e => menu(e.currentTarget as HTMLElement, groups.map(t => ({ label: t.key ?? 'None', on: t === g, run: run(() => write(n, by, value(t))) })))), ...fields(n, v, b, r.world, by));
+          const c = h('article', {}, link(n), !fixed && !n.locked && iconBtn('more', `Move ${baseName(n.path)}`, e => menu(e.currentTarget as HTMLElement, groups.map(t => ({ label: pretty(t.key ?? 'None'), on: t === g, run: run(() => write(n, by, value(t))) })))), ...fields(n, v, b, r.world, by));
           if (!fixed) drag(c, n); return c;
         }));
       if (!fixed) drop(col, async n => { if (!g.rows.includes(n)) await write(n, by, value(g)); });
@@ -90,7 +91,7 @@ export function baseView(code: string, k: ViewHooks): HTMLElement {
   function calendar(v: View, b: Base, r: ReturnType<typeof runBase>) {
     const by = v.date;
     if (!by) return h('p', { cls: 'muted' }, 'A calendar needs a property with a date. ', k.save && h('button', { type: 'button', cls: 'txt', onclick: run(() => viewDialog()) }, 'Choose one'));
-    const at = state.month ??= new Date(), y = at.getFullYear(), m = at.getMonth(), first = new Date(y, m, 1), start = addDays(first, -((first.getDay() + 6) % 7)), weeks = Math.ceil(((first.getDay() + 6) % 7 + new Date(y, m + 1, 0).getDate()) / 7), now = dayName(new Date());
+    const at = state.month ??= new Date(), y = at.getFullYear(), m = at.getMonth(), first = new Date(y, m, 1), { start, weeks } = monthGrid(y, m), now = dayName(new Date());
     const days = new Map<string, NoteInfo[]>(); let none = 0;
     for (const n of r.rows) { const d = show(valueOf(by, n, r.world)).slice(0, 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) { none++; continue; } if (!days.has(d)) days.set(d, []); days.get(d)!.push(n); }
     const go = (n: number) => { state.month = n ? new Date(y, m + n, 1) : new Date(); draw(); }, fixed = !canWrite(by);

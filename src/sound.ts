@@ -1,3 +1,4 @@
+import { showMoment } from './dates.ts';
 import { api, ApiError } from './api.ts';
 import { ask, h, iconBtn, menu, toast } from './dom.ts';
 import { uid, type Board, type Item, type Recording } from './types.ts';
@@ -107,7 +108,7 @@ export class Sound {
   }
   /** Offer recordings that were cut off by a crash or a closed window. */
   async rescue() {
-    for (const u of await api.sounds()) toast(`A recording from ${new Date(u.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} was not finished.`, { label: 'Save it', run: () => void (async () => {
+    for (const u of await api.sounds()) toast(`A recording from ${showMoment(new Date(u.at))} was not finished.`, { label: 'Save it', run: () => void (async () => {
       const raw = await (await fetch('/sound/' + u.id)).blob();
       await this.finish({ id: u.id, path: u.path, at: u.at, gaps: [], typed: [] }, new Blob([raw], { type: u.type.split(';')[0] })); toast('Recording saved.'); this.o.changed();
     })().catch(this.o.fail) });
@@ -180,6 +181,6 @@ export class Sound {
     const all = this.o.board()?.audio ?? [];
     if (this.live) { void this.stop(); return; }
     if (!all.length) { void this.start(); return; }
-    menu(at, [{ label: 'New recording', icon: 'mic', run: () => void this.start() }, ...all.map(r => ({ label: `${r.name || new Date(r.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}  ${clock(r.ms)}`, icon: 'play', on: this.now?.id === r.id, run: () => void this.play(r).catch(this.o.fail) }))]);
+    menu(at, [{ label: 'New recording', icon: 'mic', run: () => void this.start() }, ...all.map(r => ({ label: `${r.name || showMoment(new Date(r.at))}  ${clock(r.ms)}`, icon: 'play', on: this.now?.id === r.id, run: () => void this.play(r).catch(this.o.fail) }))]);
   }
 }

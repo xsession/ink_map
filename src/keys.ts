@@ -24,6 +24,12 @@ export function combo(e: Press): string {
 }
 
 const FIXED = /^(Space|Escape|Enter|Tab|Delete|Backspace|[1-6]|(Shift\+)?Arrow\w+|Alt\+[1-9]|Ctrl\+(Shift\+)?Z|Ctrl\+[YACXVS])$/, BROWSER = /^(Ctrl\+(Shift\+)?[NTW]|F(5|11|12)|Alt\+(F4|Arrow(Left|Right)))$/;
+/** Why an action cannot have this key, or an empty text. */
+export function allowed(key: string, canvas: boolean): string {
+  if (FIXED.test(key)) return `${key} has a fixed use in InkMap`;
+  if (BROWSER.test(key)) return `The browser keeps ${key} for itself`;
+  return key && !canvas && [...key].length === 1 ? 'Add Ctrl or Alt, so it does not trigger while you type' : '';
+}
 export class Keys {
   private own: Partial<Record<ActionId, string>> = {};
   private store: Pick<Storage, 'getItem' | 'setItem'>;
@@ -42,10 +48,8 @@ export class Keys {
   }
   /** Returns why a key cannot be used, or null once it is set. An empty key switches the shortcut off. */
   set(id: ActionId, key: string): string | null {
-    if (FIXED.test(key)) return `${key} has a fixed use in InkMap`;
-    if (BROWSER.test(key)) return `The browser keeps ${key} for itself`;
     const a = ACTIONS.find(a => a.id === id)!, taken = this.find(key);
-    if (key && !a.canvas && [...key].length === 1) return 'Add Ctrl or Alt, so it does not trigger while you type';
+    const no = allowed(key, !!a.canvas); if (no) return no;
     if (taken && taken !== id) return `${key} is already used for “${ACTIONS.find(a => a.id === taken)!.label}”`;
     if (key === a.key) delete this.own[id]; else this.own[id] = key;
     this.store.setItem('inkmap.keys', JSON.stringify(this.own));

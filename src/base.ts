@@ -261,11 +261,23 @@ export function defaults(b: Base, v: View): { folder: string; props: Record<stri
   return out;
 }
 
+/** What stands in the code blocks called `lang`. */
+export function blocksIn(md: string, lang: string): string[] {
+  const lines = md.split('\n'), out: string[] = []; let open: { mark: string; at: number; own: boolean } | null = null;
+  lines.forEach((l, i) => {
+    const m = FENCE.exec(l); if (!m) return;
+    if (!open) { open = { mark: m[1], at: i, own: m[2].toLowerCase() === lang }; return; }
+    if (m[2] || m[1][0] !== open.mark[0] || m[1].length < open.mark.length) return;
+    if (open.own) out.push(lines.slice(open.at + 1, i).join('\n').replace(/\r/g, '')); open = null;
+  });
+  return out;
+}
+const FENCE = /^[ \t>]*(?:[-*+]\s+|\d+[.)]\s+)*(`{3,}|~{3,})\s*([^\s`]*)/;
 /** The `n`th code block called `lang` that stands at the start of a line. Null if it now holds something else. */
 export function swapBlock(md: string, lang: string, n: number, was: string, next: string): string | null {
   const lines = md.split('\n'); let open: { mark: string; at: number; own: boolean } | null = null, count = -1;
   for (let i = 0; i < lines.length; i++) {
-    const m = /^[ \t>]*(?:[-*+]\s+|\d+[.)]\s+)*(`{3,}|~{3,})\s*([^\s`]*)/.exec(lines[i]);
+    const m = FENCE.exec(lines[i]);
     if (!m) continue;
     if (!open) { const own = m[2].toLowerCase() === lang; if (own) count++; open = { mark: m[1], at: i, own }; continue; }
     if (m[2] || m[1][0] !== open.mark[0] || m[1].length < open.mark.length) continue;

@@ -3,6 +3,7 @@ import Plugin from '@ckeditor/ckeditor5-core/src/plugin.js';
 import ImageUpload from '@ckeditor/ckeditor5-image/src/imageupload.js';
 import TodoList from '@ckeditor/ckeditor5-list/src/todolist.js';
 import { turndownService } from '@ckeditor/ckeditor5-markdown-gfm/src/html2markdown/html2markdown.js';
+import Notification from '@ckeditor/ckeditor5-ui/src/notification/notification.js';
 import FileRepository from '@ckeditor/ckeditor5-upload/src/filerepository.js';
 import MarkdownEditor from 'visual-editor';
 
@@ -16,6 +17,8 @@ class Uploads extends Plugin {
   }
 }
 
+// The sign InkMap's own editor uses for italics.
+turndownService.options.emDelimiter = '*';
 // Markdown has no sign for these, so they would be lost; as HTML they stay.
 turndownService.keep(['u', 'sub', 'sup']);
 // A row of a table is one line of text: line breaks become <br>, and "|" must not start a new cell.
@@ -24,14 +27,27 @@ turndownService.addRule('inkmapCell', {
   replacement: (text, node) => (node.previousElementSibling ? ' ' : '| ') + text.trim().replace(/\|/g, '\\|').replace(/\s*\n\s*/g, '<br>') + ' |',
 });
 
-// Sizes, sides and captions of pictures cannot be written in Markdown.
-const lost = ['ImageResize', 'ImageStyle', 'ImageCaption'];
-MarkdownEditor.builtinPlugins = [...MarkdownEditor.builtinPlugins.filter(p => !lost.includes(p.pluginName)), TodoList, ImageUpload, Uploads];
+/** What InkMap changes in the behaviour of the editor. */
+class Manners extends Plugin {
+  init() {
+    const { editor } = this;
+    // The editor's own answer to a problem is a bare alert of the browser. InkMap has already told about a failed upload.
+    editor.plugins.get(Notification).on('show:warning', (evt, data) => { evt.stop(); if (!evt.name.endsWith(':upload')) host.message?.({ type: 'notice', text: String(data.message?.message ?? data.message) }); }, { priority: 'high' });
+    // The project binds this key to a command that does not exist, which throws.
+    editor.keystrokes.set('Ctrl+Shift+Alt+B', (_, cancel) => { editor.execute('blockQuote'); cancel(); }, { priority: 'high' });
+  }
+}
 
-const c = MarkdownEditor.defaultConfig, row = c.toolbar.items.slice(0, c.toolbar.items.indexOf('-')), known = c.codeBlock.languages.map(l => l.language);
-row.splice(row.indexOf('numberedList') + 1, 0, 'todoList');
-c.toolbar = { items: [...row, '|', 'readAloud', 'mindmap', '|', 'undo', 'redo'] };
+// Sizes, sides and captions of pictures cannot be written in Markdown, and neither can merged cells.
+const lost = ['ImageResize', 'ImageStyle', 'ImageCaption'];
+MarkdownEditor.builtinPlugins = [...MarkdownEditor.builtinPlugins.filter(p => !lost.includes(p.pluginName)), TodoList, ImageUpload, Uploads, Notification, Manners];
+
+const c = MarkdownEditor.defaultConfig, known = c.codeBlock.languages.map(l => l.language);
+// InkMap's own bar above the page has the tools; see `tools` in src/main.ts.
+c.toolbar = { items: [] };
 c.image = { toolbar: ['imageTextAlternative'] };
+c.table = { contentToolbar: ['tableColumn', 'tableRow'] };
+c.placeholder = 'Write here. Start a line with # for a heading, - for a list or [ ] for a task.';
 // The editor forgets a language it was not told about.
 c.codeBlock.languages = [...c.codeBlock.languages, ...['inkmap', ...new Set(host.languages ?? [])].filter(l => !known.includes(l)).map(language => ({ language, label: language === 'inkmap' ? 'Kept as written' : language }))];
 

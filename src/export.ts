@@ -22,7 +22,7 @@ async function flatten(el: HTMLElement, ox: number, oy: number): Promise<string>
     g.font = `${css.fontStyle} ${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
     const m = g.measureText('x'), mid = (r.top + r.bottom) / 2, base = mid + (m.fontBoundingBoxAscent - m.fontBoundingBoxDescent) / 2;
     const deco = [css.textDecorationLine.includes('underline') && 'underline', css.textDecorationLine.includes('line-through') && 'line-through'].filter(Boolean).join(' ');
-    const family = /mono/i.test(css.fontFamily) ? 'monospace' : /instrument/i.test(css.fontFamily) ? 'sans-serif' : 'Literata, Georgia, serif';
+    const family = /^(ui-)?mono/i.test(css.fontFamily) ? 'monospace' : /^["']?instrument/i.test(css.fontFamily) ? 'sans-serif' : /^["']?literata/i.test(css.fontFamily) ? 'Literata, Georgia, serif' : css.fontFamily.replace(/["&<>]/g, c => (c === '"' ? "'" : ''));
     out.push(`<text x="${X(r.left)}" y="${Y(base)}" font-family="${family}" font-size="${n(size)}" font-weight="${css.fontWeight}"${css.fontStyle === 'italic' ? ' font-style="italic"' : ''}${deco ? ` text-decoration="${deco}"` : ''} fill="${css.color}"${fit && s.length > 1 ? ` textLength="${n(r.width)}" lengthAdjust="spacingAndGlyphs"` : ''} xml:space="preserve">${esc(s)}</text>`);
   };
   const walk = async (node: Node): Promise<void> => {

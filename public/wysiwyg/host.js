@@ -9,16 +9,22 @@ const colours = {
 };
 function paint() {
   const s = parent.getComputedStyle(outer);
+  for (const v of ['--text', '--muted', '--faint', '--paper', '--raised', '--line', '--hover', '--accent', '--link', '--pick', '--pick-text', '--shadow', '--c-yellow']) root.style.setProperty(v, s.getPropertyValue(v));
   for (const [k, v] of Object.entries(colours)) root.style.setProperty('--vscode-' + k, s.getPropertyValue(v));
   root.style.setProperty('--ui', s.getPropertyValue('--ui'));
   const dense = outer.dataset.look === 'dense'; root.dataset.look = outer.dataset.look;
-  root.style.setProperty('--vscode-editor-font-family', s.getPropertyValue(dense ? '--ui' : '--read'));
-  root.style.setProperty('--vscode-editor-font-size', dense ? '14px' : '17px');
+  root.style.setProperty('--vscode-editor-font-family', s.getPropertyValue('--note') || s.getPropertyValue(dense ? '--ui' : '--read'));
+  root.style.setProperty('--vscode-editor-font-size', (dense ? 14 : 17) * (Number(s.getPropertyValue('--size')) || 1) + 'px');
   for (const k of ['selectionBackground', 'inactiveSelectionBackground']) root.style.setProperty('--vscode-editor-' + k, `color-mix(in srgb, ${s.getPropertyValue('--accent')} 25%, transparent)`);
-  root.style.colorScheme = s.colorScheme;
+  root.style.colorScheme = s.colorScheme; root.spellcheck = outer.dataset.spell !== 'off';
 }
 paint();
-new MutationObserver(paint).observe(outer, { attributes: true, attributeFilter: ['data-theme', 'data-look'] });
+new MutationObserver(paint).observe(outer, { attributes: true, attributeFilter: ['data-theme', 'data-look', 'data-spell', 'style'] });
+
+// Say so if the editor cannot start; InkMap then shows the page as Markdown.
+const failed = why => host.message({ type: 'failed', text: why });
+addEventListener('error', e => { if (e.target instanceof HTMLScriptElement) failed('a part of it is missing'); }, true);
+new MutationObserver((_, o) => { o.disconnect(); failed('it stopped while starting'); }).observe(document.getElementById('editor-startup-error'), { attributes: true, attributeFilter: ['hidden'] });
 
 // The fonts of InkMap's own page.
 const fonts = document.createElement('style');

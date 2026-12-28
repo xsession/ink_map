@@ -13,9 +13,12 @@ Options are the same as for `npm start`:
 ./start.sh --vault ~/Notes --port 4800
 ```
 
+- Without `--vault` the window opens the folder chosen in Settings → Notes folder.
 - If InkMap already runs with the same vault, the window uses that server.
 - If the port is taken by something else, the next free one is used.
 - Closing the window saves the last changes and stops the server that the window started.
+- Spell check is off until you turn it on in Settings → Spell check, for any languages at once. The dictionary of each is fetched from
+  Google once; your text is not sent. On a Mac the languages of the system are used. Right-click a marked word for corrections.
 - The page may use the microphone, full screen, the clipboard and notifications, nothing else. Links to websites open in your browser.
 
 ## “Runs without the sandbox” on Linux

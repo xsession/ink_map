@@ -44,7 +44,7 @@ export function restore(raw: string, kept: Set<string>): string {
     return s.replace(/(!?)\\\[\\\[((?:\\.|[^\\\n])+?)\\\]\\\]/g, (_, e, t) => `${e}[[${plain(t)}]]`)
       .replace(/(?<![\\$])(\$\$?)(?![\s$])((?:\\.|[^$\n\\])+?)(?<!\s)\1(?![\d$])/g, (m, d, t) => (kept.has(m) ? m : d + t.replace(/\\([\\*_[\]`<])/g, '$1') + d))
       .replace(/\\\[(\^[^\]\n\\]+)\\\]/g, '[$1]').replace(/^((?:>[ \t]?)+)\\\[(!\w+)\\\]/gm, '$1[$2]')
-      .replace(/(?<=^|\s)#[\p{L}\p{N}_/\\-]*\p{L}[\p{L}\p{N}_/\\-]*/gu, plain).replace(/^((?:[ \t]|>)*)\\(==)/gm, '$1$2');
+      .replace(/(?<=^|\s)#[\p{L}\p{N}_/\\-]*\p{L}[\p{L}\p{N}_/\\-]*/gu, plain).replace(/\\==/g, m => (kept.has('\\=') ? m : '=='));
   });
 }
 const same = (s: string) => plainHtml(s).replace(/<\/?p>| align="\w+"|\s+/g, '');

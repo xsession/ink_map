@@ -1,9 +1,14 @@
 import { api, ApiError } from './api.ts';
 import { h, icon, toast } from './dom.ts';
 import { renderSVG } from 'uqr';
+import { DAYS_AS, sayDay, showDay, showMoment } from './dates.ts';
+import { cleanName, FONTS, hasFont, SIZES, WIDTHS, type Part } from './fonts.ts';
+import { readPrefs, writePrefs } from './prefs.ts';
+import { languageName, languagePicker, languages, windowSpelling, type Spelling } from './spell.ts';
+import { saveFile } from './stage.ts';
 import { ACTIONS, combo, type Keys } from './keys.ts';
 import { isMark, MARKS } from './links.ts';
-import type { AiShown, LanState, PluginInfo, Provider, Shelf, Status, SyncResult } from './types.ts';
+import type { FolderList, AiShown, LanState, PluginInfo, Provider, Shelf, Status, SyncResult } from './types.ts';
 
 type Child = Node | string | null | undefined | false;
 /** Modal with a title and a close button. Resolves when it closes. */
@@ -64,8 +69,25 @@ export interface SettingsHooks {
   keys: Keys;
   rekeyed(): void;
   replugged(): Promise<void>;
+  /** `light`, `dark` or `system`. */
+  theme(v?: string): string;
+  /** The font of the interface or of the notes; see fonts.ts. */
+  font(part: Part, v?: string): string;
+  /** Text size of notes in percent, and the width of a line; see fonts.ts. */
+  size(v?: number): number;
+  width(v?: string): string;
+  /** How dates are shown; see dates.ts. */
+  dates(k: 'date' | 'clock' | 'week', v?: string): string;
+  /** Spell check in a browser. */
+  spelling(v?: boolean): boolean;
+  /** Save everything; then the result loads the window again. */
+  reload(): Promise<() => void>;
+  /** Show the notes of another folder. The window loads again. */
+  openFolder(path: string, make: boolean): Promise<void>;
   /** The style of the window; with a value it is changed. */
   look(v?: string): string;
+  /** The visual editor: whether this InkMap has it, and whether pages open in it. */
+  visual(v?: boolean): { there: boolean; on: boolean };
   /** Switches of the layout: `calm`, `dim` and `was`. */
   want(k: string, v?: boolean): boolean;
   /** The most tabs that stay open; 0 for any number. */
@@ -93,35 +115,166 @@ export async function syncNow(k: Pick<SettingsHooks, 'flush' | 'changed'>): Prom
   await k.changed('files'); toast(describe(r));
 }
 
+/** The groups of the Settings window. Each section has the words people may search for that are not in it. */
+const GROUPS: { name: string; has: Record<string, string> }[] = [
+  { name: 'Look', has: { 'look-set': 'colour color dark mode night zoom bigger smaller typeface margin column compact', 'date-set': 'calendar format clock hour first day monday', 'focus-set': 'sidebar adhd distraction calm' } },
+  { name: 'Writing', has: { 'spell-set': 'spelling grammar dictionary proofread language autocorrect', 'visual-set': 'wysiwyg rich text markdown word processor', 'handwriting-set': 'ocr recognition ink pen', 'markers-set': 'emoji icon tag', 'shortcuts-set': 'keyboard hotkey key binding' } },
+  { name: 'Notes', has: { 'folder-set': 'vault git repository location path directory storage', 'backup-set': 'zip export restore copy', 'sync-set': 'webdav nextcloud cloud', 'encryption-set': 'password lock security recovery key privacy' } },
+  { name: 'Devices', has: { 'lan-set': 'phone tablet network pair qr code wifi mobile', 'prefs-set': 'export import transfer move preferences json', 'reminders-set': 'notification alert due', 'clip-set': 'browser bookmark web page save' } },
+  { name: 'Add-ons', has: { 'ai-set': 'ai assistant model claude ollama lm studio llama chat', 'plugins-set': 'extension addon' } },
+];
+const groupOf = (section: string): string => GROUPS.find(g => section in g.has)?.name ?? GROUPS[0].name;
+/** Text without case and accents, for searching. */
+const plain = (s: string): string => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+/** The group shown last; it stays while the window is open. */
+let group = GROUPS[0].name;
 export async function settings(k: SettingsHooks, at = '') {
   let s: Status = await api.status();
   const { dir, list: plugged } = await api.plugins();
+  let spell: Spelling | null = (await windowSpelling()?.get().catch(() => null)) ?? null;
   let ai = await api.ai(), lan: LanState | null = s.near ? await api.lan() : null, host = '';
-  const root = h('div', { cls: 'settings' });
+  const sections = h('div', { cls: 'sections' }), tabs = h('nav', { 'aria-label': 'Groups of settings' }), none = h('p', { cls: 'muted', role: 'status', hidden: true });
+  const find = h('input', { type: 'search', placeholder: 'Search settings', 'aria-label': 'Search settings', autocomplete: 'off', spellcheck: 'false', autofocus: matchMedia('(pointer: fine)').matches, oninput: () => { sort(); root.parentElement?.scrollTo(0, 0); },
+    onkeydown: (e: KeyboardEvent) => { if (e.key === 'Escape' && find.value) { e.preventDefault(); e.stopPropagation(); find.value = ''; sort(); } } });
+  const root = h('div', { cls: 'settings' }, h('div', { cls: 'settings-head' }, find, tabs), none, sections);
+  if (at) group = groupOf(at.slice(1));
+  tabs.append(...GROUPS.map(g => h('button', { type: 'button', onclick: () => { group = g.name; find.value = ''; sort(); root.parentElement?.scrollTo(0, 0); } }, g.name)));
+  /** Show the sections of the chosen group, or those of all groups that hold every word searched for. */
+  function sort() {
+    const words = plain(find.value).split(/\s+/).filter(Boolean); let shown = 0;
+    for (const x of [...sections.children] as HTMLElement[]) {
+      const id = x.className, g = GROUPS.find(g => id in g.has)!, text = plain(`${g.name} ${x.textContent} ${g.has[id]}`), title = plain(x.querySelector('h3')!.textContent!);
+      x.hidden = words.length ? !words.every(w => text.includes(w)) : g.name !== group;
+      // What is named so comes before what only mentions it.
+      x.style.order = String(words.length && !words.every(w => title.includes(w)) ? 100 + GROUPS.indexOf(g) : GROUPS.indexOf(g));
+      if (!x.hidden) shown++;
+      if (words.length) for (const d of x.querySelectorAll('details')) if (!d.open && !words.every(w => plain(d.querySelector('summary')!.textContent!).includes(w)) && words.some(w => plain(d.textContent!).includes(w) && !plain(x.textContent!.replace(d.textContent!, '')).includes(w))) d.open = true;
+    }
+    none.hidden = shown > 0; none.textContent = `No setting has “${find.value.trim()}” in it.`;
+    [...tabs.children].forEach((b, i) => { if (!words.length && GROUPS[i].name === group) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
+  }
   const redraw = async () => { s = await api.status(); draw(); };
   const draw = () => {
-    root.replaceChildren(
-      h('section', {}, h('h3', {}, 'Style'), h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: k.look() === 'dense', onchange: (e: Event) => { k.look((e.target as HTMLInputElement).checked ? 'dense' : 'plain'); } }), 'Dense, industrial'), h('p', { cls: 'muted' }, 'Small controls, thin lines and little empty space, for large screens and a mouse. It works in light and dark.')),
+    sections.replaceChildren(
+      h('section', { cls: 'folder-set' }, h('h3', {}, 'Notes folder'), ...folder()),
+      h('section', { cls: 'look-set' }, h('h3', {}, 'Appearance'), ...appearance(), h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: k.look() === 'dense', onchange: (e: Event) => { k.look((e.target as HTMLInputElement).checked ? 'dense' : 'plain'); } }), 'Dense, industrial'), h('p', { cls: 'muted' }, 'Small controls, thin lines and little empty space, for large screens and a mouse. It works in light and dark.')),
+      h('section', { cls: 'date-set' }, h('h3', {}, 'Dates'), ...dates()),
+      h('section', { cls: 'spell-set' }, h('h3', {}, 'Spell check'), ...spelling()),
+      h('section', { cls: 'visual-set' }, h('h3', {}, 'Visual editor'), ...(k.visual().there
+        ? [h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: k.visual().on, onchange: (e: Event) => { k.visual((e.target as HTMLInputElement).checked); } }), 'Write pages in the visual editor'), h('p', { cls: 'muted' }, 'Shows a page as it will look. It is still saved as Markdown. “Visual” above the page switches too.')]
+        : [h('p', { cls: 'muted' }, 'This InkMap was built without it, so pages are written as Markdown. To add it, run this in InkMap’s folder and start InkMap again:'), h('pre', { cls: 'path' }, 'git submodule update --init\nnpm run build')])),
       h('section', { cls: 'focus-set' }, h('h3', {}, 'Focus'),
         ...([['calm', 'Short sidebar', 'Shows Now, Today, Tasks and search. “More” brings the rest back.'], ['was', 'Say when a note was last open', 'Only after a break of half an hour or more.'], ['dim', 'Dim all paragraphs but the one I write', 'In the Markdown editor.']] as const).map(([id, name, about]) => h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: k.want(id), onchange: (e: Event) => { k.want(id, (e.target as HTMLInputElement).checked); } }), h('span', {}, name, h('small', { cls: 'muted' }, ' ' + about)))),
         h('label', { cls: 'field' }, h('span', {}, 'Tabs that stay open'), h('select', { onchange: (e: Event) => { k.tabs(Number((e.target as HTMLSelectElement).value)); } }, ...[1, 3, 4, 6, 8, 10, 0].map(n => h('option', { value: String(n), selected: k.tabs() === n }, n ? String(n) : 'Any number')))),
         h('p', { cls: 'muted' }, 'When there are more, the one you have not used for longest is put away. It stays in the list at the end of the tab row. Pinned tabs do not count.')),
-      h('section', {}, h('h3', {}, 'Handwriting'), ...handwriting()),
-      h('section', {}, h('h3', {}, 'Encryption'), ...encryption()),
+      h('section', { cls: 'handwriting-set' }, h('h3', {}, 'Handwriting'), ...handwriting()),
+      h('section', { cls: 'encryption-set' }, h('h3', {}, 'Encryption'), ...encryption()),
       h('section', { cls: 'lan-set' }, h('h3', {}, 'Other devices'), ...devices()),
-      h('section', {}, h('h3', {}, 'Sync'), ...sync()),
+      h('section', { cls: 'sync-set' }, h('h3', {}, 'Sync'), ...sync()),
       h('section', { cls: 'ai-set' }, h('h3', {}, 'Assistant'), ...assistant()),
-      h('section', {}, h('h3', {}, 'Plugins'), ...plugins()),
-      h('section', {}, h('h3', {}, 'Shortcuts'), ...shortcuts()),
-      h('section', {}, h('h3', {}, 'Reminders'), h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: k.remind.on, onchange: (e: Event) => { void k.remind.set((e.target as HTMLInputElement).checked).then(draw); } }), 'Remind me of tasks when they are due'),
+      h('section', { cls: 'plugins-set' }, h('h3', {}, 'Plugins'), ...plugins()),
+      h('section', { cls: 'shortcuts-set' }, h('h3', {}, 'Shortcuts'), ...shortcuts()),
+      h('section', { cls: 'reminders-set' }, h('h3', {}, 'Reminders'), h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: k.remind.on, onchange: (e: Event) => { void k.remind.set((e.target as HTMLInputElement).checked).then(draw); } }), 'Remind me of tasks when they are due'),
         h('p', { cls: 'muted' }, 'Write “@2027-01-31 14:30” in a task; without a time you are reminded at 9:00. InkMap must be open, in the background is enough.'), k.remind.on && k.remind.blocked && h('p', { cls: 'error' }, k.remind.blocked)),
-      h('section', {}, h('h3', {}, 'Markers'), ...markers()),
-      h('section', {}, h('h3', {}, 'Web clipper'), ...clipper()),
-      h('section', { cls: 'backup-set' }, h('h3', {}, 'Vault folder and backups'), h('p', {}, s.vault), ...backups()));
+      h('section', { cls: 'markers-set' }, h('h3', {}, 'Markers'), ...markers()),
+      h('section', { cls: 'clip-set' }, h('h3', {}, 'Web clipper'), ...clipper()),
+      h('section', { cls: 'prefs-set' }, h('h3', {}, 'Settings as a file'), ...prefs()),
+      h('section', { cls: 'backup-set' }, h('h3', {}, 'Backups'), ...backups()));
+    sort();
+  };
+  const pickFolder = () => modal('Choose a notes folder', close => {
+    const at = h('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Folder' }), list = h('div', { cls: 'folders' }), about = h('p', { cls: 'muted', role: 'status' }), err = h('p', { cls: 'error', role: 'alert' }), use = h('button', { type: 'button', cls: 'primary' }, 'Use this folder');
+    let shown = '', run = 0;
+    const go = async (p: string) => {
+      const id = ++run; err.textContent = '';
+      let f: FolderList; try { f = await api.folders(p); } catch (e) { if (id === run) err.textContent = (e as Error).message; return; }
+      if (id !== run) return;
+      shown = at.value = f.path; list.scrollTop = 0;
+      const into = (name: string) => f.path.replace(/[\\/]$/, '') + (f.path.includes('\\') ? '\\' : '/') + name;
+      list.replaceChildren(...(f.up ? [h('button', { type: 'button', onclick: () => void go(f.up) }, icon('prev'), 'One folder up')] : []), ...f.dirs.map(d => h('button', { type: 'button', onclick: () => void go(into(d.name)) }, icon('folder'), d.name, d.git && h('small', {}, 'Git repository'))), ...(f.dirs.length ? [] : [h('p', { cls: 'muted' }, 'No folders in here.')]));
+      about.textContent = [f.git && `${f.git.root === f.path ? 'This is a Git repository' : `Inside the Git repository ${f.git.root}`}${f.git.branch ? `, branch ${f.git.branch}` : ''}.`, f.notes ? `It has ${f.notes} Markdown ${f.notes === 1 ? 'file' : 'files'}.` : ''].filter(Boolean).join(' ');
+    };
+    const take = async () => {
+      err.textContent = ''; const want = at.value.trim(); let make = false;
+      if (want !== shown) { try { await api.folders(want); } catch (e) { if (!(e instanceof ApiError) || e.status !== 404) { err.textContent = (e as Error).message; return; } if (!(await confirmBox('Create this folder?', want, 'Create', false))) return; make = true; } }
+      use.disabled = true;
+      try { await k.openFolder(want, make); } catch (e) { err.textContent = (e as Error).message; use.disabled = false; }
+    };
+    use.onclick = () => void take();
+    void go(s.vault);
+    return [h('p', { cls: 'muted' }, 'Notes, drawings and files are kept in this folder. A Git repository or an Obsidian vault works too. To make a new folder, type its path.'),
+      h('form', { cls: 'row-left go', onsubmit: (e: Event) => { e.preventDefault(); void go(at.value); } }, at, h('button', { cls: 'txt' }, 'Go')), list, about, err, h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Cancel'), use)];
+  });
+  const folder = (): Child[] => {
+    if (!s.near) return [h('p', { cls: 'path' }, s.vault), h('p', { cls: 'muted' }, 'Choose another folder on the computer where InkMap runs.')];
+    const { git, recent, given } = s.folder, open = async (p: string) => { try { await k.openFolder(p, false); } catch (e) { toast((e as Error).message); } };
+    return [h('p', { cls: 'path' }, h('b', {}, s.vault)), git && h('p', { cls: 'muted path' }, `${git.root === s.vault ? 'A Git repository' : `Inside the Git repository ${git.root}`}${git.branch ? `, branch ${git.branch}` : ''}. InkMap saves the files; you commit them.`),
+      h('div', { cls: 'row-left' }, h('button', { type: 'button', cls: 'primary', onclick: () => void pickFolder() }, 'Choose another folder…')),
+      recent.length > 0 && h('div', { cls: 'recent' }, h('p', { cls: 'muted' }, 'Used before:'), ...recent.map(p => h('button', { type: 'button', cls: 'txt', onclick: () => void open(p) }, p))),
+      h('p', { cls: 'muted' }, `Notes stay in the folder they are in; nothing is moved. Devices, sync and backups are set for each folder.${given ? ' InkMap was started with a folder of its own, so that one opens again next time.' : ''}`)];
+  };
+  const choice = (label: string, all: [string, string][], now: string, set: (v: string) => void) => { const p = h('select', { onchange: () => set(p.value) }, ...all.map(([v, l]) => h('option', { value: v }, l))); p.value = now; return h('label', { cls: 'field' }, h('span', {}, label), p); };
+  const text = (): Child[] => {
+    const out = h('output', {}), step = (n: number) => { k.size(SIZES[Math.max(0, Math.min(SIZES.length - 1, SIZES.indexOf(k.size()) + n))]); show(); };
+    const less = h('button', { type: 'button', cls: 'txt', 'aria-label': 'Smaller text', onclick: () => step(-1) }, 'A−'), more = h('button', { type: 'button', cls: 'txt', 'aria-label': 'Larger text', onclick: () => step(1) }, 'A+'), back = h('button', { type: 'button', cls: 'txt', onclick: () => { k.size(100); show(); } }, 'Standard size');
+    const show = () => { out.textContent = `${k.size()} %`; less.disabled = k.size() === SIZES[0]; more.disabled = k.size() === SIZES.at(-1); back.hidden = k.size() === 100; }; show();
+    return [h('div', { cls: 'field', role: 'group', 'aria-label': 'Text size of the notes' }, h('span', {}, 'Text size of the notes'), h('div', { cls: 'stepper' }, less, out, more, back)),
+      choice('Line width on a page', [['', 'Standard'], ...Object.entries(WIDTHS).map(([v, w]): [string, string] => [v, w.name])], k.width(), v => { k.width(v); })];
+  };
+  const dates = (): Child[] => {
+    const now = new Date();
+    return [choice('Show dates as', [['', 'Standard'], ...DAYS_AS.map((v): [string, string] => [v, sayDay(now, v)])], k.dates('date'), v => { k.dates('date', v); }),
+      choice('Time of day', [['', 'Like this device'], ['24', '14:30'], ['12', '2:30 PM']], k.dates('clock'), v => { k.dates('clock', v); }),
+      choice('A week starts on', [['1', 'Monday'], ['0', 'Sunday'], ['6', 'Saturday']], k.dates('week') || '1', v => { k.dates('week', v === '1' ? '' : v); }),
+      h('p', { cls: 'muted' }, 'Your notes keep dates such as 2026-12-28, in due dates, properties and names of journal notes, so that sorting and other programs work. Only what you see changes, and the date that “Insert date and time” writes. Week numbers stay those of the ISO calendar.')];
+  };
+  const GRAMMAR = () => h('p', { cls: 'muted' }, '“Check spelling and grammar” in the note menu has the assistant’s model read a page. It expects the languages chosen here.');
+  const spelling = (): Child[] => {
+    const bridge = windowSpelling(), s = spell;
+    if (!bridge || !s) return [h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: k.spelling(), onchange: (e: Event) => { k.spelling((e.target as HTMLInputElement).checked); } }), 'Mark misspelled words while I write'), h('p', { cls: 'muted' }, 'Your browser marks the words. Choose its languages in the settings of the browser.'), languagePicker([], () => {}), GRAMMAR()];
+    const said = h('p', { cls: 'muted', role: 'status' }), bad = h('p', { cls: 'error', role: 'alert' }), names = (l: string[]) => l.map(languageName).join(', '); let turn = 0;
+    const show = (s: Spelling) => {
+      said.textContent = !s.on ? '' : s.system ? 'This computer finds out the language by itself.' : [s.active.length ? `Words are marked in ${names(s.active)}.` : '', s.loading.length ? `The dictionary is still being fetched for ${names(s.loading)}.` : ''].filter(Boolean).join(' ');
+      bad.textContent = s.failed.length ? `The dictionary could not be fetched for ${names(s.failed)}. Check the internet connection, then switch spell check off and on.` : '';
+    };
+    const set = async (on: boolean) => { const id = ++turn; said.textContent = 'One moment…'; bad.textContent = ''; try { const next = await bridge.set({ on, languages: languages() }); spell = next; if (id === turn) show(next); } catch { if (id === turn) { said.textContent = ''; bad.textContent = 'The languages could not be changed.'; } } };
+    const box = h('input', { type: 'checkbox', checked: s.on, onchange: () => void set(box.checked) }); show(s);
+    return [h('label', { cls: 'check' }, box, 'Mark misspelled words while I write'), languagePicker(s.known, () => void set(box.checked)), said, bad,
+      h('p', { cls: 'muted' }, `${s.system ? '' : 'A word is right if it is right in any of these languages. Without a choice, those of this computer and English are used. The first time a language is used, its dictionary is fetched from Google. '}Checking happens on this computer; your text is not sent. Right-click a marked word for corrections.`), GRAMMAR()];
+  };
+  const prefs = (): Child[] => {
+    const err = h('p', { cls: 'error', role: 'alert' }), f = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async () => {
+      const file = f.files?.[0]; f.value = ''; err.textContent = ''; if (!file) return;
+      try {
+        if (file.size > 1e6) throw new Error('This is not a settings file from InkMap.');
+        const r = readPrefs(await file.text(), localStorage), left = r.bad.length ? ` These cannot be used and stay as they are: ${r.bad.join(', ')}.` : '';
+        if (!r.changes.length) { toast(`Nothing to change: this device already has these settings.${left}`); return; }
+        if (!(await confirmBox('Use the settings from this file?', `This changes: ${r.changes.join(', ')}.${left} The window loads again. Your notes are not changed.`, 'Use them', false))) return;
+        const go = await k.reload(); r.apply(); go();
+      } catch (e) { err.textContent = (e as Error).message; }
+    } });
+    return [h('div', { cls: 'row-left' }, h('button', { type: 'button', cls: 'txt', onclick: () => saveFile(writePrefs(localStorage), 'InkMap settings.json', 'application/json') }, 'Save to a file'), h('button', { type: 'button', cls: 'txt', onclick: () => f.click() }, 'Load from a file…')), f, err,
+      h('p', { cls: 'muted' }, 'Takes the look, fonts, text size, dates, languages, pens, shortcuts and layout switches of this device to another one. Not in the file: the notes folder, sync, backups, the assistant, paired devices, passwords, plugins, and reminders.')];
+  };
+  const appearance = (): Child[] => {
+    const theme = h('select', { onchange: () => { k.theme(theme.value); } }, ...[['system', 'Like this device'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => h('option', { value: v }, l))); theme.value = k.theme();
+    const font = (part: Part, label: string, plain: string): Child[] => {
+      const now = k.font(part), note = h('p', { cls: 'muted', role: 'status', hidden: true }), name = h('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', placeholder: 'For example: Atkinson Hyperlegible', onchange: () => {
+        const n = cleanName(name.value); if (!n) return;
+        name.value = n; k.font(part, '=' + n); note.hidden = hasFont(n); note.textContent = `“${n}” was not found on this device, so a similar font is shown.`;
+      } });
+      name.value = now.startsWith('=') ? now.slice(1) : '';
+      const own = h('label', { cls: 'field', hidden: !name.value }, h('span', {}, 'Name of a font installed on this device'), name);
+      const pick = h('select', { onchange: () => { own.hidden = pick.value !== '='; note.hidden = true; if (pick.value !== '=') k.font(part, pick.value); else name.focus(); } }, h('option', { value: '' }, plain), ...FONTS.map(f => h('option', { value: f.id }, f.name)), h('option', { value: '=' }, 'Another installed font…'));
+      pick.value = name.value ? '=' : FONTS.some(f => f.id === now) ? now : '';
+      return [h('label', { cls: 'field' }, h('span', {}, label), pick), own, note];
+    };
+    return [h('label', { cls: 'field' }, h('span', {}, 'Theme'), theme), ...font('ui', 'Font of the interface', 'Standard'), ...font('read', 'Font of the notes', 'Standard'), ...text(),
+      h('div', { cls: 'sample' }, 'Your notes look like this: árvíztűrő tükörfúrógép 0123.', h('small', {}, 'Buttons and lists look like this.'))];
   };
   const devices = (): Child[] => {
     const l = lan; if (!l) return [h('p', { cls: 'muted' }, 'Devices are managed on the computer where InkMap runs.'), h('button', { type: 'button', cls: 'txt', onclick: () => { location.assign('/capture.html'); } }, 'Open the page for quick notes')];
-    const turn = async (on: boolean) => { try { lan = await api.setLan(on); } catch (e) { toast((e as Error).message); } draw(); }, day = (n: number) => new Date(n).toLocaleDateString();
+    const turn = async (on: boolean) => { try { lan = await api.setLan(on); } catch (e) { toast((e as Error).message); } draw(); }, day = (n: number) => showDay(new Date(n));
     const out: Child[] = [h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: l.on, disabled: l.forced, onchange: (e: Event) => void turn((e.target as HTMLInputElement).checked) }), 'Let paired devices in this network use InkMap'),
       h('p', { cls: 'muted' }, l.on ? `The connection is encrypted. InkMap must run on this computer.${l.forced ? ' It was started with --lan.' : ''}` : 'For a tablet or phone in the same network. It stays on until you turn it off here.'), l.error && h('p', { cls: 'error' }, `${l.error}.`)];
     if (!l.running) return out;
@@ -280,10 +433,10 @@ export async function settings(k: SettingsHooks, at = '') {
       await syncNow(k); await redraw();
     });
     if (!s.sync) return [h('p', {}, 'Keeps this vault the same on several computers through any WebDAV folder, such as Nextcloud. The password is stored on this computer in a file only you can read.'), setup];
-    return [h('p', {}, s.sync.error ? `Last sync failed: ${s.sync.error}` : s.sync.last ? `Last synced ${new Date(s.sync.last).toLocaleString()}.` : 'Not synced yet.'), form('Sync now', [], async () => { await syncNow(k); await redraw(); }),
+    return [h('p', {}, s.sync.error ? `Last sync failed: ${s.sync.error}` : s.sync.last ? `Last synced ${showMoment(new Date(s.sync.last))}.` : 'Not synced yet.'), form('Sync now', [], async () => { await syncNow(k); await redraw(); }),
       h('details', {}, h('summary', {}, 'Connection'), setup, h('button', { type: 'button', cls: 'txt', onclick: async () => { await api.syncOff().catch(e => toast(e.message)); await redraw(); } }, 'Stop syncing on this computer'))];
   };
   draw();
-  if (at) setTimeout(() => root.querySelector(at)?.scrollIntoView());
+  if (at) setTimeout(() => sections.querySelector(at)?.scrollIntoView({ block: 'center' }));
   await modal('Settings', () => [root], true);
 }

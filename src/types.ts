@@ -96,7 +96,13 @@ export interface Task { path: string; n: number; text: string; done: boolean; du
 export interface Version { at: number }
 export interface Trashed { at: number; path: string }
 export interface SyncState { url: string; user: string; auto: boolean; last?: number; error?: string; running: boolean }
-export interface Status { vault: string; state: 'plain' | 'locked' | 'open'; model: boolean; office: boolean; backup: { dir: string; keep: number; last?: string; error?: string }; sync: SyncState | null; recovery: boolean;
+export interface GitState { root: string; /** Empty while no branch is checked out. */ branch: string }
+export interface FolderList { path: string; up: string; git: GitState | null; /** Text files directly in it. */ notes: number; dirs: { name: string; git: boolean }[] }
+export interface Status { vault: string;
+  /** Names the open folder, so that a page of another one cannot write into it. */
+  seat: string;
+  folder: { git: GitState | null; recent: string[]; /** Named when InkMap was started, which counts more than the choice in Settings. */ given: boolean };
+  state: 'plain' | 'locked' | 'open'; model: boolean; office: boolean; backup: { dir: string; keep: number; last?: string; error?: string }; sync: SyncState | null; recovery: boolean;
   /** Minutes without use before an encrypted vault locks; 0 is never. */
   autoLock: number;
   /** Asked from the computer InkMap runs on. */

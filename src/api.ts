@@ -1,13 +1,15 @@
-import type { AiShown, Board, Change, Clash, Hit, Index, LanState, MapLayout, Marked, ModelRow, NoteData, PluginInfo, Replace, Rev, Settle, Shelf, Skill, Status, SyncResult, Talk, Task, Trashed, Unfinished, Version } from './types.ts';
+import type { AiShown, Board, Change, Clash, Hit, Index, LanState, MapLayout, Marked, ModelRow, NoteData, PluginInfo, Replace, Rev, Settle, Shelf, Skill, Status, SyncResult, Talk, Task, Trashed, Unfinished, Version, FolderList } from './types.ts';
 
 export class ApiError extends Error { status: number; constructor(status: number, m: string) { super(m); this.status = status; } }
 
 /** Tells the server when nobody is using InkMap, so such requests do not keep a vault unlocked. */
 export const presence = { away: () => false };
-async function call<T>(method: string, url: string, body?: unknown, keepalive = false): Promise<T> {
+/** The notes folder this window shows; see `seat` in types.ts. */
+let seat = '';
+async function call<T>(method: string, url: string, body?: unknown, keepalive = false, signal?: AbortSignal): Promise<T> {
   const raw = body instanceof Blob;
   const res = await fetch(url, {
-    method, keepalive, headers: { 'x-inkmap': '1', ...(presence.away() && { 'x-inkmap-background': '1' }), 'content-type': raw ? body.type : 'application/json' },
+    method, keepalive, signal, headers: { 'x-inkmap': '1', ...(presence.away() && { 'x-inkmap-background': '1' }), ...(seat && { 'x-inkmap-vault': seat }), 'content-type': raw ? body.type : 'application/json' },
     body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
   }).catch(() => { throw new ApiError(0, 'InkMap’s server is not running'); });
   const data = await res.json().catch(() => ({}));
@@ -35,7 +37,9 @@ export const api = {
   trashed: () => call<Trashed[]>('GET', '/api/trash'),
   restore: (t: Trashed) => call<{ path: string }>('POST', '/api/restore', t),
   emptyTrash: () => call<{ count: number }>('POST', '/api/empty-trash', {}),
-  status: () => call<Status>('GET', '/api/status'),
+  status: async () => { const s = await call<Status>('GET', '/api/status'); seat ||= s.seat; if (seat !== s.seat) throw new ApiError(409, 'InkMap has another notes folder open now. Reload this window.'); return s; },
+  folders: (path: string) => call<FolderList>('GET', `/api/folders?path=${q(path)}`),
+  openFolder: (path: string, make = false) => call<object>('PUT', '/api/folder', { path, make }),
   unlock: (password: string) => call('POST', '/api/unlock', { password }),
   lock: () => call('POST', '/api/lock', {}),
   encrypt: (password: string) => call('POST', '/api/encrypt', { password }),
@@ -54,6 +58,7 @@ export const api = {
   savePluginData: (id: string, data: unknown) => call('PUT', '/api/plugin-data', { id, data }),
   ai: () => call<AiShown>('GET', '/api/ai'),
   setAi: (o: Record<string, unknown>) => call<AiShown>('PUT', '/api/ai', o),
+  proof: (text: string, languages: string[], signal: AbortSignal) => call<{ corrected: string }>('POST', '/api/proof', { text, languages }, false, signal),
   aiModels: () => call<ModelRow[]>('GET', '/api/ai/models'),
   aiNearby: () => call<string[]>('GET', '/api/ai/nearby'),
   aiTest: () => call<{ seconds: number; note: string }>('POST', '/api/ai/test', {}),

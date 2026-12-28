@@ -24,13 +24,14 @@ export class Sync {
   private disk: PlainStore;
   private dir: string;
   private cfg: Config | null = null;
-  private busy = false;
+  private busy = false; private timer?: NodeJS.Timeout;
+  stop() { clearInterval(this.timer); }
   constructor(vault: Vault, dir = path.join(dataDir(), 'sync', hash(Buffer.from(vault.root)).slice(0, 16))) { this.vault = vault; this.disk = new PlainStore(vault.root); this.dir = dir; }
 
   async load() {
     try { this.cfg = JSON.parse(await fs.readFile(path.join(this.dir, 'sync.json'), 'utf8')); }
     catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') console.error('Sync settings could not be read:', (e as Error).message); }
-    setInterval(() => { if (this.cfg?.auto && !this.busy) void this.run().catch(() => {}); }, 5 * 60_000).unref();
+    this.timer = setInterval(() => { if (this.cfg?.auto && !this.busy) void this.run().catch(() => {}); }, 5 * 60_000); this.timer.unref();
   }
   private async save() {
     await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });

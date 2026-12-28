@@ -1,3 +1,4 @@
+import { usedFont } from './fonts.ts';
 import { pageText } from './links.ts';
 import { arrowHead, bounds, contains, edgeCurve, inkAlpha, isBox, outline, overlaps, pathData, shapePath, union } from './ink.ts';
 import type { Board, Box, Item } from './types.ts';
@@ -110,7 +111,7 @@ export function thumbnail(board: Board, text: string, w: number, h: number, pics
   const ink = inkColor('ink', dark);
   if (!box) {
     ctx.fillStyle = ink; ctx.globalAlpha = 0.75;
-    ctx.font = '11px "Literata Variable", serif';
+    ctx.font = `11px ${usedFont('read')}`;
     lines(ctx, pageText(text), 12, 10, w - 24, h - 24, 11);
     return cv;
   }
@@ -124,7 +125,7 @@ export function thumbnail(board: Board, text: string, w: number, h: number, pics
     ctx.globalAlpha = 0.1;
     ctx.beginPath(); ctx.roundRect(i.x, i.y, i.w, i.h, 8); ctx.fill();
     ctx.globalAlpha = 0.85; ctx.fillStyle = ink;
-    ctx.font = '15px "Literata Variable", serif';
+    ctx.font = `15px ${usedFont('read')}`;
     const t = i.t === 'card' ? i.text : i.t === 'doc' ? text : i.t === 'note' ? i.note : i.t === 'file' ? i.name : '';
     lines(ctx, t, i.x + 14, i.y + 10, i.w - 28, i.h - 24, 15);
   }

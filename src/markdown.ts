@@ -95,12 +95,16 @@ export interface RenderHooks {
   block?(lang: string, code: string): Promise<HTMLElement> | null;
   /** A table, board or calendar over notes; `n` counts such blocks. */
   base?(code: string, n: number): HTMLElement;
+  /** A drawing kept as text in a code block, such as a mind map; `n` counts the blocks with this name. */
+  drawing?(lang: string, code: string, n: number): HTMLElement;
   /** Let headings fold what is under them; remembers by heading text. */
   folded?: Set<string>;
   /** Text nobody has looked at yet, such as a model's answer: nothing in it may load anything. */
   closed?: boolean;
 }
 
+/** Names of code blocks that hold a drawing with an editor of its own. */
+export const DRAWINGS = ['mindmap', 'statemachine'] as const;
 const COLOURS: Record<string, string> = { note: 'blue', info: 'blue', todo: 'blue', abstract: 'blue', summary: 'blue', tldr: 'blue', tip: 'green', hint: 'green', important: 'violet', success: 'green', check: 'green', done: 'green', question: 'orange', help: 'orange', faq: 'orange', warning: 'orange', caution: 'orange', attention: 'orange', danger: 'red', error: 'red', bug: 'red', failure: 'red', fail: 'red', missing: 'red', example: 'violet', quote: 'ink', cite: 'ink' };
 const SIGNS: Record<string, string> = { blue: 'note', green: 'star', orange: 'warn', red: 'warn', violet: 'list', ink: 'text' };
 /** `> [!note] Title` becomes a coloured box; with - or + after the bracket it folds. */
@@ -164,6 +168,7 @@ export function renderMarkdown(src: string, k: RenderHooks): HTMLElement {
   }
   footnotes(el);
   if (k.base) [...el.querySelectorAll<HTMLElement>('pre > code.language-base')].forEach((c, n) => c.parentElement!.replaceWith(k.base!((c.textContent ?? '').replace(/\n$/, ''), n)));
+  if (k.drawing) for (const lang of DRAWINGS) [...el.querySelectorAll<HTMLElement>(`pre > code.language-${lang}`)].forEach((c, n) => c.parentElement!.replaceWith(k.drawing!(lang, (c.textContent ?? '').replace(/\n$/, ''), n)));
   for (const c of k.block ? el.querySelectorAll<HTMLElement>('pre > code[class*=language-]') : []) {
     const lang = /language-(\S+)/.exec(c.className)![1], pre = c.parentElement!;
     k.block!(lang, c.textContent ?? '')?.then(x => { x.addEventListener('load', () => k.resized?.()); pre.replaceWith(x); }, e => { const p = document.createElement('p'); p.className = 'error'; p.textContent = String(e.message); pre.after(p); });

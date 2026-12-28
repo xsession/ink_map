@@ -189,6 +189,8 @@ test('an edit in the visual editor changes only its own block', () => {
   assert.equal(edit('task', b => b.replace('task', 'job')), PAGE.replace('task *it*', 'job _it_'));
   assert.equal(edit('three', b => b.replace('three', 'four')), PAGE.replace('three', 'four'));
   assert.equal(merge(l, [...all.slice(0, 1), 'New \\[\\[a\\_b\\]\\]', ...all.slice(1)].join('\n\n')), PAGE.replace('# Title\n\n', '# Title\n\nNew [[a_b]]\n\n'));
+  // Text marked in the visual editor: it puts a backslash before a sign that starts a piece of text.
+  assert.equal(merge(l, [...all.slice(0, 1), "==**Pump**\\== runs", ...all.slice(1)].join("\n\n")), PAGE.replace("# Title\n\n", "# Title\n\n==**Pump**== runs\n\n"));
   assert.equal(merge(l, all.filter((_, i) => i !== at('Title')).join('\n\n')), PAGE.replace('# Title\n\n', ''));
   assert.equal(merge(l, ''), PAGE.slice(0, PAGE.indexOf('\n# Title')));
 });

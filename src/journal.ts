@@ -1,4 +1,5 @@
 import { h, iconBtn } from './dom.ts';
+import { monthGrid, thursday } from './dates.ts';
 import { addDays, dayName, JOURNAL, weekName } from './templates.ts';
 
 interface Opts { open(d: Date): void; openWeek(d: Date): void; thumb(path: string): Promise<HTMLCanvasElement | null> }
@@ -15,14 +16,14 @@ export class JournalView {
   clear() { this.has.clear(); this.due.clear(); this.run++; this.el.replaceChildren(); }
   private move(n: number) { this.month = new Date(this.month.getFullYear(), this.month.getMonth() + n, 1); this.draw(); }
   private draw() {
-    const id = ++this.run, y = this.month.getFullYear(), m = this.month.getMonth(), first = new Date(y, m, 1), start = addDays(first, -((first.getDay() + 6) % 7)), today = dayName(new Date());
-    const weeks = Math.ceil(((first.getDay() + 6) % 7 + new Date(y, m + 1, 0).getDate()) / 7), jobs: [string, HTMLElement][] = [], cells: HTMLElement[] = [h('span', {}, 'Week')];
+    const id = ++this.run, y = this.month.getFullYear(), m = this.month.getMonth(), first = new Date(y, m, 1), { start, weeks } = monthGrid(y, m), today = dayName(new Date());
+    const jobs: [string, HTMLElement][] = [], cells: HTMLElement[] = [h('span', {}, 'Week')];
     for (let i = 0; i < 7; i++) cells.push(h('span', {}, addDays(start, i).toLocaleDateString([], { weekday: 'short' })));
     for (let w = 0; w < weeks; w++) {
-      const mon = addDays(start, w * 7), wk = weekName(mon), hasWeek = this.has.has(`${JOURNAL}/${wk}`);
-      cells.push(h('button', { type: 'button', cls: `week${hasWeek ? ' has' : ''}`, title: `${hasWeek ? 'Open' : 'Start'} the note for ${wk}`, onclick: () => this.o.openWeek(mon) }, wk.slice(5)));
+      const row = addDays(start, w * 7), mid = thursday(row), wk = weekName(mid), hasWeek = this.has.has(`${JOURNAL}/${wk}`);
+      cells.push(h('button', { type: 'button', cls: `week${hasWeek ? ' has' : ''}`, title: `${hasWeek ? 'Open' : 'Start'} the note for ${wk}`, onclick: () => this.o.openWeek(addDays(mid, -3)) }, wk.slice(5)));
       for (let i = 0; i < 7; i++) {
-        const d = addDays(mon, i), name = dayName(d), path = `${JOURNAL}/${name}`, has = this.has.has(path), due = this.due.get(name), pic = h('div', { cls: 'pic-slot' });
+        const d = addDays(row, i), name = dayName(d), path = `${JOURNAL}/${name}`, has = this.has.has(path), due = this.due.get(name), pic = h('div', { cls: 'pic-slot' });
         if (has) jobs.push([path, pic]);
         cells.push(h('button', { type: 'button', cls: `day${d.getMonth() === m ? '' : ' other'}${has ? ' has' : ''}`, 'aria-current': name === today ? 'date' : undefined,
           'aria-label': `${d.toLocaleDateString([], { dateStyle: 'full' })}${has ? ', has a note' : ''}${due ? `, ${due} due` : ''}`, onclick: () => this.o.open(d) }, h('b', {}, String(d.getDate())), !!due && h('small', { title: 'Open tasks due' }, String(due)), pic));

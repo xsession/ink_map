@@ -12,7 +12,8 @@ if [ ! -d "$here/node_modules/electron" ] || [ "$here/package-lock.json" -nt "$h
   echo "Installing what InkMap needs..."
   (cd "$here" && npm install --no-fund --no-audit)
 fi
-if [ ! -f "$here/dist/index.html" ] || [ -n "$(find "$here/src" "$here/public" "$here/wysiwyg" "$here/index.html" "$here/package.json" -newer "$here/dist/index.html" -print -quit)" ]; then
+visual="$here/externals/vscode-markdown-wysiwyg/ckeditor5-build-markdown"
+if [ ! -f "$here/dist/index.html" ] || { [ -f "$visual/package.json" ] && [ -n "$(find "$visual/src" "$visual/package.json" -newer "$here/dist/index.html" -print -quit)" ]; } || [ -n "$(find "$here/src" "$here/public" "$here/wysiwyg" "$here/index.html" "$here/package.json" -newer "$here/dist/index.html" -print -quit)" ]; then
   echo "Building InkMap..."
   (cd "$here" && npm run --silent build -- --logLevel warn)
 fi

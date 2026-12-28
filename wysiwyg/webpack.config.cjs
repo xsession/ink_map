@@ -6,7 +6,7 @@ const base = require(path.join(sub, 'webpack.config.js'));
 
 module.exports = {
   ...base, mode: 'production', devtool: false, context: sub, entry: path.join(__dirname, 'entry.js'),
-  output: { ...base.output, path: path.resolve(__dirname, '../public/wysiwyg') },
+  output: { ...base.output },
   resolve: { alias: { 'visual-editor$': path.join(sub, 'src/ckeditor.js') }, modules: ['node_modules', own] },
   resolveLoader: { modules: [own] },
 };

@@ -1,3 +1,4 @@
+import { spellOn } from './spell.ts';
 import { autocompletion, completionKeymap, type CompletionContext } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
@@ -129,7 +130,7 @@ export class Editor {
       }),
       keymap.of([...completionKeymap, ...historyKeymap, ...defaultKeymap, indentWithTab]),
       EditorView.updateListener.of(u => { if (!u.docChanged) return; o.change(u.state.doc.toString()); if (u.transactions.some(t => t.isUserEvent('input'))) { const l = u.state.doc.lineAt(u.state.selection.main.head); o.typed(l.number, l.text); } }),
-      EditorView.contentAttributes.of({ 'aria-label': 'Note text', spellcheck: 'true' }),
+      EditorView.contentAttributes.of(() => ({ 'aria-label': 'Note text', spellcheck: String(spellOn()) })),
       EditorView.domEventHandlers({
         mousedown: e => {
           const n = (e.ctrlKey || e.metaKey) && (e.target as HTMLElement).closest<HTMLElement>('.cm-wiki')?.dataset.note;
@@ -194,5 +195,13 @@ export class Editor {
   }
   /** Put the cursor back without taking the focus. */
   put(at: number) { at = Math.min(at, this.view.state.doc.length); this.view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) }); }
+  /** Change the text to `next` in one step that Undo takes back. */
+  swap(next: string) {
+    const was = this.text; let a = 0, z = 0; while (a < was.length && a < next.length && was[a] === next[a]) a++;
+    while (z < was.length - a && z < next.length - a && was[was.length - 1 - z] === next[next.length - 1 - z]) z++;
+    this.view.dispatch({ changes: { from: a, to: was.length - z, insert: next.slice(a, next.length - z) } });
+  }
+  /** Spell check was switched on or off. */
+  respell() { this.view.dispatch({}); }
   load(md: string) { this.view.setState(this.make(md)); }
 }

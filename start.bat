@@ -25,7 +25,7 @@ if errorlevel 1 (
 )
 
 rem Build again when a source file is newer than the last build.
-node -e "const f = require('fs'), h = process.env.HERE; let made = 0; try { made = f.statSync(h + 'dist/index.html').mtimeMs } catch {} const all = [h + 'index.html', h + 'package.json', ...['src', 'public', 'wysiwyg'].flatMap(d => f.readdirSync(h + d, { recursive: true }).map(x => h + d + '/' + x))]; process.exit(all.some(x => f.statSync(x).mtimeMs > made) ? 1 : 0)"
+node -e "const f = require('fs'), h = process.env.HERE; let made = 0; try { made = f.statSync(h + 'dist/index.html').mtimeMs } catch {} const v = 'externals/vscode-markdown-wysiwyg/ckeditor5-build-markdown/src'; const all = [h + 'index.html', h + 'package.json', ...(f.existsSync(h + v) ? [h + v, ...f.readdirSync(h + v).map(x => h + v + '/' + x)] : []), ...['src', 'public', 'wysiwyg'].flatMap(d => f.readdirSync(h + d, { recursive: true }).map(x => h + d + '/' + x))]; process.exit(all.some(x => f.statSync(x).mtimeMs > made) ? 1 : 0)"
 if errorlevel 1 (
   echo Building InkMap...
   pushd "%HERE%"

@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util';
 import { parseDocument } from 'yaml';
 import { writeAtomic } from './store.ts';
 import { SKILLS, Tools, type Answer } from './tools.ts';
+import { startFolder } from './place.ts';
 import { Vault } from './vault.ts';
 
 const VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18'], MOST = 20_000;
@@ -85,8 +86,8 @@ if (process.argv[1] && (await fs.realpath(process.argv[1]).catch(() => '')) === 
   // Only the protocol may use the standard output.
   const say = (o: object) => process.stdout.write(JSON.stringify(o) + '\n');
   console.log = console.info = console.error;
-  const { values: opt } = parseArgs({ options: { vault: { type: 'string', default: process.env.INKMAP_VAULT ?? path.join(homedir(), 'InkMap') }, port: { type: 'string', default: process.env.INKMAP_PORT ?? '4747' }, 'read-only': { type: 'boolean', default: false }, config: { type: 'boolean', default: false }, install: { type: 'string' }, home: { type: 'string' } } });
-  const root = path.resolve(opt.vault!), entry: Command = { command: process.execPath, args: [fileURLToPath(import.meta.url), '--vault', root, ...(opt.port !== '4747' ? ['--port', opt.port!] : []), ...(opt['read-only'] ? ['--read-only'] : [])] };
+  const { values: opt } = parseArgs({ options: { vault: { type: 'string' }, port: { type: 'string', default: process.env.INKMAP_PORT ?? '4747' }, 'read-only': { type: 'boolean', default: false }, config: { type: 'boolean', default: false }, install: { type: 'string' }, home: { type: 'string' } } });
+  const root = startFolder(opt.vault).root, entry: Command = { command: process.execPath, args: [fileURLToPath(import.meta.url), '--vault', root, ...(opt.port !== '4747' ? ['--port', opt.port!] : []), ...(opt['read-only'] ? ['--read-only'] : [])] };
   if (opt.config) process.stdout.write(JSON.stringify({ mcpServers: { inkmap: entry } }, null, 2) + '\n');
   else if (opt.install) {
     const go = { lmstudio: installLmStudio, hermes: installHermes }[opt.install];

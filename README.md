@@ -23,8 +23,11 @@ npm install
 npm start
 ```
 
-Open http://localhost:4747. Notes go in `~/InkMap`. To use another folder, such as
-an existing Obsidian vault:
+Open http://localhost:4747. Notes go in `~/InkMap`. To collect them in another folder, such as a Git
+repository or an existing Obsidian vault, choose it in Settings → Notes folder. InkMap remembers it. It saves
+files there and leaves commits to you. Your present notes stay where they are; nothing is moved.
+
+To name a folder for one start only:
 
 ```bash
 npm start -- --vault /path/to/vault
@@ -45,6 +48,11 @@ On Windows, double-click `start.bat`. Both install and build what is missing, th
   open; after that, the one you have not used for longest is put away. It stays in the *put away* list at the end of the row, and a pinned tab never goes.
 - **Two notes beside each other.** Press Alt+B to open a second note, and again to close it. You can write and draw in both, and drag the line between them.
 - InkMap opens again as you left it, including the place on each page.
+
+### Theme and fonts
+
+Settings → Appearance has the theme (light, dark or like your device), the dense style, and one font for the interface and one for your
+notes. Besides the fonts in the list you can name any font installed on your device. Each browser and device keeps its own choice.
 
 ### Stay with one thing
 
@@ -147,9 +155,63 @@ The button beside the search field lists the filters and saves a search to the s
 - `[[Note#^id]]` leads to a single paragraph. *Copy a link to this paragraph* in the list of commands makes one.
 - Rest the pointer on a link to see the note behind it.
 
+### Settings, text, dates and spelling
+
+*Settings* has five groups: Look, Writing, Notes, Devices and Add-ons. The field at the top searches all of them.
+These belong to the device you set them on:
+
+- **Text size** and **line width** of pages. *Larger text* and *Smaller text* are also in the list of commands. Cards on the canvas keep their size.
+- **Dates**: how they are shown, 12 or 24 hours, and whether a week starts on Monday, Sunday or Saturday. In your files, dates stay
+  `2026-12-28`, so that sorting, due dates and other programs keep working.
+- **Spell check** marks words in all languages you write in at once: a word is right if it is right in any of them. Choose them in the
+  desktop window; without a choice, those of your computer and English are used. It is off at first, because the dictionary of a language
+  is fetched from Google once. Checking happens on your computer. A normal browser uses the languages in its own settings.
+- **Check spelling and grammar**, in the note menu and the bar above the page, has the assistant's model read a page, in any language it
+  knows. Each correction is fixed or ignored on its own. Code, links, tags and properties are never changed. The window says where the text
+  goes before you start.
+- **Settings as a file** takes the look, fonts, dates, pens, shortcuts and switches to another device. The file holds no note names,
+  passwords or keys, and *Settings* lists what it leaves out.
+
+### Mind maps and state machines
+
+*Mind map or state machine* in the bar above the page, or in the note menu, starts a drawing or opens one that is there. A double-click
+on a drawing opens it too. Each opens in a window of its own, and *Done* writes it into the page.
+
+- **Mind map**: Tab adds a topic below, Enter one beside it, and typing renames. Drag topics to move them, fold them with Space, and
+  paste an indented list to add many at once. `[[Note]]` in a topic is a link: it opens the note, shows up in its backlinks and
+  follows when the note is renamed.
+- **State machine**: states inside states, `event [condition()] / action()` on arrows and inside states, and a start for each level,
+  as in [CHSM](https://github.com/xsession/chsm). The panel at the side says what is missing. *Try it* sends events and shows which state
+  is reached and which actions run. *C code…* makes the files for CHSM's runtime. *Open CHSM…* and *Save for CHSM* exchange drawings
+  with its editor.
+
+Both are text in the page, so they can be read, searched and written without InkMap:
+
+````markdown
+```mindmap
+- Trip
+  - Pack {orange}
+    - [[Boots]]
+  - Route {left}
+```
+
+```statemachine
+machine door
+[*] -> closed
+state closed
+  entry / lock()
+  PUSH [is_open()] -> open
+state open
+  PULL / count() -> closed
+```
+````
+
+InkMap adds the places of states and arrows after an `@`. A state machine without them is laid out by itself.
+
 ### Visual editor
 
-While editing a page, *Visual* switches between Markdown and an editor that shows the page as it will look. The file stays
+While editing a page, *Visual* switches between Markdown and an editor that shows the page as it will look. The bar above the page is the
+same for both. If the visual editor stops, it starts again with your text, and if that does not help, you go on in Markdown. The file stays
 Markdown: blocks you do not touch are kept letter for letter, and what the visual editor cannot show is marked
 *Kept as written*. It comes from [vscode-markdown-wysiwyg](externals/vscode-markdown-wysiwyg), a Git submodule:
 
@@ -157,7 +219,8 @@ Markdown: blocks you do not touch are kept letter for letter, and what the visua
 git submodule update --init
 ```
 
-The next `npm start` or `npm run build` builds it, which takes some minutes the first time. Without the submodule InkMap works, but has no
+The next `npm start` or `npm run build` builds it, which takes some minutes the first time. If that fails, InkMap starts without it and says
+why; `npm run visual` tries again. Without the submodule InkMap works, but has no
 *Visual* button. Mind the licence of the result, see [Licence](#licence).
 
 ### Recordings, markers and order
@@ -177,7 +240,7 @@ saves web pages as notes, and a daily backup into a folder you choose. A noteboo
 
 ### Dense style
 
-Settings → Style → *Dense, industrial* makes everything small and tight: thin lines, square corners, tools along the top.
+Settings → Appearance → *Dense, industrial* makes everything small and tight: thin lines, square corners, tools along the top.
 It works in light and dark.
 
 ### Assistant, skills and MCP
@@ -257,6 +320,8 @@ handwriting model are in `~/.local/share/inkmap`.
 - The second note needs a window at least 800 pixels wide, and a note is open in one place at a time. Sound recording and blocks drawn by plugins work in the main pane only.
 - Away from the computer, a phone can only write quick notes. Your other notes are not kept on it.
 - Ticking a repeating task in the visual editor does not add the next one. Tick it on the page or in the task list.
+- State machines have no history states and no states side by side, since CHSM has none. Drawings can be edited in the page, not in cards on
+  the canvas, and stand as text inside the visual editor.
 - No layers. Recordings are not turned into text. Obsidian plugins do not work.
 
 ## Develop
@@ -272,7 +337,10 @@ npm run build   # typecheck and bundle
 is pure geometry, `render.ts` draws, `board.ts` is the canvas, `editor.ts` the page,
 `map.ts` the map, `ocr.ts` and `pdf.ts` handwriting and PDFs, and `main.ts` ties them together. `server/tools.ts` has the
 tools that the assistant (`assistant.ts`, `ai.ts`) and the MCP server (`mcp.ts`) share. `visual.ts` and `roundtrip.ts` hold the visual
-editor, which `wysiwyg/` builds and `public/wysiwyg/` hosts. `electron/main.js` is the window.
+editor, which `wysiwyg/` builds and `public/wysiwyg/` hosts. `mindmap.ts` and `machine.ts` hold what the two kinds of drawings mean,
+`mindmapui.ts` and `machineui.ts` their editors, and `stage.ts` what these share.
+`dates.ts` shows dates and `prefs.ts` lists the settings that go into a file. `proof.ts` in both
+folders checks spelling and grammar; it follows the checker of Chrono. `electron/main.js` is the window, `electron/spell.js` its spell check.
 
 ## Licence
 

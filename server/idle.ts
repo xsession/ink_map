@@ -7,7 +7,8 @@ import type { Vault } from './vault.ts';
 /** Locks an encrypted vault after a time without use. The setting belongs to this computer. */
 export class Idle {
   minutes = 15;
-  private last = Date.now();
+  private last = Date.now(); private timer?: NodeJS.Timeout;
+  stop() { clearInterval(this.timer); }
   private vault: Vault;
   private file: string;
   private busy: () => boolean;
@@ -15,7 +16,7 @@ export class Idle {
   async load() {
     try { this.minutes = this.valid(JSON.parse(await fs.readFile(this.file, 'utf8')).autoLock); }
     catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') console.error('Settings could not be read:', (e as Error).message); }
-    setInterval(() => void this.check().catch(e => console.error(e)), 10_000).unref();
+    this.timer = setInterval(() => void this.check().catch(e => console.error(e)), 10_000); this.timer.unref();
   }
   private valid(n: unknown): number { if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > 1440) throw new VaultError(400, 'Invalid time'); return n; }
   async set(minutes: unknown) { this.minutes = this.valid(minutes); await writeAtomic(this.file, JSON.stringify({ autoLock: this.minutes }), 0o600); }

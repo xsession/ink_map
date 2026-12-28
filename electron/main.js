@@ -1,8 +1,10 @@
 // InkMap in a window of its own. It starts the same local server that "npm start" does and shows its page.
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, Menu, session, shell } from 'electron';
+import { spelling, textMenu } from './spell.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Everything after the folder of the app is for InkMap; what stands before it is for Electron.
@@ -13,10 +15,12 @@ let port = Number(value('--port') || process.env.INKMAP_PORT || 4747), server = 
 // Reading aloud uses the voices of the system.
 app.commandLine.appendSwitch('enable-speech-dispatcher');
 
+/** The folder chosen in Settings; see server/place.ts. */
+function chosen() { try { const f = JSON.parse(readFileSync(path.join(process.env.XDG_DATA_HOME || path.join(app.getPath('home'), '.local', 'share'), 'inkmap', 'folder.json'), 'utf8')).folder; return typeof f === 'string' && path.isAbsolute(f) ? f : ''; } catch { return ''; } }
 const status = async p => { try { const r = await fetch(`http://localhost:${p}/api/status`, { signal: AbortSignal.timeout(1500) }); const s = await r.json(); return typeof s.vault === 'string' && s.state ? s : {}; } catch (e) { return e?.cause?.code === 'ECONNREFUSED' ? null : {}; } };
 /** Start the server, or use one that already shows the same vault. Resolves to its address. */
 async function serve() {
-  const want = value('--vault') || process.env.INKMAP_VAULT || path.join(app.getPath('home'), 'InkMap');
+  const want = value('--vault') || process.env.INKMAP_VAULT || chosen() || path.join(app.getPath('home'), 'InkMap');
   for (let k = 0; ; k++, port++) {
     const s = await status(port);
     if (!s) break;
@@ -40,9 +44,12 @@ async function serve() {
 
 function open(url) {
   const home = new URL(url).origin;
+  // Before the window: otherwise Chromium would fetch a dictionary nobody asked for.
+  spelling(frame => !!frame && frame === win?.webContents.mainFrame && frame.origin === home);
   win = new BrowserWindow({ width: 1320, height: 880, minWidth: 420, minHeight: 420, title: 'InkMap', backgroundColor: '#e9edf0', icon: path.join(root, 'public', 'icon.png'), autoHideMenuBar: true,
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false } });
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true, preload: path.join(root, 'electron', 'preload.cjs') } });
   const page = win.webContents, outside = to => { if (/^(https?|mailto):/i.test(to)) void shell.openExternal(to); };
+  textMenu(page);
   // Links leave for the browser; the window only ever shows InkMap.
   page.setWindowOpenHandler(({ url }) => { outside(url); return { action: 'deny' }; });
   page.on('will-navigate', (e, to) => { if (new URL(to).origin !== home) { e.preventDefault(); outside(to); } });
