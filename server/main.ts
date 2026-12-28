@@ -199,6 +199,8 @@ const answer = (near: boolean): http.RequestListener => async (req, res) => {
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') throw new VaultError(405, 'Method not allowed');
     const p = decodeURIComponent(url.pathname);
+    // The pane beside is InkMap in a frame of InkMap. Nothing else may put it in one.
+    if (p === '/' && url.searchParams.has('beside')) res.setHeader('content-security-policy', String(res.getHeader('content-security-policy')).replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
     if (p === '/plugin-frame') {
       const f = frame();
       res.writeHead(200, { 'content-type': MIME.html, 'content-security-policy': f.csp, 'cache-control': 'no-store' }).end(f.html);

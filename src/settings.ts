@@ -66,6 +66,10 @@ export interface SettingsHooks {
   replugged(): Promise<void>;
   /** The style of the window; with a value it is changed. */
   look(v?: string): string;
+  /** Switches of the layout: `calm`, `dim` and `was`. */
+  want(k: string, v?: boolean): boolean;
+  /** The most tabs that stay open; 0 for any number. */
+  tabs(v?: number): number;
   remind: { on: boolean; blocked: string; set(v: boolean): Promise<void> };
   shelf(): Shelf;
   setShelf(o: Partial<Shelf>): Promise<void>;
@@ -98,6 +102,10 @@ export async function settings(k: SettingsHooks, at = '') {
   const draw = () => {
     root.replaceChildren(
       h('section', {}, h('h3', {}, 'Style'), h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: k.look() === 'dense', onchange: (e: Event) => { k.look((e.target as HTMLInputElement).checked ? 'dense' : 'plain'); } }), 'Dense, industrial'), h('p', { cls: 'muted' }, 'Small controls, thin lines and little empty space, for large screens and a mouse. It works in light and dark.')),
+      h('section', { cls: 'focus-set' }, h('h3', {}, 'Focus'),
+        ...([['calm', 'Short sidebar', 'Shows Now, Today, Tasks and search. “More” brings the rest back.'], ['was', 'Say when a note was last open', 'Only after a break of half an hour or more.'], ['dim', 'Dim all paragraphs but the one I write', 'In the Markdown editor.']] as const).map(([id, name, about]) => h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: k.want(id), onchange: (e: Event) => { k.want(id, (e.target as HTMLInputElement).checked); } }), h('span', {}, name, h('small', { cls: 'muted' }, ' ' + about)))),
+        h('label', { cls: 'field' }, h('span', {}, 'Tabs that stay open'), h('select', { onchange: (e: Event) => { k.tabs(Number((e.target as HTMLSelectElement).value)); } }, ...[1, 3, 4, 6, 8, 10, 0].map(n => h('option', { value: String(n), selected: k.tabs() === n }, n ? String(n) : 'Any number')))),
+        h('p', { cls: 'muted' }, 'When there are more, the one you have not used for longest is put away. It stays in the list at the end of the tab row. Pinned tabs do not count.')),
       h('section', {}, h('h3', {}, 'Handwriting'), ...handwriting()),
       h('section', {}, h('h3', {}, 'Encryption'), ...encryption()),
       h('section', { cls: 'lan-set' }, h('h3', {}, 'Other devices'), ...devices()),

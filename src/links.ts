@@ -162,6 +162,30 @@ export function toggleTask(md: string, n: number, today = iso(new Date())): stri
   return md.replace(TASK(), (all, code, head, mark, tail, text) => (code !== undefined || ++at !== n ? all : mark === ' ' ? ticked(head, tail, text, today) : `${head} ${tail}${text}`));
 }
 
+const width = (lead: string) => /^[^-*+\d]*/.exec(lead)![0].replace(/\t/g, '    ').length;
+/** The tasks written indented below the nth one, as its steps. Only the next level counts. */
+export function stepsOf(md: string, n: number): { n: number; text: string; done: boolean }[] {
+  const all = parseTasks(md), hits = [...md.matchAll(TASK())].filter(m => m[1] === undefined), me = hits[n], out: { n: number; text: string; done: boolean }[] = [];
+  if (!me) return out;
+  const mine = width(me[2]); let end = me.index + me[0].length, deep = -1;
+  for (let i = n + 1; i < hits.length; i++) {
+    const w = width(hits[i][2]);
+    // Other text between them ends the list of steps, unless it is indented too.
+    if (w <= mine || md.slice(end, hits[i].index).split('\n').some(l => l.trim() && !/^[\s>]/.test(l))) break;
+    if (deep < 0) deep = w;
+    if (w <= deep) out.push({ n: i, text: all[i].text, done: all[i].done });
+    end = hits[i].index + hits[i][0].length;
+  }
+  return out;
+}
+/** Write one more step below the nth task. */
+export function addStep(md: string, n: number, text: string): string {
+  const hits = [...md.matchAll(TASK())].filter(m => m[1] === undefined), me = hits[n], last = hits[stepsOf(md, n).at(-1)?.n ?? n];
+  if (!me) return md;
+  const lead = last === me ? me[2].replace(/(?:[-*+]|\d+[.)])[^\S\n]+\[$/, s => ' '.repeat(Math.max(2, s.length - 1)) + '- [') : last[2], at = last.index + last[0].length;
+  return `${md.slice(0, at)}\n${lead} ] ${text.replace(/\s+/g, ' ').trim()}${md.slice(at)}`;
+}
+
 /** Markers in the order of their shortcuts, Alt+1 to Alt+9. A paragraph is marked by starting with one. */
 export const MARKS: [icon: string, name: string][] = [['⭐', 'Important'], ['❓', 'Question'], ['💡', 'Idea'], ['📌', 'Remember'], ['📖', 'Definition'], ['❗', 'Urgent'], ['📞', 'Contact'], ['🔗', 'Look up'], ['✅', 'Decided']];
 export const isMark = (s: string) => /^\p{Extended_Pictographic}(?:\uFE0F|\p{EMod}|\u200D\p{Extended_Pictographic})*$/u.test(s);

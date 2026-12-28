@@ -39,6 +39,28 @@ npm start -- --vault /path/to/vault
 On Windows, double-click `start.bat`. Both install and build what is missing, then open InkMap with Electron. Options such as
 `--vault` work here too. See [docs/desktop.md](docs/desktop.md).
 
+### Keep several notes at hand
+
+- **Tabs.** A click replaces the open note. Ctrl+click or the middle button opens it in a new tab, and Shift+click opens it beside. Up to six tabs stay
+  open; after that, the one you have not used for longest is put away. It stays in the *put away* list at the end of the row, and a pinned tab never goes.
+- **Two notes beside each other.** Press Alt+B to open a second note, and again to close it. You can write and draw in both, and drag the line between them.
+- InkMap opens again as you left it, including the place on each page.
+
+### Stay with one thing
+
+These tools are meant to help people who lose the thread easily, for example with ADHD. What is known and what is guesswork is in
+[the report](reports/Productive%20layouts%20for%20ADHD%20users.md).
+
+| Key | What it does |
+| --- | --- |
+| Alt+G | **Now:** choose one task. It stays on top with its next small step. Click the clock to set a time |
+| Alt+Q | **Thought:** write it down for later in `Inbox/Thoughts` and go on |
+| Alt+J | **Next step:** leave yourself a line in this note. You see it when you come back |
+| Alt+Z | **Only the note.** Escape brings everything back |
+
+Steps are ordinary tasks, indented below their task. The sidebar shows only the essentials; *More* brings the rest back. The number of tabs,
+the short sidebar and dimmed paragraphs are in Settings → Focus.
+
 ### Use a tablet or phone
 
 In InkMap on your computer, open Settings → Other devices and turn on *Let paired devices in this network use InkMap*. Then:
@@ -232,6 +254,7 @@ handwriting model are in `~/.local/share/inkmap`.
   61% on English handwriting; there is no published figure for Hungarian.
 - Password-protected PDFs have to be saved without the password first.
 - Reminders need an open InkMap; nothing arrives while it is closed.
+- The second note needs a window at least 800 pixels wide, and a note is open in one place at a time. Sound recording and blocks drawn by plugins work in the main pane only.
 - Away from the computer, a phone can only write quick notes. Your other notes are not kept on it.
 - Ticking a repeating task in the visual editor does not add the next one. Tick it on the page or in the task list.
 - No layers. Recordings are not turned into text. Obsidian plugins do not work.

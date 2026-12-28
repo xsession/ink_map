@@ -25,6 +25,18 @@ const matcher = new MatchDecorator({
   regexp: /\[\[([^[\]|#\n]+)[^[\]\n]*\]\]|(?<=^|\s)#[\p{L}\p{N}_/-]*\p{L}[\p{L}\p{N}_/-]*/gu,
   decoration: m => Decoration.mark({ class: m[1] ? 'cm-wiki' : 'cm-tag', attributes: m[1] ? { 'data-note': m[1].trim(), title: 'Ctrl+click to open' } : {} }),
 });
+/** Marks the paragraph with the cursor, so that the others can stand back. */
+const near = ViewPlugin.fromClass(class {
+  decorations: DecorationSet;
+  constructor(v: EditorView) { this.decorations = this.find(v); }
+  update(u: ViewUpdate) { if (u.docChanged || u.selectionSet) this.decorations = this.find(u.view); }
+  find(v: EditorView) {
+    const { from, to } = v.state.selection.main, d = v.state.doc; let a = d.lineAt(from).number, z = d.lineAt(to).number;
+    while (a > 1 && d.line(a - 1).text.trim() && d.line(a).text.trim()) a--;
+    while (z < d.lines && d.line(z + 1).text.trim() && d.line(z).text.trim()) z++;
+    return Decoration.set(Array.from({ length: Math.min(500, z - a + 1) }, (_, i) => Decoration.line({ class: 'cm-near' }).range(d.line(a + i).from)));
+  }
+}, { decorations: v => v.decorations });
 const wiki = ViewPlugin.fromClass(class {
   decorations: DecorationSet;
   constructor(v: EditorView) { this.decorations = matcher.createDeco(v); }
@@ -103,7 +115,7 @@ export class Editor {
       return imgs.length > 0;
     };
     const ext = [
-      history(), drawSelection(), EditorView.lineWrapping, markdown({ base: markdownLanguage }), syntaxHighlighting(style), wiki, quiet,
+      history(), drawSelection(), EditorView.lineWrapping, markdown({ base: markdownLanguage }), syntaxHighlighting(style), wiki, quiet, near,
       autocompletion({ override: [complete], icons: false }), placeholder('Write in Markdown. Type [[ to link a note.'),
       keymap.of([
         ...([['Mod-b', '**'], ['Mod-i', '*'], ['Mod-Shift-x', '~~'], ['Mod-Shift-h', '==']] as const).map(([key, m]) => ({ key, run: () => { this.wrap(m); return true; } })),
@@ -180,5 +192,7 @@ export class Editor {
     this.view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, scrollIntoView: true });
     this.view.focus();
   }
+  /** Put the cursor back without taking the focus. */
+  put(at: number) { at = Math.min(at, this.view.state.doc.length); this.view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) }); }
   load(md: string) { this.view.setState(this.make(md)); }
 }
