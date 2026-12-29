@@ -252,6 +252,11 @@ different amounts before they reach the disc, so the bytes are shifted the other
 also scrambles the data and adds error correction, which InkMap works out backwards so that what ends up on the disc is the
 wanted pattern. These three paths are carried over from Disc Image Studio.
 
+Files and a picture can share a disc, but not a spot: what is seen is the data itself. The track begins at the inside, so the
+files are written first and take an inner ring, and the picture is worked out for the place where it then begins, since on a
+DVD and a Blu-ray every sector is scrambled by its number. On a CD the files are a data track, two seconds of nothing follow
+as the standard asks, and then comes the track of sound that is the picture.
+
 The same steps run backwards give a check that needs no disc: the finished file is read, every byte is put where the disc
 will hold it, and the codes are looked for in that picture. If they are all there, the file is right, and only the burning
 itself is left to go wrong.

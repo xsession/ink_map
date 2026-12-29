@@ -7,12 +7,25 @@ import { createWriteStream, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { once } from 'node:events';
 import { fork } from 'node:child_process';
-import { CD, cueSheet, SECTOR, track, waveHeader, type CdParams } from '../src/cdimage.ts';
-import { draw, plan, type Grade } from '../src/disc.ts';
-import { BD, bdImage, bdImageSectors } from '../src/bdimage/index.ts';
-import { dvdImage, dvdImageSectors } from '../src/dvdimage/index.ts';
+import { CD, cueSheet, PLAIN, SECTOR, track, waveHeader, type CdParams } from '../src/cdimage.ts';
+import { CD_GAP, DISCS, draw, mixed, plan, TRACKS, type DiscPlan } from '../src/disc.ts';
+import { BD, bdImage } from '../src/bdimage/index.ts';
+import { dvdImage } from '../src/dvdimage/index.ts';
+import { imageSize, writeImage, type Source } from '../src/iso.ts';
+import type { Graft } from '../src/burnplan.ts';
 import type { DiscJob } from '../src/types.ts';
+import { gather } from './burn.ts';
 import { VaultError } from './vault.ts';
+
+/** The files of a mixed disc: they are filled up to `data` sectors, and the picture begins at sector `start`. */
+interface Mix { sources: Source[]; data: number; start: number; label: string }
+const sized = (sources: Source[]) => { try { return imageSize(sources); } catch (e) { throw new VaultError(400, (e as Error).message); } };
+/** An image of files, filled up with empty sectors to a length. */
+async function* filled(pieces: AsyncIterable<Uint8Array>, sectors: number): AsyncGenerator<Uint8Array> {
+  let n = 0;
+  for await (const piece of pieces) { n += piece.length / 2048; yield piece; }
+  for (const blank = new Uint8Array(256 * 2048); n < sectors; n += 256) yield n + 256 <= sectors ? blank : blank.subarray(0, (sectors - n) * 2048);
+}
 
 /** Points across the picture of the disc: 50 for a millimetre, so that the smallest square of a code is ten wide. */
 const PX = 6000;
@@ -22,8 +35,34 @@ export class DiscWriter {
   private looking = false;
   get state(): DiscJob { return this.job; }
   cancel() { if (this.job.state === 'working') this.stop = true; return this.job; }
-  /** Begin writing `<name>.wav` and `<name>.cue` into `dir`. `sectors` is only for trying it out on a short track. */
-  async begin(data: Buffer, dir: unknown, name: unknown, grade: unknown, sectors?: number, kind: unknown = 'cd'): Promise<DiscJob> {
+  /** The files and folders named for a mixed disc, each checked to be there. */
+  private async sources(items: unknown): Promise<Source[] | null> {
+    if (items === undefined || items === null || (Array.isArray(items) && !items.length)) return null;
+    if (!Array.isArray(items) || items.length > 2000) throw new VaultError(400, 'The files for the disc are not a list');
+    const list: Graft[] = [];
+    for (const i of items) {
+      const p = String(typeof i === 'string' ? i : (i as { path?: unknown })?.path ?? '');
+      if (!path.isAbsolute(p) || p.includes('\0')) throw new VaultError(400, 'Every file for the disc needs its whole path');
+      list.push({ path: p, as: path.basename(p) });
+    }
+    return gather(list);
+  }
+  /** How much of a disc some files take, and from which radius codes may lie: for showing it before anything is written. */
+  async room(kind: unknown, items: unknown): Promise<{ files: number; bytes: number; start: number; inner: number; sectors: number }> {
+    if (kind !== 'cd' && kind !== 'dvd' && kind !== 'bd') throw new VaultError(400, 'The disc has to be a CD, a DVD or a Blu-ray');
+    const sources = await this.sources(items);
+    if (!sources) return { files: 0, bytes: 0, start: 0, inner: 0, sectors: TRACKS[kind].sectors };
+    const bytes = sized(sources), m = mixed(kind, bytes / 2048);
+    return { files: sources.length, bytes, start: m.start, inner: m.inner, sectors: TRACKS[kind].sectors };
+  }
+  /**
+   * Begin writing what shows a file as QR codes on a disc, into `dir`: for a CD `<name>.wav` and `<name>.cue`, for a
+   * DVD or Blu-ray `<name>.iso`. With `items`, files and folders of this computer, the disc is a mixed one: the files
+   * lie at its beginning as a disc any computer reads, and the codes on the rest. A mixed CD is `<name>.iso` for its
+   * data track, `<name>.wav` for the track of the picture, and `<name>.cue` and `<name>.toc` that put them together.
+   * `sectors` is only for trying it out on a short track.
+   */
+  async begin(data: Buffer, dir: unknown, name: unknown, grade: unknown, sectors?: number, kind: unknown = 'cd', items?: unknown): Promise<DiscJob> {
     if (this.job.state === 'working') throw new VaultError(409, 'A disc track is being written already');
     const folder = String(dir ?? ''), stem = String(name ?? '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 80) || 'disc';
     if (!path.isAbsolute(folder) || folder.includes('\0')) throw new VaultError(400, 'Choose the folder for the track first');
@@ -31,49 +70,58 @@ export class DiscWriter {
     if (grade !== 'coarse' && grade !== 'medium' && grade !== 'fine') throw new VaultError(400, 'Unknown size of the codes');
     if (!data.length) throw new VaultError(400, 'There is nothing to store');
     if (kind !== 'cd' && kind !== 'dvd' && kind !== 'bd') throw new VaultError(400, 'The disc has to be a CD, a DVD or a Blu-ray');
-    if (kind !== 'cd') return this.beginImage(kind, data, folder, stem, grade as Grade, sectors);
-    const p = await plan(new Uint8Array(data), 'cd', grade as Grade);
-    if (!p?.fits) throw new VaultError(413, 'This does not fit on the disc at this size of the codes');
-    const wav = path.join(folder, stem + '.wav'), cue = path.join(folder, stem + '.cue');
-    for (const f of [wav, cue]) if (await fs.stat(f).then(() => true, () => false)) throw new VaultError(409, `${path.basename(f)} is there already. Choose another name or folder`);
-    // The picture is 120 mm across, so its edge stands for a radius of 60 mm.
-    const params: CdParams = { ...CD, imageOuter: 60, ...(sectors && { sectors }) }, total = params.sectors;
-    this.job = { state: 'working', done: 0, of: total, wav, cue, codes: p.codes.length, places: p.slots.length }; this.stop = false;
-    void this.write(draw(p, PX), params, wav, cue).catch(async e => {
-      await fs.rm(wav, { force: true }).catch(() => {}); await fs.rm(cue, { force: true }).catch(() => {});
+    const sources = await this.sources(items), all = sectors ?? TRACKS[kind].sectors, m = sources ? mixed(kind, sized(sources) / 2048, all) : null;
+    if (m && m.start >= all) throw new VaultError(413, `These files do not fit on a ${DISCS[kind].name}`);
+    const p = await plan(new Uint8Array(data), kind, grade, m?.inner);
+    if (!p?.fits) throw new VaultError(413, m ? 'Beside these files there is no room for the codes at this size. Take fewer files, or smaller codes' : 'This does not fit on the disc at this size of the codes');
+    const at = (ext: string) => path.join(folder, stem + ext), made = kind === 'cd' ? (m ? ['.iso', '.wav', '.cue', '.toc'] : ['.wav', '.cue']) : ['.iso'];
+    for (const e of made) if (await fs.stat(at(e)).then(() => true, () => false)) throw new VaultError(409, `${stem + e} is there already. Choose another name or folder`);
+    const mix = m && sources ? { sources, data: m.data, start: m.start, label: stem } : null;
+    this.job = { state: 'working', done: 0, of: all, wav: at(kind === 'cd' ? '.wav' : '.iso'), ...(kind === 'cd' && { cue: at('.cue') }), ...(mix && { files: mix.sources.length, start: mix.start }), ...(mix && kind === 'cd' && { iso: at('.iso'), toc: at('.toc') }), codes: p.codes.length, places: p.slots.length };
+    this.stop = false;
+    void (kind === 'cd' ? this.writeCd(p, at, all, sectors, mix) : this.writeImage(kind, p, at('.iso'), sectors, mix)).then(() => { this.job = { ...this.job, state: 'done', done: all }; }, async e => {
+      for (const ext of made) await fs.rm(at(ext), { force: true }).catch(() => {});
       this.job = { ...this.job, state: 'failed', error: this.stop ? 'Stopped.' : (e as Error).message };
     });
     return this.job;
   }
-  /** Begin writing `<name>.iso`, the plain data of a whole DVD (4.7 GB) or Blu-ray disc (25 GB). It takes minutes. */
-  private async beginImage(kind: 'dvd' | 'bd', data: Buffer, folder: string, stem: string, grade: Grade, sectors?: number): Promise<DiscJob> {
-    const p = await plan(new Uint8Array(data), kind, grade);
-    if (!p?.fits) throw new VaultError(413, 'This does not fit on the disc at this size of the codes');
-    const iso = path.join(folder, stem + '.iso');
-    if (await fs.stat(iso).then(() => true, () => false)) throw new VaultError(409, `${path.basename(iso)} is there already. Choose another name or folder`);
+  /** Write pieces into a new file. `from` is how many sectors of the disc lie before it, for the progress. */
+  private async pour(file: string, pieces: Iterable<Uint8Array> | AsyncIterable<Uint8Array>, per: number, from: number, head?: Uint8Array): Promise<number> {
+    const out = createWriteStream(file, { flags: 'wx', highWaterMark: 4 << 20 }), fail = new Promise<never>((_, no) => out.once('error', no));
+    fail.catch(() => {});
+    try {
+      if (head) out.write(head);
+      let bytes = 0, batch: Uint8Array[] = [], held = 0;
+      const send = async () => { if (!out.write(Buffer.concat(batch))) await Promise.race([once(out, 'drain'), fail]); batch = []; held = 0; this.job = { ...this.job, done: from + Math.floor(bytes / per) }; await new Promise(r => setImmediate(r)); if (this.stop) throw new Error('Stopped.'); };
+      for await (const piece of pieces) { batch.push(piece); bytes += piece.length; held += piece.length; if (held >= 1 << 20) await send(); }
+      if (batch.length) await send();
+      await Promise.race([new Promise<void>((ok, no) => out.end((e?: Error | null) => (e ? no(e) : ok()))), fail]);
+      return bytes;
+    } catch (e) { out.destroy(); throw e; }
+  }
+  /** A CD: the sound that is the picture, and before it, on a mixed disc, the data track with the files. */
+  private async writeCd(p: DiscPlan, at: (ext: string) => string, all: number, sectors: number | undefined, mix: Mix | null) {
+    // The picture is 120 mm across, so its edge stands for a radius of 60 mm.
+    const params: CdParams = { ...CD, imageOuter: 60, ...(sectors && { sectors }) }, from = mix?.start ?? 0, base = (ext: string) => path.basename(at(ext));
+    if (mix) await this.pour(at('.iso'), filled(writeImage(mix.sources, mix.label), mix.data), 2048, 0);
+    await this.pour(at('.wav'), track({ data: draw(p, PX), size: PX }, params, true, true, PLAIN, from), SECTOR, from, waveHeader((all - from) * SECTOR));
+    if (!mix) { await fs.writeFile(at('.cue'), cueSheet(base('.wav')), { flag: 'wx' }); return; }
+    await fs.writeFile(at('.cue'), `\ufeffFILE "${base('.iso')}" BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\nFILE "${base('.wav')}" WAVE\r\n  TRACK 02 AUDIO\r\n    PREGAP 00:02:00\r\n    INDEX 01 00:00:00\r\n`, { flag: 'wx' });
+    await fs.writeFile(at('.toc'), `CD_ROM\n\nTRACK MODE1\nDATAFILE "${base('.iso')}"\n\nTRACK AUDIO\nPREGAP 00:02:00\nAUDIOFILE "${base('.wav')}" 0\n`, { flag: 'wx' });
+  }
+  /** The plain data of a whole DVD (4.7 GB) or Blu-ray disc (25 GB): on a mixed disc the files first, then the picture. It takes minutes. */
+  private async writeImage(kind: 'dvd' | 'bd', p: DiscPlan, iso: string, sectors: number | undefined, mix: Mix | null) {
     // The picture is 120 mm across. 4096 points are enough for squares of 0.2 mm and keep the work to minutes.
-    const px = 4096, grey = draw(p, px);
-    let chunks: Iterable<Uint8Array>, total: number, step: number;
-    if (kind === 'dvd') { const options = { sourceImageOuterRadiusMm: 60, ...(sectors && { totalSectors: sectors }) }; chunks = dvdImage({ data: grey, size: px }, options); total = dvdImageSectors(options); step = 16; }
+    const px = 4096, grey = draw(p, px), start = mix?.start ?? 0;
+    let chunks: Iterable<Uint8Array>;
+    if (kind === 'dvd') chunks = dvdImage({ data: grey, size: px }, { sourceImageOuterRadiusMm: 60, ...(sectors && { totalSectors: sectors }), startSector: start });
     else {
       // The Blu-ray path takes the edge of the picture for the outer radius of the disc, so the picture is cut to that.
       const disc = { ...BD, ...(sectors && { totalSectors: sectors }) }, side = Math.round(px * disc.outer / 60) & ~1, from = (px - side) >> 1, cut = new Uint8Array(side * side);
       for (let y = 0; y < side; y++) cut.set(grey.subarray((y + from) * px + from, (y + from) * px + from + side), y * side);
-      chunks = bdImage({ data: cut, size: side }, { disc }); total = bdImageSectors({ disc }); step = 32;
+      chunks = bdImage({ data: cut, size: side }, { disc, startSector: start });
     }
-    this.job = { state: 'working', done: 0, of: total, wav: iso, codes: p.codes.length, places: p.slots.length }; this.stop = false;
-    void (async () => {
-      const out = createWriteStream(iso, { flags: 'wx', highWaterMark: 4 << 20 }), fail = new Promise<never>((_, no) => out.once('error', no));
-      try {
-        let n = 0, batch: Uint8Array[] = [];
-        const send = async () => { if (!out.write(Buffer.concat(batch))) await Promise.race([once(out, 'drain'), fail]); batch = []; this.job = { ...this.job, done: n }; await new Promise(r => setImmediate(r)); };
-        for (const chunk of chunks) { batch.push(chunk); n += step; if (batch.length === 32) { await send(); if (this.stop) throw new Error('Stopped.'); } }
-        if (batch.length) await send();
-        await Promise.race([new Promise<void>((ok, no) => out.end((e?: Error | null) => (e ? no(e) : ok()))), fail]);
-        this.job = { ...this.job, state: 'done', done: n };
-      } catch (e) { out.destroy(); throw e; }
-    })().catch(async e => { await fs.rm(iso, { force: true }).catch(() => {}); this.job = { ...this.job, state: 'failed', error: this.stop ? 'Stopped.' : (e as Error).message }; });
-    return this.job;
+    await this.pour(iso, mix ? (async function* () { yield* filled(writeImage(mix.sources, mix.label), mix.data); yield* chunks; })() : chunks, 2048, 0);
   }
   /**
    * The picture a finished track (.wav) or image (.iso) will show on the disc, read back from the file: grey values of
@@ -87,31 +135,18 @@ export class DiscWriter {
     if (this.job.state === 'working') throw new VaultError(409, 'Wait until the track is written');
     if (this.looking) throw new VaultError(409, 'A track is being read back already');
     const k = ext === '.wav' ? 'cd' : kind === 'dvd' || kind === 'bd' ? kind : s.size > 5e9 ? 'bd' : 'dvd';
+    // The sound of a mixed CD begins after its data track, which lies beside it, and two seconds of nothing.
+    const beside = f.slice(0, -4), data = k === 'cd' && (await fs.stat(beside + '.toc').then(() => true, () => false)) ? await fs.stat(beside + '.iso').catch(() => null) : null;
+    const from = data ? Math.ceil(data.size / 2048) + CD_GAP : 0;
     this.looking = true;
     try {
       return await new Promise<Buffer>((ok, no) => {
-        const c = fork(path.join(import.meta.dirname, 'disc-look.ts'), [f, k], { serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+        const c = fork(path.join(import.meta.dirname, 'disc-look.ts'), [f, k, String(from)], { serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
         let got = false;
         c.on('message', (m: { data?: Uint8Array; error?: string }) => { got = true; if (m.data) ok(Buffer.from(m.data.buffer, m.data.byteOffset, m.data.byteLength)); else no(new VaultError(422, m.error ?? 'The file could not be read back')); });
         c.on('error', e => no(new VaultError(500, e.message)));
         c.on('exit', () => { if (!got) no(new VaultError(500, 'Reading the file back stopped before it was done')); });
       });
     } finally { this.looking = false; }
-  }
-  private async write(grey: Uint8Array, params: CdParams, wav: string, cue: string) {
-    const out = createWriteStream(wav, { flags: 'wx', highWaterMark: 4 << 20 }), fail = new Promise<never>((_, no) => out.once('error', no));
-    try {
-      out.write(waveHeader(params.sectors * SECTOR));
-      let n = 0, batch: Uint8Array[] = [];
-      const send = async () => { if (!out.write(Buffer.concat(batch))) await Promise.race([once(out, 'drain'), fail]); batch = []; this.job = { ...this.job, done: n }; await new Promise(r => setImmediate(r)); };
-      for (const sector of track({ data: grey, size: PX }, params)) {
-        batch.push(sector); n++;
-        if (batch.length === 512) { await send(); if (this.stop) throw new Error('Stopped.'); }
-      }
-      if (batch.length) await send();
-      await Promise.race([new Promise<void>((ok, no) => out.end((e?: Error | null) => (e ? no(e) : ok()))), fail]);
-      await fs.writeFile(cue, cueSheet(path.basename(wav)), { flag: 'wx' });
-      this.job = { ...this.job, state: 'done', done: n };
-    } catch (e) { out.destroy(); throw e; }
   }
 }

@@ -70,7 +70,7 @@ export class BurnView {
     const rows = key === 'items' ? this.v.items.map(x => x.path) : this.v.sounds, drop = (n: number) => { if (key === 'items') this.v.items.splice(n, 1); else this.v.sounds.splice(n, 1); this.draw(); };
     const add = async (file: boolean) => {
       const p = await browse({ title: file ? (sound ? 'A .wav file or a .cue sheet' : 'A file for the disc') : 'A folder for the disc', start: rows.at(-1) ?? localStorage.getItem('inkmap.burn.dir') ?? '', file }); if (p === null) return;
-      if (key === 'items') { if (!this.v.items.some(x => x.path === p)) this.v.items.push({ path: p, as: base(p) }); } else if (/\.cue$/i.test(p)) this.v.sounds = [p]; else if (!this.v.sounds.includes(p)) this.v.sounds.push(p);
+      if (key === 'items') { if (!this.v.items.some(x => x.path === p)) this.v.items.push({ path: p, as: base(p) }); } else if (/\.(cue|toc)$/i.test(p)) this.v.sounds = [p]; else if (!this.v.sounds.includes(p)) this.v.sounds.push(p);
       localStorage.setItem('inkmap.burn.dir', p.replace(/[\\/][^\\/]*$/, '')); this.draw();
     };
     return h('div', { cls: 'burn-list' }, rows.length ? h('ul', {}, ...rows.map((p, n) => h('li', {}, icon(sound ? 'speak' : 'doc'), h('span', { title: p }, sound && rows.length > 1 ? `${n + 1}. ${base(p)}` : base(p)), h('small', { cls: 'muted' }, p.replace(/[\\/][^\\/]*$/, '')), h('button', { type: 'button', cls: 'txt', 'aria-label': `Take ${base(p)} off the list`, onclick: () => drop(n) }, icon('close'))))) : h('p', { cls: 'muted' }, empty),

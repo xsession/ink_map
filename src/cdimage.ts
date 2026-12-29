@@ -139,15 +139,18 @@ export const cueSheet = (waveName: string) => `\ufeffFILE "${waveName}" WAVE\r\n
 /**
  * The track for a picture, sector by sector. `little` is the order of bytes of a WAV file. Every sector is a new
  * array of 2352 bytes; there are as many as the parameters say, and their sound is the picture.
+ * `from` is for a track that does not begin the disc, such as the sound after a data track: the sector of the disc
+ * at which this track begins. The track then has that many sectors fewer.
  */
-export function* track(g: Grey, p: CdParams, little = true, interleave = true, tone: Tone = PLAIN): Generator<Uint8Array> {
+export function* track(g: Grey, p: CdParams, little = true, interleave = true, tone: Tone = PLAIN, from = 0): Generator<Uint8Array> {
   checkParams(p); tone = normalTone(tone);
   const plainTone = isPlain(tone);
   const total = (p.usable ?? p.sectors) * SECTOR, weave = interleave ? new Interleaver(little) : null;
   // The same sums as in `polar` and `sample`, taken apart so that nothing is worked out twice for 800 million bytes.
   const inner2 = p.inner * p.inner, range = p.outer * p.outer - inner2, turn = 2 * p.velocity * (p.sectors / 75) / range, all = p.sectors * SECTOR, c = g.size / 2, scale = c / p.imageOuter, size = g.size, data = g.data;
   let plain = weave ? null : new Uint8Array(SECTOR);
-  for (let b = 0; b < total; b++) {
+  if (!Number.isInteger(from) || from < 0 || from * SECTOR >= total) throw new RangeError('The track must begin on the disc.');
+  for (let b = from * SECTOR; b < total; b++) {
     const r = Math.sqrt(inner2 + (b / all) * range), a = p.start + turn * (r - p.inner), pr = r * scale, x = Math.round(c + pr * Math.cos(a)), y = Math.round(c + pr * Math.sin(a));
     const grey = x < 0 || y < 0 || x >= size || y >= size ? 255 : data[y * size + x], value = plainTone ? (grey < 128 ? DARK : LIGHT) : toneByte(grey, tone, b);
     if (weave) { const s = weave.add(value); if (s) yield s; }
@@ -164,15 +167,15 @@ export function* track(g: Grey, p: CdParams, little = true, interleave = true, t
 /**
  * What a finished track will look like on the disc: every `step`th byte is looked up where the player's delay puts
  * it, and painted at its spot. `at(i)` gives byte `i` of the sound, or -1 beyond its end. This is the check that the
- * track holds the picture, and it needs no disc.
+ * track holds the picture, and it needs no disc. `from` is the sector of the disc at which the sound begins.
  */
-export function preview(at: (index: number) => number, audioBytes: number, p: CdParams, size: number, step = 48, little = true, interleaved = true): Grey {
+export function preview(at: (index: number) => number, audioBytes: number, p: CdParams, size: number, step = 48, little = true, interleaved = true, from = 0): Grey {
   checkParams(p);
-  const out = new Uint8Array(size * size).fill(128), c = size / 2, scale = c / p.imageOuter, total = Math.min(audioBytes, (p.usable ?? p.sectors) * SECTOR);
+  const out = new Uint8Array(size * size).fill(128), c = size / 2, scale = c / p.imageOuter, skip = from * SECTOR, total = Math.min(audioBytes, (p.usable ?? p.sectors) * SECTOR - skip);
   for (let i = 0; i < total; i += step) {
     const v = at((interleaved ? i + OFFSET[i % FRAME] : i) ^ (little ? 1 : 0));
     if (v < 0) continue;
-    const [r, a] = polar(p, i), x = Math.round(c + r * scale * Math.cos(a)), y = Math.round(c + r * scale * Math.sin(a));
+    const [r, a] = polar(p, i + skip), x = Math.round(c + r * scale * Math.cos(a)), y = Math.round(c + r * scale * Math.sin(a));
     if (x >= 0 && y >= 0 && x < size && y < size) out[y * size + x] = v === DARK ? 0 : v === LIGHT ? 255 : v === 0x10 ? 85 : v === 0x63 ? 170 : v;
   }
   return { data: out, size };

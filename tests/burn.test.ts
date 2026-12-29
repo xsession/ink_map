@@ -43,7 +43,7 @@ test('each task becomes the command the burning program wants', () => {
   assert.deepEqual(line({ do: 'blank', dev: '/dev/sr1', kind: 'CD-RW' }), ['wodim -v dev=/dev/sr1 blank=fast']); assert.deepEqual(line({ do: 'blank', dev: '/dev/sr1', kind: 'CD-RW', whole: true }), ['wodim -v dev=/dev/sr1 blank=all']);
   assert.deepEqual(line({ do: 'blank', dev: '/dev/sr1', kind: 'DVD-RW' }), ['dvd+rw-format -blank /dev/sr1']); assert.deepEqual(line({ do: 'blank', dev: '/dev/sr1', kind: 'BD-RE' }), ['dvd+rw-format -force /dev/sr1']);
   assert.throws(() => steps({ do: 'blank', dev: '/dev/sr1', kind: 'DVD+R' }), /written once/); assert.throws(() => steps({ do: 'blank', dev: '/dev/sr1', kind: 'CD-R' }), /written once/); assert.deepEqual(line({ do: 'eject', dev: '/dev/sr1' }), ['eject /dev/sr1']);
-  assert.throws(() => steps({ do: 'audio', dev: '/dev/sr1', files: ['/x/a.mp3'] }), /\.cue file, or from \.wav/); assert.throws(() => steps({ do: 'audio', dev: '/dev/sr1', files: [] }), /Add the sound/); assert.throws(() => steps({ do: 'make', out: '/x', items: [], label: '' }), /Add the files/);
+  assert.throws(() => steps({ do: 'audio', dev: '/dev/sr1', files: ['/x/a.mp3'] }), /\.cue file or \.toc list, or from \.wav/); assert.throws(() => steps({ do: 'audio', dev: '/dev/sr1', files: [] }), /Add the sound/); assert.throws(() => steps({ do: 'make', out: '/x', items: [], label: '' }), /Add the files/);
   assert.throws(() => graft({ path: '/x', as: '../..' }), /needs a name/); assert.equal(graft({ path: '/a\\b', as: 'x/../y' }), 'x/y=/a\\\\b'); assert.equal(label('  a\nb '.padEnd(60, 'x')).length, 32);
   assert.deepEqual([{ do: 'image', dev: '', image: '', family: 'cd' }, { do: 'image', dev: '', image: '', family: 'cd', simulate: true }, { do: 'blank', dev: '', kind: '' }, { do: 'read', dev: '', out: '' }, { do: 'make', out: '', items: [], label: '' }, { do: 'eject', dev: '' }].map(t => writes(t as Task)), [true, false, true, false, false, false]);
 });
@@ -103,4 +103,10 @@ test('an image is made from files and looked into, and nothing is written withou
   // On a system without a burner, images still work and writing is refused in words.
   const other = new Burner(info, 'other'); assert.deepEqual(await other.drives(), []); assert.equal((await other.state()).able, false);
   const o2 = path.join(tmp, 'other.iso'); await other.start({ task: { do: 'make', out: o2, items, label: 'o' } }); for (let i = 0; i < 400 && (await other.state()).job.state === 'working'; i++) await new Promise(r => setTimeout(r, 50)); assert.equal((await other.look(o2)).files.length, 5);
+});
+
+test('a CD with files and sound is burnt by cdrdao from its list, in the folder of the list', () => {
+  assert.deepEqual(steps({ do: 'audio', dev: '/dev/sr1', files: ['/home/me/discs/note.toc'], speed: 4 }), [{ name: 'Writing the CD with its files and its sound', program: 'cdrdao', args: ['write', '--device', '/dev/sr1', '--speed', '4', '-n', '/home/me/discs/note.toc'], reads: 'cdrdao', cwd: '/home/me/discs' }]);
+  assert.equal(steps({ do: 'audio', dev: '/dev/sr1', files: ['/home/me/discs/note.toc'], simulate: true })[0].args[0], 'simulate');
+  assert.throws(() => steps({ do: 'audio', dev: 'D:', files: ['C:\\discs\\note.toc'] }, 'windows'), /cannot write a CD with files and sound together/);
 });

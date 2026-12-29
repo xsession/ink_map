@@ -111,7 +111,9 @@ export class Burner {
     if (t.do === 'blank') return { plan: plan({ do: 'blank', dev: d.dev, kind: String(t.kind ?? ''), whole: t.whole === true }), title: 'Erasing the disc', temp: [] };
     if (t.do === 'audio') {
       const files: string[] = []; for (const f of Array.isArray(t.files) ? t.files.slice(0, 99) : []) { const p = whole(f, 'every sound file'); if (!(await fs.stat(p).then(s => s.isFile(), () => false))) throw new VaultError(404, `${p} is not there`); files.push(p); }
-      if (this.os !== 'windows') return { plan: plan({ do: 'audio', dev: d.dev, files, speed, simulate }), title: 'Writing an audio CD', temp: [], dev: d.dev };
+      const toc = files.length === 1 && /\.toc$/i.test(files[0]);
+      if (toc) for (const m of (await fs.readFile(files[0], 'utf8')).matchAll(/^\s*(?:DATAFILE|AUDIOFILE|FILE)\s+"([^"]+)"/gim)) { const f = path.resolve(path.dirname(files[0]), m[1]); if (!(await fs.stat(f).then(x => x.isFile(), () => false))) throw new VaultError(404, `${f}, which the list names, is not there`); }
+      if (this.os !== 'windows' || toc) return { plan: plan({ do: 'audio', dev: d.dev, files, speed, simulate }), title: toc ? 'Writing a CD with files and sound' : 'Writing an audio CD', temp: [], dev: d.dev };
       // The burner of Windows takes plain CD sound, one file for each track, which is made from the WAV files first.
       const sounds = await this.sounds(files), raw: string[] = []; for (let i = 0; i < sounds.length; i++) raw.push(await this.temp(`track-${Date.now()}-${i + 1}.raw`));
       return { plan: [{ name: 'Getting the sound ready', program: 'inkmap', args: ['sound', ...sounds], reads: 'none' }, ...plan({ do: 'audio', dev: d.dev, files: raw, speed, simulate })], title: 'Writing an audio CD', temp: raw, dev: d.dev, sounds };
@@ -204,7 +206,7 @@ export class Burner {
   }
   private one(s: Step): Promise<number> {
     return new Promise(done => {
-      const child = spawn(s.program, s.args, { env: { ...process.env, LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); this.child = child;
+      const child = spawn(s.program, s.args, { ...(s.cwd && { cwd: s.cwd }), env: { ...process.env, LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); this.child = child;
       let rest = '';
       const take = (chunk: Buffer) => {
         // Burning programs redraw one line with carriage returns; each redraw is a line here.

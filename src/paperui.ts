@@ -195,18 +195,34 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
       } catch (e) { status.textContent = said; error.textContent = (e as Error).message; }
       check.disabled = false;
     };
+    // Files that go on the disc too: they take its inner part, and the codes the rest.
+    const items: string[] = [], chosen = h('div', { cls: 'disc-files' });
+    let space: { files: number; bytes: number; inner: number } | null = null;
+    const size = (n: number) => (n < 1e6 ? kB(n) : n < 1e9 ? `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB` : `${(n / 1e9).toFixed(2)} GB`);
+    const add = (file: boolean) => h('button', { type: 'button', onclick: async () => {
+      const p = await browse({ title: file ? 'A file for the disc' : 'A folder for the disc', start: items.at(-1) ?? localStorage.getItem('inkmap.burn.dir') ?? '', file, about: 'It is put on the disc as a file any computer reads. The codes take the rest of the disc.' });
+      if (p === null || items.includes(p)) return;
+      items.push(p); list(); void show();
+    } }, file ? 'Add a file…' : 'Add a folder…');
+    const list = () => chosen.replaceChildren(...items.map((p, n) => h('span', { cls: 'chip', title: p }, p.replace(/^.*[\\/]/, ''), h('button', { type: 'button', cls: 'txt', 'aria-label': `Take ${p} off the disc`, onclick: () => { items.splice(n, 1); list(); void show(); } }, '×'))));
     const show = async () => {
       const id = ++run; error.textContent = ''; savePic.disabled = make.disabled = true; check.hidden = true;
-      const p = await plan(data, kind, grade); if (id !== run) return;
+      space = null;
+      if (items.length) try { space = await api.discRoom(kind, items); } catch (e) { if (id !== run) return; view.getContext('2d')!.clearRect(0, 0, 520, 520); now = null; status.textContent = ''; error.textContent = (e as Error).message; return; }
+      if (id !== run) return;
+      const p = await plan(data, kind, grade, space?.inner); if (id !== run) return;
       now = p?.fits ? p : null;
       const g = view.getContext('2d')!, c = 260, mm = 520 / 124;
       g.clearRect(0, 0, 520, 520);
       if (p) { const pic = new ImageData(toRGBA(draw(p, 496)), 496, 496), tmp = h('canvas', { width: 496, height: 496 }); tmp.getContext('2d')!.putImageData(pic, 0, 0); g.save(); g.beginPath(); g.arc(c, c, 60 * mm, 0, 7); g.clip(); g.fillStyle = '#d9dde3'; g.fillRect(0, 0, 520, 520); g.globalCompositeOperation = 'multiply'; g.drawImage(tmp, c - 60 * mm, c - 60 * mm, 120 * mm, 120 * mm); g.restore(); }
+      // The part the files take: a plain ring from the inside.
+      if (space) { g.save(); g.beginPath(); g.arc(c, c, Math.min(space.inner, DISCS[kind].outer) * mm, 0, 7); g.arc(c, c, DISCS[kind].inner * mm, 0, 7, true); g.fillStyle = 'rgba(31, 86, 216, .28)'; g.fill('evenodd'); g.restore(); }
       // The hub and the edges of the ring that can be burnt.
       g.strokeStyle = '#8a8f98'; g.lineWidth = 1; for (const r of [60, DISCS[kind].outer, DISCS[kind].inner]) { g.beginPath(); g.arc(c, c, r * mm, 0, 7); g.stroke(); }
       g.save(); g.globalCompositeOperation = 'destination-out'; g.beginPath(); g.arc(c, c, 7.5 * mm, 0, 7); g.fill(); g.restore();
-      status.textContent = !p ? 'These codes are too large for the disc.' : p.fits ? `${p.codes.length} ${p.codes.length === 1 ? 'code' : 'codes'} of ${p.size.toFixed(1)} mm, repeated over ${p.slots.length} places along the spiral, so each is there ${Math.floor(p.slots.length / p.codes.length)} times or more.`
-        : `This needs ${p.codes.length} codes and the ${DISCS[kind].name} has ${p.slots.length} places at this size (about ${kB(room(kind, grade))} after packing). Choose smaller codes, or store less.`;
+      const taken = space ? ` The files (${space.files.toLocaleString()}, ${size(space.bytes)}) take the blue ring, out to ${space.inner.toFixed(1)} mm from the middle.` : '';
+      status.textContent = !p ? (space ? `Beside the files (${size(space.bytes)}) these codes have no room on the ${DISCS[kind].name}. Take fewer files, or smaller codes.` : 'These codes are too large for the disc.') : p.fits ? `${p.codes.length} ${p.codes.length === 1 ? 'code' : 'codes'} of ${p.size.toFixed(1)} mm, repeated over ${p.slots.length} places along the spiral, so each is there ${Math.floor(p.slots.length / p.codes.length)} times or more.${taken}`
+        : `This needs ${p.codes.length} codes and the ${DISCS[kind].name} has ${p.slots.length} places at this size (about ${kB(room(kind, grade, space?.inner))} after packing). Choose smaller codes, or store less.${taken}`;
       savePic.disabled = !now; make.disabled = !now || !near; make.textContent = kind === 'dvd' ? 'Write the DVD image…' : kind === 'bd' ? 'Write the Blu-ray image…' : 'Write the CD track…';
       make.title = !near ? 'It is written on the computer where InkMap runs.' : '';
     };
@@ -222,7 +238,9 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
       if (j.state === 'working') { status.textContent = `Writing: ${Math.round(100 * j.done / (j.of || 1))} %`; return; }
       clearInterval(watch); stop.hidden = true; make.disabled = savePic.disabled = false;
       check.hidden = j.state !== 'done' || !j.wav; written = j.wav ?? ''; wanted = j.codes ?? 0;
-      if (j.state === 'done' && !j.cue) status.textContent = `Written: ${j.wav}. Burn it as an image onto an empty ${kind === 'bd' ? 'BD-R' : 'DVD-R or DVD+R'}, in the disc writer under “Burn an image”; the codes show on the data side. It holds no files: a computer will show the disc as unreadable, which is as it should be.`;
+      if (j.state === 'done' && j.toc) { status.textContent = `Written: ${j.iso} with the ${j.files} files, ${j.wav} with the picture, and the lists .toc and .cue that put them on one CD. Burn the .toc in the disc writer under “Audio CD”, at a low speed, on a CD-R: a computer reads the files, and the codes show on the rest of the data side.`; if (burn) { const toc = j.toc; status.append(' ', h('button', { type: 'button', cls: 'txt', onclick: () => { close(); burn(toc); } }, 'Open it in the disc writer')); } }
+      else if (j.state === 'done' && !j.cue && j.files) status.textContent = `Written: ${j.wav}. Burn it as an image onto an empty ${kind === 'bd' ? 'BD-R' : 'DVD-R or DVD+R'}, in the disc writer under “Burn an image”. A computer reads its ${j.files} files, and the codes show on the rest of the data side.`;
+      else if (j.state === 'done' && !j.cue) status.textContent = `Written: ${j.wav}. Burn it as an image onto an empty ${kind === 'bd' ? 'BD-R' : 'DVD-R or DVD+R'}, in the disc writer under “Burn an image”; the codes show on the data side. It holds no files: a computer will show the disc as unreadable, which is as it should be.`;
       else if (j.state === 'done') { status.textContent = `Written: ${j.wav} and its .cue file. Burn the .cue as an audio CD, at a low speed, on a CD-R; the codes show on the data side.`; if (j.cue && burn) { const cue = j.cue; status.append(' ', h('button', { type: 'button', cls: 'txt', onclick: () => { close(); burn(cue); } }, 'Open it in the disc writer')); } }
       else { progress.hidden = true; error.textContent = j.error ?? 'The track could not be written.'; }
     }, 700); };
@@ -230,7 +248,7 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
       const dir = await browse({ title: kind === 'dvd' ? 'Folder for the DVD image' : kind === 'bd' ? 'Folder for the Blu-ray image' : 'Folder for the CD track', start: localStorage.getItem('inkmap.disc.dir') ?? '', about: kind === 'dvd' ? 'The image of a whole DVD is a file of 4.7 GB and takes some minutes to write.' : kind === 'bd' ? 'The image of a whole Blu-ray disc is a file of 25 GB and takes about twenty minutes to write. Make sure the folder has that much room.' : 'The track of a whole CD is a WAV file of 846 MB, with a small .cue file beside it.' });
       if (dir === null) return;
       localStorage.setItem('inkmap.disc.dir', dir); error.textContent = '';
-      try { await api.discBegin(new Blob([data]), dir, stem, grade, kind); make.disabled = savePic.disabled = true; stop.hidden = false; follow(); } catch (e) { error.textContent = (e as Error).message; }
+      try { await api.discBegin(new Blob([data]), dir, stem, grade, kind, items); make.disabled = savePic.disabled = true; stop.hidden = false; follow(); } catch (e) { error.textContent = (e as Error).message; }
     };
     void show();
     void api.discJob().then(j => { if (j.state === 'working') { make.disabled = true; stop.hidden = false; follow(); } }, () => {});
@@ -238,6 +256,7 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
       h('div', { cls: 'disc-pick' }, view, h('div', {},
         pick<DiscKind>('disc-kind', (Object.keys(DISCS) as DiscKind[]).map(k => [k, DISCS[k].name, `${DISCS[k].inner}–${DISCS[k].outer} mm from the middle`]), () => kind, v => { kind = v; }),
         pick<Grade>('disc-grade', (Object.keys(GRADES) as Grade[]).map(k => [k, GRADES[k].name, `Squares of ${GRADES[k].dot} mm; holds about ${kB(room(kind, k))} after packing`]), () => grade, v => { grade = v; }))),
+      near && h('div', { cls: 'disc-with' }, h('span', { cls: 'muted' }, 'Files on the disc too:'), chosen, add(true), add(false)),
       status, progress, error, h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Close'), stop, check, savePic, make)];
   }, true).finally(() => clearInterval(watch));
 }

@@ -60,7 +60,9 @@ export const api = {
   katalogDifferences: (a: string, b: string, by: { name?: boolean; size?: boolean; date?: boolean }) => call<{ rows: Found[]; total: number }>('POST', '/api/katalog/differences', { a, b, by }),
   katalogExplore: (name: string, folder: string) => call<Level & { root: string }>('POST', '/api/katalog/explore', { name, folder }),
   katalogStatistics: (name: string) => call<Stats>('POST', '/api/katalog/statistics', { name }),
-  discBegin: (data: Blob, dir: string, name: string, grade: string, kind = 'cd') => call<DiscJob>('POST', `/api/disc/track?dir=${q(dir)}&name=${q(name)}&grade=${q(grade)}&kind=${q(kind)}`, data),
+  discBegin: (data: Blob, dir: string, name: string, grade: string, kind = 'cd', files: string[] = []) => call<DiscJob>('POST', `/api/disc/track?dir=${q(dir)}&name=${q(name)}&grade=${q(grade)}&kind=${q(kind)}${files.length ? `&files=${q(JSON.stringify(files))}` : ''}`, data),
+  /** How much of a disc some files and folders of the computer take, and from which radius codes may lie. */
+  discRoom: (kind: string, items: string[]) => call<{ files: number; bytes: number; start: number; inner: number; sectors: number }>('POST', '/api/disc/room', { kind, items }),
   discJob: () => call<DiscJob>('GET', '/api/disc/track'),
   /** The picture a written track or image will show on the disc, read back from the file: grey values of a square. */
   discLook: async (file: string, kind: string): Promise<Uint8Array<ArrayBuffer>> => {

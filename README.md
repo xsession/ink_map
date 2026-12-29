@@ -324,6 +324,16 @@ does the same for any small file.
 - **For a Blu-ray**, *Write the Blu-ray image…* makes the plain data of a whole single-layer disc: a file of 25 GB, in about
   twenty minutes. It is burnt as an image onto an empty BD-R, on a drive set to use no spare areas. This part is the Blu-ray
   path of Disc Image Studio (`src/bdimage/`), carried over to TypeScript.
+- **Files on the same disc:** with *Add a file…* or *Add a folder…* the disc also holds real files. They lie at the beginning of
+  the track, which is the inner part of the disc, as a disc any computer reads; the codes take the ring outside them, shown
+  in blue in the dialog. Data and picture cannot lie on the same spot, since what you see *is* the data. Roughly, 100 MB on a
+  CD or 1 GB on a DVD take the inner 7 to 10 mm of the ring.
+  - A DVD or Blu-ray stays one `.iso` file: the files first, then the picture. It is burnt as an image as before.
+  - A CD becomes a data track with the files (`.iso`) and a track of sound with the picture (`.wav`), with a `.toc` list and a
+    `.cue` sheet that put the two on one disc. On Linux the disc writer burns the `.toc` with `cdrdao`. The burner of Windows
+    cannot write such a disc; there the `.cue` is for a program that burns CUE sheets.
+  - The picture is not a file on the disc: it lies after the files, where a computer does not look. *Disc to image* in the
+    disc writer copies the whole disc, picture included.
 - **Before a disc is used up**, *Check what was written* reads the finished file back the way the disc will hold it, shows that
   picture and counts the codes in it. For a CD this takes some seconds, for a whole DVD or Blu-ray image a minute or more.
 - *Save the picture* gives a PNG of 4000 points, for Disc Image Studio itself or any other use.

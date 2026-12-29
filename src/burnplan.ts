@@ -28,7 +28,7 @@ export type Task =
   | { do: 'eject'; dev: string };
 /** A file or folder to put on a disc, and the name it gets there. */
 export interface Graft { path: string; as: string }
-export interface Step { name: string; /** A program of the system, or `inkmap` for what InkMap does itself: `args` then name the work and its files. */ program: string; args: string[]; /** Which reader understands its output. */ reads: 'wodim' | 'growisofs' | 'cdrdao' | 'windows' | 'none' }
+export interface Step { name: string; /** A program of the system, or `inkmap` for what InkMap does itself: `args` then name the work and its files. */ program: string; args: string[]; /** Which reader understands its output. */ reads: 'wodim' | 'growisofs' | 'cdrdao' | 'windows' | 'none'; /** The folder to run it in, where the program looks for files beside the one it is given. */ cwd?: string }
 
 /** The drives the system knows, from the text of /proc/sys/dev/cdrom/info. */
 export function parseDrives(info: string): Drive[] {
@@ -104,6 +104,7 @@ function windowsSteps(t: Exclude<Task, { do: 'make' } | { do: 'read' }>): Step[]
   if (t.do === 'image') return [powershell('Writing the image to the disc', `${head}${PS_STREAM}$f=New-Object -ComObject IMAPI2.MsftDiscFormat2Data;$f.Recorder=$rec;$f.ClientName='InkMap';$f.ForceMediaToBeClosed=$true;if(-not $f.IsCurrentMediaSupported($rec)){throw 'media is not recognized as recordable'};$s=[InkMapStream]::Open(${ps(t.image)});$f.Write($s);'Written.'`)];
   if (t.do === 'audio') {
     if (!t.files.length) throw new Error('Add the sound files first.');
+    if (t.files.length === 1 && /\.toc$/i.test(t.files[0])) throw new Error('The burner of Windows cannot write a CD with files and sound together. Burn the .cue file beside this list with a program that burns CUE sheets.');
     if (!t.files.every(f => /\.raw$/i.test(f))) throw new Error('For Windows the sound is first written as plain CD sound without a header; InkMap does that itself.');
     // Each file is one track of plain CD sound: 2352 bytes for every 75th of a second.
     return [powershell('Writing the audio CD', `${head}${PS_STREAM}$f=New-Object -ComObject IMAPI2.MsftDiscFormat2TrackAtOnce;$f.Recorder=$rec;$f.ClientName='InkMap';$f.PrepareMedia();try{foreach($p in @(${t.files.map(ps).join(',')})){$f.AddAudioTrack([InkMapStream]::Open($p));"Track written: $p"}}finally{$f.ReleaseMedia()};'Written.'`)];
@@ -132,7 +133,12 @@ export function steps(t: Task, os: Os = 'linux'): Step[] {
   if (t.do === 'audio') {
     if (!t.files.length) throw new Error('Add the sound files first.');
     const cue = t.files.length === 1 && /\.cue$/i.test(t.files[0]);
-    if (!cue && !t.files.every(f => /\.wav$/i.test(f))) throw new Error('An audio CD is made from one .cue file, or from .wav files with CD sound.');
+    // A CD with files and sound, as "Disc copy as QR codes" writes it with files: cdrdao burns it from its list, in which the files are named as they lie beside it.
+    if (t.files.length === 1 && /\.toc$/i.test(t.files[0])) {
+      const at = Math.max(t.files[0].lastIndexOf('/'), t.files[0].lastIndexOf('\\'));
+      return [{ name: t.simulate ? 'Trying it without writing' : 'Writing the CD with its files and its sound', program: 'cdrdao', args: [t.simulate ? 'simulate' : 'write', '--device', t.dev, ...(t.speed ? ['--speed', String(Math.round(t.speed))] : []), '-n', t.files[0]], reads: 'cdrdao', ...(at > 0 && { cwd: t.files[0].slice(0, at) }) }];
+    }
+    if (!cue && !t.files.every(f => /\.wav$/i.test(f))) throw new Error('An audio CD is made from one .cue file or .toc list, or from .wav files with CD sound.');
     return [{ name: t.simulate ? 'Trying it without writing' : 'Writing the audio CD', program: 'wodim', args: ['-v', `dev=${t.dev}`, ...speed(t.speed), ...(t.simulate ? ['-dummy'] : []), '-dao', ...(cue ? [`cuefile=${t.files[0]}`] : ['-audio', '-pad', ...t.files])], reads: 'wodim' }];
   }
   if (t.family === 'cd') return [{ name: t.simulate ? 'Trying it without writing' : 'Writing the image to the CD', program: 'wodim', args: ['-v', `dev=${t.dev}`, ...speed(t.speed), ...(t.simulate ? ['-dummy'] : []), '-dao', '-data', t.image], reads: 'wodim' }];

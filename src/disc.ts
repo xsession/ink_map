@@ -53,19 +53,37 @@ export function spiral(inner: number, outer: number, size: number, gap = size * 
 }
 const versionFor = (text: string) => encode(text, { ecc: ECC, border: 0 }).version;
 
-/** Lay a file out on a disc. Null where even one code has no room. */
-export async function plan(data: Bytes, kind: DiscKind, grade: Grade): Promise<DiscPlan | null> {
+/** The track of each kind of disc as the ported writers assume it: its sectors, and in how many a picture may begin. */
+export const TRACKS: Record<DiscKind, { sectors: number; inner: number; outer: number; step: number }> = {
+  cd: { sectors: 359849, inner: 24.5, outer: 56.8, step: 1 }, dvd: { sectors: 2295104, inner: 24, outer: 58, step: 16 }, bd: { sectors: 12219392, inner: 24, outer: 58, step: 32 },
+};
+/** Between a data track and the sound after it a CD has two seconds of nothing, and a data track has four seconds or more. */
+export const CD_GAP = 150, CD_LEAST = 300;
+/**
+ * A disc with files and a picture: the files lie at the beginning of the track, which is the inner part of the disc,
+ * and the picture after them. For files that take `dataSectors` sectors of 2048 bytes this gives the sector at
+ * which the picture begins, how many sectors the files are filled up to, and the radius in millimetres from which
+ * codes may lie. `sectors` is the size of the disc where it is not the usual one.
+ */
+export function mixed(kind: DiscKind, dataSectors: number, sectors = TRACKS[kind].sectors): { data: number; start: number; inner: number } {
+  const t = TRACKS[kind], data = kind === 'cd' ? Math.max(CD_LEAST, dataSectors) : Math.ceil(dataSectors / t.step) * t.step, start = kind === 'cd' ? data + CD_GAP : data;
+  // The track is equally dense everywhere, so the part of it that is used is the part of the ring's area.
+  return { data, start, inner: Math.sqrt(t.inner * t.inner + Math.min(1, start / sectors) * (t.outer * t.outer - t.inner * t.inner)) };
+}
+
+/** Lay a file out on a disc. Null where even one code has no room. `inner` is the radius from which codes may lie, where files take the inner part of the disc. */
+export async function plan(data: Bytes, kind: DiscKind, grade: Grade, inner = 0): Promise<DiscPlan | null> {
   const g = GRADES[grade], d = DISCS[kind], codes = await pack(data, g.chunk);
   // Every code gets the size the fullest one needs, so that they fill their places alike.
-  const version = Math.max(...codes.map(versionFor)), side = 17 + 4 * version + 2 * QUIET, size = side * g.dot, slots = spiral(d.inner, d.outer, size);
+  const version = Math.max(...codes.map(versionFor)), side = 17 + 4 * version + 2 * QUIET, size = side * g.dot, slots = spiral(Math.max(d.inner, inner), d.outer, size);
   if (!slots.length) return null;
   const matrices = codes.map(c => encode(c, { ecc: ECC, border: QUIET, minVersion: version, maxVersion: version }).data);
   return { kind, grade, codes, side, size, slots, at: slots.map((_, n) => n % codes.length), fits: codes.length <= slots.length, matrices };
 }
 /** How many bytes of packed data a disc holds at a grade, roughly: for telling the writer before they try. */
-export function room(kind: DiscKind, grade: Grade): number {
+export function room(kind: DiscKind, grade: Grade, inner = 0): number {
   const g = GRADES[grade], d = DISCS[kind], sample = `R2QR|99|99|${'A'.repeat(g.chunk)}`, side = 17 + 4 * versionFor(sample) + 2 * QUIET;
-  return Math.max(0, Math.floor(spiral(d.inner, d.outer, side * g.dot).length * g.chunk * 3 / 4) - 14);
+  return Math.max(0, Math.floor(spiral(Math.max(d.inner, inner), d.outer, side * g.dot).length * g.chunk * 3 / 4) - 14);
 }
 
 /**

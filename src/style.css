@@ -575,3 +575,8 @@ textarea { font: inherit; color: inherit; background: var(--paper); border: 1px 
 /* The Android app: what needs a computer behind it is not shown */
 .in-app .not-app, .in-app .ai-set, .in-app .backup-set, .in-app .clip-set, .in-app .dictation-set, .in-app .encryption-set, .in-app .folder-set, .in-app .handwriting-set, .in-app .lan-set, .in-app .plugins-set, .in-app .sync-set, .in-app .visual-set, .in-app .head .ib[title^="Dictate"] { display: none !important; }
 .in-app body { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+
+.disc-with { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+.disc-files { display: contents; }
+.disc-files .chip { display: inline-flex; align-items: center; gap: 2px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.disc-files .chip { padding: 2px 4px 2px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 12.5px; }
