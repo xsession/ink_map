@@ -114,6 +114,8 @@ export interface Status { vault: string;
   autoLock: number;
   /** Asked from the computer InkMap runs on. */
   near: boolean;
+  /** This is the Android app: the notes are kept on the device itself, and there is no computer behind it. */
+  app?: true;
   /** The blog, the book, the catalogs and the disc writer may be used from this window. */
   tools: boolean }
 /** Dictation. `able` is false where the recogniser has no build for the system; `local` tells whether the assistant's model runs here. */

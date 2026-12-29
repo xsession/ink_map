@@ -571,3 +571,7 @@ textarea { font: inherit; color: inherit; background: var(--paper); border: 1px 
 .burn-job { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line); display: grid; gap: 8px; } .burn-job:empty { display: none; } .burn-job p { margin: 0; } .burn-job progress { width: 100%; height: 8px; accent-color: var(--accent); } .burn-job summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .burn-log, .burn-found pre, .burn-cmd { margin: 6px 0 0; padding: 10px 12px; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font: 12.5px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 760px) { .burn-body { flex-direction: column; } .burn-tabs { width: auto; display: flex; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); } .burn-tabs button { flex: none; } .burn-tabs small { display: none; } }
+
+/* The Android app: what needs a computer behind it is not shown */
+.in-app .not-app, .in-app .ai-set, .in-app .backup-set, .in-app .clip-set, .in-app .dictation-set, .in-app .encryption-set, .in-app .folder-set, .in-app .handwriting-set, .in-app .lan-set, .in-app .plugins-set, .in-app .sync-set, .in-app .visual-set, .in-app .head .ib[title^="Dictate"] { display: none !important; }
+.in-app body { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }

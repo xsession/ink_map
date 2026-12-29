@@ -41,6 +41,7 @@ import { diagram } from './diagram.ts';
 import { propsOf, setProp, showValue } from './props.ts';
 import { PropPanel } from './propui.ts';
 import { noteFile } from './paper.ts';
+import { appReady } from './appready.ts';
 import { BlogView } from './blog.ts';
 import { BookView } from './book.ts';
 import { KatalogView } from './katalogui.ts';
@@ -55,6 +56,10 @@ import { applyFonts, fontOf, setFont, setSize, setWidth, SIZES, sizeOf, usedFont
 import { Tabs, howOf, type How } from './tabs.ts';
 import { baseView, newBase, redrawViews } from './views.ts';
 import { emptyBoard, uid, type Board, type Index, type Item, type Marked, type NoteData, type NoteInfo, type PropValue, type Recording, type Replace, type Rev, type Shelf, type Task } from './types.ts';
+
+declare const __APP__: boolean;
+// In the Android app the vault runs inside the app; it has to be in place before the first request.
+if (__APP__) { document.documentElement.classList.add('in-app'); await appReady(); }
 
 type Mode = 'page' | 'both' | 'canvas';
 interface Current { path: string; md: string; board: Board; rev: Rev; mdDirty: boolean; inkDirty: boolean;
@@ -867,13 +872,13 @@ function noteMenu(at: HTMLElement) {
     { label: 'Open this note as…', icon: 'both', run: () => openAs(at) },
     { label: 'Insert a table, board or calendar of notes…', icon: 'views', run: () => viewMenu(at, true) },
     { label: 'Mind map or state machine…', icon: 'mind', run: () => drawingMenu(at) },
-    { label: 'Dictate', icon: 'dictate', run: () => void dictate.press() },
+    ...(__APP__ ? [] : [{ label: 'Dictate', icon: 'dictate', run: () => void dictate.press() }]),
     { label: 'Check spelling and grammar…', icon: 'spell', run: () => proof() },
     { label: 'New subpage', icon: 'plus', run: run(async () => { await make(cur!.path + '/Untitled', { unique: true }); title.focus(); title.select(); }) },
     { label: shelf.pins.includes(cur.path) ? 'Remove from favourites' : 'Add to favourites', icon: 'pin', run: run(() => togglePin(cur!.path)) },
     { label: speech.bar.hidden ? 'Read aloud' : 'Stop reading aloud', icon: 'speak', run: readAloud },
     ...(cur.board.items.some(i => i.t === 'stroke') ? [{ label: 'Replay the drawing', icon: 'play', run: () => { if (mode === 'page') setMode('canvas'); setTimeout(() => board.replay(), 60); } }] : []),
-    { label: cur.secret ? 'Remove the password' : 'Lock with a password…', icon: 'lock', run: run(cur.secret ? unlockNote : lockNote) },
+    ...(__APP__ ? [] : [{ label: cur.secret ? 'Remove the password' : 'Lock with a password…', icon: 'lock', run: run(cur.secret ? unlockNote : lockNote) }]),
     ...(cur.path.startsWith(FOLDER) ? [{ label: 'New note from this template', icon: 'template', run: run(() => fromTemplate(cur!.path)) }, { label: 'Use for new notes in…', icon: 'template', run: run(assignTemplate) }] : []),
     { label: 'Export canvas as PDF…', icon: 'doc', run: () => menu(at, [...Object.entries(SHEETS).map(([k, s]) => ({ label: `${s[0]} pages`, icon: 'doc', run: run(() => exportCanvas('pdf', k)) })), { label: 'One large page', icon: 'fit', run: run(() => exportCanvas('pdf')) }]) }, { label: 'Export canvas as PNG', icon: 'image', run: run(() => exportCanvas('png')) }, { label: 'Export canvas as SVG', icon: 'shape', run: run(() => exportCanvas('svg')) },
     { label: 'Print page or save as PDF', icon: 'doc', run: () => { setMode('page'); setReading(true); setTimeout(print, 100); } },
@@ -1273,13 +1278,13 @@ const tree = h('nav', { cls: 'tree', 'aria-label': 'Notes' }), tags = h('div', {
 const mapBtn = h('button', { type: 'button', cls: 'nav extra', onclick: () => (screen === 'map' && cur ? (screen = 'note', layout(), drawPage(), drawSide()) : openMap()) }, icon('map'), 'Map');
 const tasksBtn = h('button', { type: 'button', cls: 'nav', onclick: () => openTasks() }, icon('tasks'), 'Tasks');
 const calBtn = iconBtn('calendar', 'Journal calendar', () => openJournal());
-const aiBtn = h('button', { type: 'button', cls: 'nav extra', title: 'Ask about your notes' + keys.hint('assistant'), onclick: () => talk.toggle() }, icon('ai'), 'Assistant');
+const aiBtn = h('button', { type: 'button', cls: 'nav extra not-app', title: 'Ask about your notes' + keys.hint('assistant'), onclick: () => talk.toggle() }, icon('ai'), 'Assistant');
 const nowBtn = h('button', { type: 'button', cls: 'nav', title: 'Choose one thing to do now' + keys.hint('now'), onclick: () => goes.now!() }, icon('target'), 'Now');
 const moreBtn = h('button', { type: 'button', cls: 'nav less', onclick: () => setWant('calm', !want('calm')) }, icon('more'), 'More');
-const blogBtn = h('button', { type: 'button', cls: 'nav', title: 'Write and publish the posts of your blog', onclick: () => openBlog() }, icon('blog'), 'Blog');
-const bookBtn = h('button', { type: 'button', cls: 'nav', title: 'Write a book in Typst and see its pages', onclick: () => openBook() }, icon('book'), 'Book');
-const katalogBtn = h('button', { type: 'button', cls: 'nav extra', title: 'Lists of the files on your discs and devices, to search while they are away', onclick: () => openKatalog() }, icon('catalog'), 'Catalogs');
-const burnBtn = h('button', { type: 'button', cls: 'nav extra', title: 'Burn images, files and audio to CD, DVD and Blu-ray; copy discs into images', onclick: () => openBurn() }, icon('disc'), 'Disc writer');
+const blogBtn = h('button', { type: 'button', cls: 'nav not-app', title: 'Write and publish the posts of your blog', onclick: () => openBlog() }, icon('blog'), 'Blog');
+const bookBtn = h('button', { type: 'button', cls: 'nav not-app', title: 'Write a book in Typst and see its pages', onclick: () => openBook() }, icon('book'), 'Book');
+const katalogBtn = h('button', { type: 'button', cls: 'nav extra not-app', title: 'Lists of the files on your discs and devices, to search while they are away', onclick: () => openKatalog() }, icon('catalog'), 'Catalogs');
+const burnBtn = h('button', { type: 'button', cls: 'nav extra not-app', title: 'Burn images, files and audio to CD, DVD and Blu-ray; copy discs into images', onclick: () => openBurn() }, icon('disc'), 'Disc writer');
 const markedBtn = h('button', { type: 'button', cls: 'nav extra', onclick: () => openMarked() }, icon('star'), 'Marked');
 const clashBtn = h('button', { type: 'button', cls: 'nav clash', onclick: () => openClashes() });
 const flipTheme = () => { localStorage.setItem('inkmap.theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); rethemed(); };

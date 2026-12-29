@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-app/
 vault/
 *.log
 public/wysiwyg/ckeditor.js

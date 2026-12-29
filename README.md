@@ -367,8 +367,9 @@ there. *Contents* lists the headings with their pages. *PDF* saves the book or w
 
 ### Linux, Windows and Android
 
-InkMap's server runs on Linux and Windows (`start.sh`, `start.bat`). Android is served as before: a paired phone or tablet
-opens InkMap in its browser or as a web app. The blog, the book, the catalogs and the disc writer reach files outside the
+InkMap's server runs on Linux and Windows (`start.sh`, `start.bat`). On Android there are two ways: the app, which keeps
+its notes on the device itself (next section), and as before a paired phone or tablet that opens the InkMap of a computer in
+its browser or as a web app. The blog, the book, the catalogs and the disc writer reach files outside the
 notes, so they are shut for paired devices until you turn on *Blog, book, catalogs and disc writer on paired devices* in
 Settings → Devices, on the computer itself. With it on, the phone writes posts and chapters, searches the catalogs, and
 starts a burn in the computer's drive; the *Browse…* window then shows the folders of the computer.
@@ -376,6 +377,24 @@ starts a burn in the computer's drive; the *Browse…* window then shows the fol
 What differs between the systems: catalogs list paths with `/` on both, so a collection can move between them; the book's
 Typst compiler comes as a ready-made part for Linux and Windows on x64 and arm64; dictation and the visual editor are as
 before.
+
+### The Android app
+
+`build-android.sh` (or `build-android.bat`) builds `android/app/build/outputs/apk/debug/app-debug.apk`, an app that works by
+itself: no computer, no network. It is InkMap's own window in a web view, and behind it InkMap's own vault code, which runs
+inside the app instead of on a server and keeps the notes in the private storage of the app.
+
+- **In the app:** pages and canvases with the pen, links and backlinks, tags, tasks, journal, templates, map, search, history
+  and trash, pictures and files in notes, sound recordings, mind maps and state machines, paper copies as QR codes and reading
+  them back with the camera, the picture for a disc.
+- **Not in the app:** the assistant, dictation, handwriting recognition, the visual editor, encryption, sync, paired devices,
+  plugins, blog, book, catalogs and the disc writer. These need InkMap on a computer, and their buttons are left out.
+- **Where the notes are:** inside the app's own storage, which other apps cannot read and which is removed when the app is
+  uninstalled. There is no export from the app yet other than the QR copies.
+
+How it is built: `app/build.mjs` builds the window with a service worker (`app/sw.ts`) that answers the window's requests
+through `app/router.ts`. The vault code is used as it is; `app/fs.ts`, `app/path.ts` and `app/crypto.ts` stand in for the
+few things of Node it needs. Capacitor wraps the result as an Android project in `android/`.
 
 ### Choosing folders and files
 
@@ -482,6 +501,9 @@ handwriting model are in `~/.local/share/inkmap`.
 - The Windows side of the disc writer was written without a Windows computer and has never run. Its PowerShell lines are
   tested only for what they contain. On Windows an audio CD is written track at once, which puts two seconds of silence
   before the track; whether the picture of *Disc copy as QR codes* still lands in place that way is not known.
+- The Android app was built here and its web part was tried in a desktop browser, where notes were created, changed, renamed,
+  searched, trashed, restored and kept across a reload. It has not been run on a phone yet. It is a debug build, signed with
+  a debug key: fine for your own phone, not for a store.
 - An image holds no file of 4 GiB or more, and no names longer than 103 letters.
 - Of Disc Image Studio only the CD audio path with two tones and an even track pitch is carried over: no DVD, no Blu-ray, no
   burning, no calibration from photographs, no dithering or colour.
