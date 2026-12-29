@@ -1,5 +1,5 @@
 /**
- * Makes the audio track that shows QR codes on the data side of a CD, or the image that shows them on a DVD. The picture is drawn here from the file that
+ * Makes the audio track that shows QR codes on the data side of a CD, or the image that shows them on a DVD or Blu-ray. The picture is drawn here from the file that
  * is to be stored, so that nothing as large as the picture has to be sent, and the track is written to a folder the
  * user chose. A whole CD is 846 MB and takes about a minute, so the work is done in steps between which InkMap answers.
  */
@@ -8,6 +8,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { CD, cueSheet, SECTOR, track, waveHeader, type CdParams } from '../src/cdimage.ts';
 import { draw, plan, type Grade } from '../src/disc.ts';
+import { BD, bdImage, bdImageSectors } from '../src/bdimage/index.ts';
 import { dvdImage, dvdImageSectors } from '../src/dvdimage/index.ts';
 import type { DiscJob } from '../src/types.ts';
 import { VaultError } from './vault.ts';
@@ -27,8 +28,8 @@ export class DiscWriter {
     if (!(await fs.stat(folder).then(s => s.isDirectory(), () => false))) throw new VaultError(404, 'There is no such folder');
     if (grade !== 'coarse' && grade !== 'medium' && grade !== 'fine') throw new VaultError(400, 'Unknown size of the codes');
     if (!data.length) throw new VaultError(400, 'There is nothing to store');
-    if (kind !== 'cd' && kind !== 'dvd') throw new VaultError(400, 'InkMap writes the data for a CD or a DVD. For a Blu-ray, save the picture and open it in Disc Image Studio');
-    if (kind === 'dvd') return this.beginDvd(data, folder, stem, grade as Grade, sectors);
+    if (kind !== 'cd' && kind !== 'dvd' && kind !== 'bd') throw new VaultError(400, 'The disc has to be a CD, a DVD or a Blu-ray');
+    if (kind !== 'cd') return this.beginImage(kind, data, folder, stem, grade as Grade, sectors);
     const p = await plan(new Uint8Array(data), 'cd', grade as Grade);
     if (!p?.fits) throw new VaultError(413, 'This does not fit on the disc at this size of the codes');
     const wav = path.join(folder, stem + '.wav'), cue = path.join(folder, stem + '.cue');
@@ -42,21 +43,29 @@ export class DiscWriter {
     });
     return this.job;
   }
-  /** Begin writing `<name>.iso`, the plain data of a whole DVD: 4.7 GB, in some minutes. */
-  private async beginDvd(data: Buffer, folder: string, stem: string, grade: Grade, sectors?: number): Promise<DiscJob> {
-    const p = await plan(new Uint8Array(data), 'dvd', grade);
+  /** Begin writing `<name>.iso`, the plain data of a whole DVD (4.7 GB) or Blu-ray disc (25 GB). It takes minutes. */
+  private async beginImage(kind: 'dvd' | 'bd', data: Buffer, folder: string, stem: string, grade: Grade, sectors?: number): Promise<DiscJob> {
+    const p = await plan(new Uint8Array(data), kind, grade);
     if (!p?.fits) throw new VaultError(413, 'This does not fit on the disc at this size of the codes');
     const iso = path.join(folder, stem + '.iso');
     if (await fs.stat(iso).then(() => true, () => false)) throw new VaultError(409, `${path.basename(iso)} is there already. Choose another name or folder`);
     // The picture is 120 mm across. 4096 points are enough for squares of 0.2 mm and keep the work to minutes.
-    const px = 4096, options = { sourceImageOuterRadiusMm: 60, ...(sectors && { totalSectors: sectors }) }, total = dvdImageSectors(options);
+    const px = 4096, grey = draw(p, px);
+    let chunks: Iterable<Uint8Array>, total: number, step: number;
+    if (kind === 'dvd') { const options = { sourceImageOuterRadiusMm: 60, ...(sectors && { totalSectors: sectors }) }; chunks = dvdImage({ data: grey, size: px }, options); total = dvdImageSectors(options); step = 16; }
+    else {
+      // The Blu-ray path takes the edge of the picture for the outer radius of the disc, so the picture is cut to that.
+      const disc = { ...BD, ...(sectors && { totalSectors: sectors }) }, side = Math.round(px * disc.outer / 60) & ~1, from = (px - side) >> 1, cut = new Uint8Array(side * side);
+      for (let y = 0; y < side; y++) cut.set(grey.subarray((y + from) * px + from, (y + from) * px + from + side), y * side);
+      chunks = bdImage({ data: cut, size: side }, { disc }); total = bdImageSectors({ disc }); step = 32;
+    }
     this.job = { state: 'working', done: 0, of: total, wav: iso, codes: p.codes.length, places: p.slots.length }; this.stop = false;
     void (async () => {
       const out = createWriteStream(iso, { flags: 'wx', highWaterMark: 4 << 20 }), fail = new Promise<never>((_, no) => out.once('error', no));
       try {
         let n = 0, batch: Uint8Array[] = [];
         const send = async () => { if (!out.write(Buffer.concat(batch))) await Promise.race([once(out, 'drain'), fail]); batch = []; this.job = { ...this.job, done: n }; await new Promise(r => setImmediate(r)); };
-        for (const chunk of dvdImage({ data: draw(p, px), size: px }, options)) { batch.push(chunk); n += 16; if (batch.length === 32) { await send(); if (this.stop) throw new Error('Stopped.'); } }
+        for (const chunk of chunks) { batch.push(chunk); n += step; if (batch.length === 32) { await send(); if (this.stop) throw new Error('Stopped.'); } }
         if (batch.length) await send();
         await Promise.race([new Promise<void>((ok, no) => out.end((e?: Error | null) => (e ? no(e) : ok()))), fail]);
         this.job = { ...this.job, state: 'done', done: n };

@@ -314,7 +314,10 @@ does the same for any small file.
 - **For a DVD**, *Write the DVD image…* makes the plain data of a whole disc: a file of 4.7 GB, in some minutes. Burnt as an
   image onto a DVD-R or DVD+R, its texture is the picture. It holds no files, so a computer shows the disc as unreadable, which
   is as it should be. This part is the DVD path of Disc Image Studio (`src/dvdimage/`), carried over to TypeScript.
-- **For a Blu-ray**, *Save the picture* gives a PNG of 4000 points for Disc Image Studio itself.
+- **For a Blu-ray**, *Write the Blu-ray image…* makes the plain data of a whole single-layer disc: a file of 25 GB, in about
+  twenty minutes. It is burnt as an image onto an empty BD-R, on a drive set to use no spare areas. This part is the Blu-ray
+  path of Disc Image Studio (`src/bdimage/`), carried over to TypeScript.
+- *Save the picture* gives a PNG of 4000 points, for Disc Image Studio itself or any other use.
 - **Reading back:** photograph the disc from straight above and give the photograph to *Import → Restore from QR pages…*. A burnt
   picture is faint under the shine of the disc, so InkMap compares every point with its surroundings before it looks for codes,
   and accepts codes that show light on dark.
@@ -509,10 +512,15 @@ handwriting model are in `~/.local/share/inkmap`.
   a debug key: fine for your own phone, not for a store.
 - An image holds no file of 4 GiB or more, and no names longer than 103 letters.
 - Of Disc Image Studio the CD audio path (two and four tones, dithering) and the DVD path that its own window uses (the fast
-  whole-disc writer, with even and fitted track pitch, and the read-back simulation) are carried over. Not carried over: Blu-ray,
-  its Windows burner, calibration from photographs, colour, the search solvers for single blocks and the DVD images with files
-  on them. The DVD port passes the self-tests of the original with their expected values; neither port was compared byte for
-  byte with the original's output, since .NET is not installed here.
+  whole-disc writer, with even and fitted track pitch, and the read-back simulation) are carried over, and the Blu-ray path
+  for a plain two-tone picture on a disc with even track pitch, with its preview. Not carried over: its Windows burner,
+  calibration from photographs, colour and diffraction artwork, the search solvers for single DVD blocks, images with files on
+  them, and the Blu-ray presets with a fitted track pitch. The DVD port passes the self-tests of the original with their
+  expected values, and the Blu-ray port gives the run counts the original's documentation reports for a whole cluster; none of
+  the ports was compared byte for byte with the original's output, since .NET is not installed here.
+- For a Blu-ray the codes were not read back from a simulated disc as for CD and DVD: on a test disc small enough to try, the
+  tracks lie so far apart that the simulation shows streaks. What is tested there is that the disc would show the drawn
+  picture in the right place and the right way round.
 - Of Katalog the catalogs, search, duplicates, differences, exploring, statistics, devices and tags are carried over. Its
   history of searches is replaced by InkMap's own short list, and media metadata (length of films, size of pictures) is not read.
 - The blog and the book are written on the computer where InkMap runs, not from a paired phone. The first compile of a long book
@@ -546,7 +554,7 @@ Built without the submodule, it contains neither.
 QR codes are read with [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) (MIT; ZXing-C++ is Apache-2.0) and drawn with uqr (MIT). Books are compiled with
 [typst.ts](https://github.com/Myriad-Dreamin/typst.ts) (Apache-2.0), which contains Typst (Apache-2.0).
 
-Some files are ports of programs under the GNU General Public License and keep it: `src/cdimage.ts` and `src/dvdimage/` from
+Some files are ports of programs under the GNU General Public License and keep it: `src/cdimage.ts`, `src/dvdimage/` and `src/bdimage/` from
 Disc Image Studio (GPL-3.0-or-later, with a delay table from CDImage by arduinocelentano), and `src/katalog.ts` and
 `server/katalog.ts` from Katalog (GPL-2.0-or-later). InkMap as a whole, which contains them, may therefore only be passed on under the terms of the GPL, version 3;
 its text is in `LICENSES/GPL-3.0.txt`. The other files stay under MIT, and InkMap without these files and the views that
