@@ -306,6 +306,25 @@ without a canvas comes back as Markdown, one with a canvas with its ink and card
 The sheets are in the format of [Repo2QR](https://github.com/xsession/repo2qr), packed with zlib, so Repo2QR and its Android app
 read InkMap's sheets and InkMap reads theirs. Sheets that Repo2QR packed with zpaq are saved as a `.zpaq` file to unpack with zpaq.
 
+### Settings for QR copies
+
+*Settings → QR copies* decides what goes into the codes and how they are made.
+
+- **The codes** have the properties Repo2QR has too: letters in a code (100 to 2,930), error correction (7, 15, 25 or 30 %),
+  whether the file is packed first, and the largest file. To these come the layout of a sheet (codes across and down, the
+  white edge, labels) and the error correction of the codes on a disc. InkMap says how large one square comes out on paper,
+  and what is needed to read it. A paper copy offers these settings as *As set*, beside *Dense* and *Large*.
+- **From a note:** whether the properties, the ink and the cards and shapes of the canvas go in. The text always does.
+- **From a folder or repository**, as Repo2QR takes a repository: the files Git knows (or all files), less the lines of
+  *Left out*, become one zip file, and that goes into codes. *With the whole history* adds a bundle from which `git clone`
+  makes the repository again. *Count the files* shows what would go in before anything is made.
+
+### Settings for the visual editor
+
+*Settings → Visual editor* has what the editor of vscode-markdown-wysiwyg does inside InkMap: turning Markdown signs into
+what they mean while typing, tidying what is pasted from office programs, colouring links and tags, the size of a new
+table, and the signs it writes for italics and for the points of a list. A change starts the editor anew at once.
+
 ### Disc copy as QR codes
 
 ![The codes on a CD, with the choice of disc and size](docs/media/disc.png)

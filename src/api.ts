@@ -60,7 +60,15 @@ export const api = {
   katalogDifferences: (a: string, b: string, by: { name?: boolean; size?: boolean; date?: boolean }) => call<{ rows: Found[]; total: number }>('POST', '/api/katalog/differences', { a, b, by }),
   katalogExplore: (name: string, folder: string) => call<Level & { root: string }>('POST', '/api/katalog/explore', { name, folder }),
   katalogStatistics: (name: string) => call<Stats>('POST', '/api/katalog/statistics', { name }),
-  discBegin: (data: Blob, dir: string, name: string, grade: string, kind = 'cd', files: string[] = [], o: { rest?: number; codes?: boolean } = {}) => call<DiscJob>('POST', `/api/disc/track?dir=${q(dir)}&name=${q(name)}&grade=${q(grade)}&kind=${q(kind)}${files.length ? `&files=${q(JSON.stringify(files))}` : ''}${o.rest !== undefined ? `&rest=${o.rest}` : ''}${o.codes === false ? '&codes=0' : ''}`, data),
+  discBegin: (data: Blob, dir: string, name: string, grade: string, kind = 'cd', files: string[] = [], o: { rest?: number; codes?: boolean; ecc?: string } = {}) => call<DiscJob>('POST', `/api/disc/track?dir=${q(dir)}&name=${q(name)}&grade=${q(grade)}&kind=${q(kind)}${files.length ? `&files=${q(JSON.stringify(files))}` : ''}${o.rest !== undefined ? `&rest=${o.rest}` : ''}${o.codes === false ? '&codes=0' : ''}${o.ecc ? `&ecc=${q(o.ecc)}` : ''}`, data),
+  /** What of a folder or repository would go into QR codes. */
+  qrRepo: (dir: string, o: { tracked: boolean; history: boolean; skip: string }) => call<{ name: string; git: boolean; files: number; bytes: number; largest: { path: string; size: number }[]; history: boolean }>('POST', '/api/qr/repo', { dir, ...o }),
+  /** That folder or repository as one zip file. */
+  qrRepoZip: async (dir: string, o: { tracked: boolean; history: boolean; skip: string }, maxMb: number): Promise<Uint8Array<ArrayBuffer>> => {
+    const res = await fetch(`/qr-repo.zip?dir=${q(dir)}&o=${q(JSON.stringify(o))}&max=${maxMb}`, { headers: { 'x-inkmap': '1' }, signal: AbortSignal.timeout(15 * 60_000) }).catch(() => { throw new ApiError(0, 'InkMap’s server did not answer in time'); });
+    if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))).error ?? 'The folder could not be packed');
+    return new Uint8Array(await res.arrayBuffer());
+  },
   /** How much of a disc some files and folders of the computer take, and from which radius codes may lie. */
   discRoom: (kind: string, items: string[], next?: number) => call<{ files: number; bytes: number; start: number; inner: number; sectors: number }>('POST', '/api/disc/room', { kind, items, next }),
   discJob: () => call<DiscJob>('GET', '/api/disc/track'),

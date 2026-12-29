@@ -41,6 +41,7 @@ import { diagram } from './diagram.ts';
 import { propsOf, setProp, showValue } from './props.ts';
 import { PropPanel } from './propui.ts';
 import { noteFile } from './paper.ts';
+import { readQr } from './qrset.ts';
 import { appReady } from './appready.ts';
 import { catchDownloads, saveBlob, saveUrl } from './savefile.ts';
 import { notesIn, unzip } from './zipfile.ts';
@@ -963,7 +964,7 @@ const importMenu = () => { const f = h('input', { type: 'file', multiple: true, 
 async function paperCopy() {
   if (!cur) return;
   board.finishEditing(); await flush();
-  const f = noteFile(cur.path, cur.md, cur.board), left = cur.board.items.some(i => i.t === 'image' || i.t === 'pdf' || i.t === 'file') || cur.board.audio?.length || /!\[[^\]]*\]\(/.test(cur.md);
+  const f = noteFile(cur.path, cur.md, cur.board, readQr().note), left = cur.board.items.some(i => i.t === 'image' || i.t === 'pdf' || i.t === 'file') || cur.board.audio?.length || /!\[[^\]]*\]\(/.test(cur.md);
   await (await import('./paperui.ts')).paperDialog(f.name, f.data, download, left ? 'Pictures, PDFs, attached files and sound are not put on paper, only the text, the ink and where things are.' : '');
 }
 /** The open note, or any file, as QR codes for the data side of a disc. */
@@ -973,7 +974,7 @@ async function discCopy(file?: File) {
   if (file) { await ui.discDialog(file.name, new Uint8Array(await file.arrayBuffer()), download, near, '', burn); return; }
   if (!cur) return;
   board.finishEditing(); await flush();
-  const f = noteFile(cur.path, cur.md, cur.board);
+  const f = noteFile(cur.path, cur.md, cur.board, readQr().note);
   await ui.discDialog(f.name, f.data, download, near, cur.board.items.length ? 'A disc holds little: a note with a canvas often does not fit. Pictures, PDFs and sound are never stored.' : '', burn);
 }
 function discFile() { const f = h('input', { type: 'file', onchange: run(async () => { const file = f.files?.[0]; if (file) await discCopy(file); }) }); f.click(); }
@@ -1246,6 +1247,8 @@ const hooks: SettingsHooks = {
     sessionStorage.setItem('inkmap.moved', '1'); history.replaceState(null, '', '/'); location.reload();
   },
   visual: v => { if (v !== undefined) setVisual(v); return { there: hasVisual, on: wantVisual }; },
+  visualChanged: () => { if (visualOn()) { visual.settle(); visual.close(); drawPage(); } },
+  qr: { note: () => !!cur, copyNote: as => void (as === 'paper' ? paperCopy() : discCopy()), copyFile: (name, data, as) => void (as === 'paper' ? import('./paperui.ts').then(ui => ui.paperDialog(name, data, download)) : discCopy(new File([data], name))) },
   want: (k, v) => { if (v !== undefined) setWant(k as Want, v); return want(k as Want); },
   tabs: v => { if (v !== undefined) { tabs.limit = v; localStorage.setItem('inkmap.tabmax', String(v)); tabs.trim(); keepTabs(); drawTabs(); } return tabs.limit; },
   look: v => { if (v) { localStorage.setItem('inkmap.look', v); rethemed(); layout(); } return document.documentElement.dataset.look!; },

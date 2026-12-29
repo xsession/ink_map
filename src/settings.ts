@@ -1,3 +1,4 @@
+import { qrSections, visualSection, type QrHooks } from './qrsetui.ts';
 import { api, ApiError } from './api.ts';
 import { h, icon, toast } from './dom.ts';
 import { renderSVG } from 'uqr';
@@ -130,6 +131,10 @@ export interface SettingsHooks {
   look(v?: string): string;
   /** The visual editor: whether this InkMap has it, and whether pages open in it. */
   visual(v?: boolean): { there: boolean; on: boolean };
+  /** The settings of the visual editor were changed: it starts anew to take them. */
+  visualChanged(): void;
+  /** QR copies of the open note or of a file. */
+  qr: QrHooks;
   /** Switches of the layout: `calm`, `dim` and `was`. */
   want(k: string, v?: boolean): boolean;
   /** The most tabs that stay open; 0 for any number. */
@@ -160,9 +165,11 @@ export async function syncNow(k: Pick<SettingsHooks, 'flush' | 'changed'>): Prom
 /** The groups of the Settings window. Each section has the words people may search for that are not in it. */
 const GROUPS: { name: string; has: Record<string, string> }[] = [
   { name: 'Look', has: { 'look-set': 'colour color dark mode night zoom bigger smaller typeface margin column compact', 'date-set': 'calendar format clock hour first day monday', 'focus-set': 'sidebar adhd distraction calm' } },
-  { name: 'Writing', has: { 'spell-set': 'spelling grammar dictionary proofread language autocorrect', 'visual-set': 'wysiwyg rich text markdown word processor', 'dictation-set': 'speech voice microphone talk recognition parakeet', 'handwriting-set': 'ocr recognition ink pen', 'markers-set': 'emoji icon tag', 'shortcuts-set': 'keyboard hotkey key binding' } },
+  { name: 'Writing', has: { 'spell-set': 'spelling grammar dictionary proofread language autocorrect', 'dictation-set': 'speech voice microphone talk recognition parakeet', 'handwriting-set': 'ocr recognition ink pen', 'markers-set': 'emoji icon tag', 'shortcuts-set': 'keyboard hotkey key binding' } },
   { name: 'Notes', has: { 'folder-set': 'vault git repository location path directory storage', 'backup-set': 'zip export restore copy', 'sync-set': 'webdav nextcloud cloud', 'encryption-set': 'password lock security recovery key privacy' } },
   { name: 'Devices', has: { 'lan-set': 'phone tablet network pair qr code wifi mobile', 'prefs-set': 'export import transfer move preferences json', 'reminders-set': 'notification alert due', 'clip-set': 'browser bookmark web page save' } },
+  { name: 'QR copies', has: { 'qr-set': 'qr code repo2qr paper print sheet error correction chunk size square module disc', 'qr-note-set': 'page canvas ink properties front matter paper disc copy', 'qr-repo-set': 'repo2qr repository git folder archive zip bundle history files' } },
+  { name: 'Visual editor', has: { 'visual-set': 'wysiwyg rich text markdown word processor vscode-markdown-wysiwyg', 'visual-write-set': 'wysiwyg markdown italic bullet list table autoformat paste office word tags links colour' } },
   { name: 'Add-ons', has: { 'ai-set': 'ai assistant model claude ollama lm studio llama chat', 'plugins-set': 'extension addon' } },
 ];
 const groupOf = (section: string): string => GROUPS.find(g => section in g.has)?.name ?? GROUPS[0].name;
@@ -204,7 +211,10 @@ export async function settings(k: SettingsHooks, at = '') {
       h('section', { cls: 'spell-set' }, h('h3', {}, 'Spell check'), ...spelling()),
       h('section', { cls: 'visual-set' }, h('h3', {}, 'Visual editor'), ...(k.visual().there
         ? [h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: k.visual().on, onchange: (e: Event) => { k.visual((e.target as HTMLInputElement).checked); } }), 'Write pages in the visual editor'), h('p', { cls: 'muted' }, 'Shows a page as it will look. It is still saved as Markdown. “Visual” above the page switches too.')]
-        : [h('p', { cls: 'muted' }, 'This InkMap was built without it, so pages are written as Markdown. To add it, run this in InkMap’s folder and start InkMap again:'), h('pre', { cls: 'path' }, 'git submodule update --init\nnpm run build')])),
+        : [h('p', { cls: 'muted' }, 'This InkMap was built without it, so pages are written as Markdown. To add it, run this in InkMap’s folder and start InkMap again:'), h('pre', { cls: 'path' }, 'git submodule update --init\nnpm run build')]),
+        h('p', { cls: 'muted' }, 'The editor is that of the project vscode-markdown-wysiwyg, built into InkMap.')),
+      ...(k.visual().there ? [visualSection(() => k.visualChanged())] : []),
+      ...qrSections({ note: k.qr.note, copyNote: as => k.qr.copyNote(as), copyFile: (name, data, as) => k.qr.copyFile(name, data, as) }, s.near),
       h('section', { cls: 'focus-set' }, h('h3', {}, 'Focus'),
         ...([['calm', 'Short sidebar', 'Shows Now, Today, Tasks and search. “More” brings the rest back.'], ['was', 'Say when a note was last open', 'Only after a break of half an hour or more.'], ['dim', 'Dim all paragraphs but the one I write', 'In the Markdown editor.']] as const).map(([id, name, about]) => h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: k.want(id), onchange: (e: Event) => { k.want(id, (e.target as HTMLInputElement).checked); } }), h('span', {}, name, h('small', { cls: 'muted' }, ' ' + about)))),
         h('label', { cls: 'field' }, h('span', {}, 'Tabs that stay open'), h('select', { onchange: (e: Event) => { k.tabs(Number((e.target as HTMLSelectElement).value)); } }, ...[1, 3, 4, 6, 8, 10, 0].map(n => h('option', { value: String(n), selected: k.tabs() === n }, n ? String(n) : 'Any number')))),

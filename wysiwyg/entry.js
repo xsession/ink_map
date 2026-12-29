@@ -17,8 +17,11 @@ class Uploads extends Plugin {
   }
 }
 
-// The sign InkMap's own editor uses for italics.
-turndownService.options.emDelimiter = '*';
+// What was set under Settings, Visual editor.
+const set = host.set ?? {};
+// The sign for italics: InkMap's own editor uses the star.
+turndownService.options.emDelimiter = set.em === '_' ? '_' : '*';
+if (['-', '*', '+'].includes(set.bullet)) turndownService.options.bulletListMarker = set.bullet;
 // Markdown has no sign for these, so they would be lost; as HTML they stay.
 turndownService.keep(['u', 'sub', 'sup']);
 // A row of a table is one line of text: line breaks become <br>, and "|" must not start a new cell.
@@ -39,7 +42,8 @@ class Manners extends Plugin {
 }
 
 // Sizes, sides and captions of pictures cannot be written in Markdown, and neither can merged cells.
-const lost = ['ImageResize', 'ImageStyle', 'ImageCaption'];
+// And what was turned off in the settings.
+const lost = ['ImageResize', 'ImageStyle', 'ImageCaption', ...(set.autoformat === false ? ['Autoformat'] : []), ...(set.office === false ? ['PasteFromOffice'] : [])];
 MarkdownEditor.builtinPlugins = [...MarkdownEditor.builtinPlugins.filter(p => !lost.includes(p.pluginName)), TodoList, ImageUpload, Uploads, Notification, Manners];
 
 const c = MarkdownEditor.defaultConfig, known = c.codeBlock.languages.map(l => l.language);

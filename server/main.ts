@@ -15,6 +15,7 @@ import { Backups, zip } from './backup.ts';
 import { Blog } from './blog.ts';
 import { Book } from './book.ts';
 import { DiscWriter } from './disc.ts';
+import { repoLook, repoZip } from './qrrepo.ts';
 import { Katalog } from './katalog.ts';
 import { Burner } from './burn.ts';
 import { Idle } from './idle.ts';
@@ -118,7 +119,7 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
   // Asking whether the vault is open must not keep it open, nor must work done while nobody is there.
   if (route !== 'GET /api/status' && !req.headers['x-inkmap-background']) idle.touch();
   if (route === 'POST /api/pdftext') { await vault.addPdfText(q('src'), (await body(req)).toString('utf8')); return {}; }
-  if (route === 'POST /api/disc/track') { local(); let items: unknown; try { items = q('files') ? JSON.parse(q('files')) : undefined; } catch { throw new VaultError(400, 'The files for the disc are not a list'); } return disc.begin(await body(req), q('dir'), q('name'), q('grade'), undefined, q('kind') || 'cd', items, { rest: q('rest') || undefined, codes: q('codes') !== '0' }); }
+  if (route === 'POST /api/disc/track') { local(); let items: unknown; try { items = q('files') ? JSON.parse(q('files')) : undefined; } catch { throw new VaultError(400, 'The files for the disc are not a list'); } return disc.begin(await body(req), q('dir'), q('name'), q('grade'), undefined, q('kind') || 'cd', items, { rest: q('rest') || undefined, codes: q('codes') !== '0', ecc: q('ecc') || undefined }); }
   if (route === 'POST /api/blog/picture') { local(); return blog.addPicture(q('name'), await body(req)); }
   if (route === 'POST /api/asset') return { src: await vault.addAsset(req.headers['content-type'] ?? '', await body(req), q('name')) };
   if (route === 'POST /api/sound') { await vault.addSound(q('id'), Number(q('n')), await body(req), { path: q('path'), at: Number(q('at')), type: req.headers['content-type'] ?? '' }); return {}; }
@@ -214,6 +215,7 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
     case 'GET /api/burn': local(); return burner.state();
     case 'GET /api/burn/media': local(); return burner.media(q('dev'));
     case 'POST /api/disc/room': local(); return disc.room(b.kind, b.items, b.next);
+    case 'POST /api/qr/repo': local(); return repoLook(b.dir, b);
     case 'POST /api/burn/look': local(); return burner.look(b.image);
     case 'POST /api/burn/preview': local(); return burner.preview(b);
     case 'POST /api/burn/start': local(); return burner.start(b);
@@ -315,6 +317,12 @@ const answer = (near: boolean): http.RequestListener => async (req, res) => {
       if (!near && !lan.tools) throw new VaultError(403, 'The book is read on the computer where InkMap runs');
       if (!book.made) throw new VaultError(404, 'The book is not compiled yet');
       res.writeHead(200, { 'content-type': 'application/pdf', 'cache-control': 'no-store' }).end(book.made); return;
+    }
+    if (p === '/qr-repo.zip') {
+      if (!near && !lan.tools) throw new VaultError(403, 'A folder is packed on the computer where InkMap runs');
+      let o: unknown; try { o = JSON.parse(url.searchParams.get('o') ?? '{}'); } catch { o = {}; }
+      const most = Math.min(10000, Math.max(1, Number(url.searchParams.get('max')) || 100)) * 1e6;
+      res.writeHead(200, { 'content-type': 'application/zip', 'cache-control': 'no-store' }).end(await repoZip(url.searchParams.get('dir'), o, most)); return;
     }
     if (p === '/disc-look') {
       if (!near && !lan.tools) throw new VaultError(403, 'A track is read back on the computer where InkMap runs');

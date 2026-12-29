@@ -21,8 +21,9 @@ export const GRADES: Record<Grade, { name: string; dot: number; chunk: number; c
   coarse: { name: 'Coarse', dot: 0.45, chunk: 50 }, medium: { name: 'Medium', dot: 0.3, chunk: 94 }, fine: { name: 'Fine', dot: 0.2, chunk: 110 },
   veryfine: { name: 'Very fine', dot: 0.1, chunk: 110, close: true },
 };
-/** A code is repeated around the disc, so each one carries the middle amount of correction, which leaves more room for the file. */
-const ECC = 'M', QUIET = 3, EDGE = 0.6, HALF = Math.SQRT1_2;
+/** A code is repeated around the disc, so each one carries the middle amount of correction unless more is asked for, which leaves more room for the file. */
+export type Ecc = 'L' | 'M' | 'Q' | 'H';
+const QUIET = 3, EDGE = 0.6, HALF = Math.SQRT1_2;
 export interface Slot { x: number; y: number; /** Turned so that its foot points at the middle of the disc. */ turn: number }
 export interface DiscPlan {
   kind: DiscKind; grade: Grade;
@@ -55,7 +56,7 @@ export function spiral(inner: number, outer: number, size: number, gap = size * 
   }
   return out;
 }
-const versionFor = (text: string) => encode(text, { ecc: ECC, border: 0 }).version;
+const versionFor = (text: string, ecc: Ecc) => encode(text, { ecc, border: 0 }).version;
 
 /** The track of each kind of disc as the ported writers assume it: its sectors, and in how many a picture may begin. */
 export const TRACKS: Record<DiscKind, { sectors: number; inner: number; outer: number; step: number }> = {
@@ -86,19 +87,19 @@ export function rest(kind: DiscKind, next: number, sectors = TRACKS[kind].sector
 }
 
 /** Lay a file out on a disc. Null where even one code has no room. `inner` is the radius from which codes may lie, where files take the inner part of the disc. */
-export function plan(data: Bytes, kind: DiscKind, grade: Grade, inner = 0): Promise<DiscPlan | null> { return planRing(data, kind, grade, Math.max(DISCS[kind].inner, inner), DISCS[kind].outer); }
+export function plan(data: Bytes, kind: DiscKind, grade: Grade, inner = 0, ecc: Ecc = 'M'): Promise<DiscPlan | null> { return planRing(data, kind, grade, Math.max(DISCS[kind].inner, inner), DISCS[kind].outer, ecc); }
 /** Lay a file out on any ring, in millimetres from the middle: for the label side of a disc, which an engraver or a printer reaches from 18 mm outwards. */
-export async function planRing(data: Bytes, kind: DiscKind, grade: Grade, from: number, to: number): Promise<DiscPlan | null> {
+export async function planRing(data: Bytes, kind: DiscKind, grade: Grade, from: number, to: number, ecc: Ecc = 'M'): Promise<DiscPlan | null> {
   const g = GRADES[grade], d = { inner: Math.max(8, from), outer: Math.min(60, to) }, codes = await pack(data, g.chunk);
   // Every code gets the size the fullest one needs, so that they fill their places alike.
-  const version = Math.max(...codes.map(versionFor)), side = 17 + 4 * version + 2 * QUIET, size = side * g.dot, slots = d.outer > d.inner ? spiral(d.inner, d.outer, size) : [];
+  const version = Math.max(...codes.map(c => versionFor(c, ecc))), side = 17 + 4 * version + 2 * QUIET, size = side * g.dot, slots = d.outer > d.inner ? spiral(d.inner, d.outer, size) : [];
   if (!slots.length) return null;
-  const matrices = codes.map(c => encode(c, { ecc: ECC, border: QUIET, minVersion: version, maxVersion: version }).data);
+  const matrices = codes.map(c => encode(c, { ecc, border: QUIET, minVersion: version, maxVersion: version }).data);
   return { kind, grade, codes, side, size, slots, at: slots.map((_, n) => n % codes.length), fits: codes.length <= slots.length, matrices };
 }
 /** How many bytes of packed data a disc holds at a grade, roughly: for telling the writer before they try. */
-export function room(kind: DiscKind, grade: Grade, inner = 0): number {
-  const g = GRADES[grade], d = DISCS[kind], sample = `R2QR|99|99|${'A'.repeat(g.chunk)}`, side = 17 + 4 * versionFor(sample) + 2 * QUIET;
+export function room(kind: DiscKind, grade: Grade, inner = 0, ecc: Ecc = 'M'): number {
+  const g = GRADES[grade], d = DISCS[kind], sample = `R2QR|99|99|${'A'.repeat(g.chunk)}`, side = 17 + 4 * versionFor(sample, ecc) + 2 * QUIET;
   return Math.max(0, Math.floor(spiral(Math.max(d.inner, inner), d.outer, side * g.dot).length * g.chunk * 3 / 4) - 14);
 }
 

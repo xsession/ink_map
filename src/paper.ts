@@ -4,6 +4,7 @@
  * which lets them be scanned in any order.
  */
 import type { Board } from './types.ts';
+import { partsOf, type QrSet } from './qrset.ts';
 
 type Bytes = Uint8Array<ArrayBuffer>;
 /** Base64 letters in one code, as Repo2QR prints them; `LARGE` gives codes that a phone reads from further away. */
@@ -28,10 +29,10 @@ function fromBase64(s: string): Bytes {
   return out;
 }
 
-/** The texts of the codes for a file, in order. */
-export async function pack(data: Bytes, chunk = DENSE): Promise<string[]> {
+/** The texts of the codes for a file, in order. Without `compress` the file goes in as it is, which Repo2QR reads too. */
+export async function pack(data: Bytes, chunk = DENSE, compress = true): Promise<string[]> {
   if (!data.length) throw new Error('There is nothing to put on paper: the file is empty.');
-  const small = await through(data, new CompressionStream('deflate')), algo = small.length < data.length ? ZLIB : NONE, body = algo === ZLIB ? small : data;
+  const small = compress ? await through(data, new CompressionStream('deflate')) : data, algo = small.length < data.length ? ZLIB : NONE, body = algo === ZLIB ? small : data;
   const all = new Uint8Array(HEAD + body.length);
   all.set(MAGIC); all[4] = 1; all[5] = algo; new DataView(all.buffer).setBigUint64(6, BigInt(data.length)); all.set(body, HEAD);
   const text = toBase64(all), n = Math.ceil(text.length / chunk);
@@ -81,7 +82,8 @@ export function ranges(n: number[]): string {
 }
 
 /** A note as one file: plain Markdown while its canvas is empty, so that any program can read what comes back. */
-export function noteFile(path: string, md: string, board: Board): { name: string; data: Bytes } {
+export function noteFile(path: string, md: string, board: Board, parts?: QrSet['note']): { name: string; data: Bytes } {
+  if (parts) ({ md, board } = partsOf(md, board, parts));
   const name = path.split('/').pop()!, enc = new TextEncoder();
   if (!board.items.length) return { name: name + '.md', data: enc.encode(md) };
   return { name: name + '.inkmap.json', data: enc.encode(JSON.stringify({ inkmap: 1, path, md, board: { ...board, ocr: undefined } })) };

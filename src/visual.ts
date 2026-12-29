@@ -1,6 +1,7 @@
 import { h } from './dom.ts';
 import { FRONT } from './links.ts';
 import { load, merge, type Loaded } from './roundtrip.ts';
+import { readVisual } from './visualset.ts';
 
 interface Opts {
   change(md: string): void; upload(f: File): Promise<string>; icons(): string[];
@@ -32,6 +33,7 @@ const SIGNS: [string, RegExp][] = [['ink-link', /\[\[[^[\]\n]+\]\]|(?<=^|\s)#[\p
 export class Visual {
   el: HTMLIFrameElement | null = null;
   private o: Opts; private page: Loaded | null = null; private text = ''; private pending: string | null = null; private timer = 0; private then: (() => void)[] = [];
+  private set = readVisual();
   private id = ''; private known = new Set<string>(); private late = 0; private falls: number[] = []; private dye = 0;
   constructor(o: Opts) { this.o = o; }
   /** Whether this InkMap was built with the editor. */
@@ -49,7 +51,8 @@ export class Visual {
     }
     this.close(); this.text = md; this.id = id; this.known = new Set(langs);
     const el = this.el = h('iframe', { cls: 'visual', title: 'Visual editor', src: '/wysiwyg/index.html' });
-    Object.assign(el, { inkmap: { languages: langs, upload: (f: File) => this.o.upload(f), message: (m: Message) => { if (el === this.el) this.hear(m); } } });
+    this.set = readVisual();
+    Object.assign(el, { inkmap: { set: this.set, languages: langs, upload: (f: File) => this.o.upload(f), message: (m: Message) => { if (el === this.el) this.hear(m); } } });
     this.late = window.setTimeout(() => { if (el === this.el && !this.page) this.o.fail('The visual editor did not start in time, so the page is shown as Markdown. “Visual” tries again.'); }, 20_000);
     into.replaceChildren(el);
   }
@@ -112,7 +115,7 @@ export class Visual {
   /** Colour links to notes, marked text and tags, which are plain text to the editor. Nothing in its page is changed. */
   private tint() {
     const w = this.win as (Win & typeof globalThis) | null, root = w?.document.querySelector('.ck-content');
-    if (!w || !root || !w.CSS.highlights) return;
+    if (!w || !root || !w.CSS.highlights || !this.set.marks) return;
     const found: Record<string, Range[]> = { 'ink-link': [], 'ink-mark': [], 'ink-kind': [] }, walk = w.document.createTreeWalker(root, 4);
     for (let n = walk.nextNode(); n; n = walk.nextNode()) {
       const s = n.nodeValue!; if (!/[[=#]/.test(s) || n.parentElement!.closest('code, pre')) continue;
@@ -162,7 +165,7 @@ export class Visual {
       this.focus();
     });
   }
-  table() { this.ready(ck => { ck.execute('insertTable', { rows: 3, columns: 3 }); this.focus(); }); }
+  table() { this.ready(ck => { ck.execute('insertTable', { rows: this.set.rows, columns: this.set.cols }); this.focus(); }); }
   /** Put a marker at the start of the selected paragraphs; the same again removes it. */
   mark(icon: string) {
     this.ready(ck => ck.model.change(w => {

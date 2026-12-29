@@ -8,7 +8,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { fork } from 'node:child_process';
 import { CD, cueSheet, PLAIN, SECTOR, track, waveHeader, type CdParams } from '../src/cdimage.ts';
-import { CD_GAP, DISCS, draw, GRADES, mixed, plan, rest, TRACKS, type DiscPlan, type Grade } from '../src/disc.ts';
+import { CD_GAP, DISCS, draw, GRADES, mixed, plan, rest, TRACKS, type DiscPlan, type Ecc, type Grade } from '../src/disc.ts';
 import { BD, bdImage } from '../src/bdimage/index.ts';
 import { dvdImage } from '../src/dvdimage/index.ts';
 import { imageSize, writeImage, type Source } from '../src/iso.ts';
@@ -70,13 +70,13 @@ export class DiscWriter {
    * sectors from there on. A small `<name>.disc.json` beside it says for which place it was made. With `o.codes`
    * false no picture is made at all: `<name>.iso` is then the disc of the files and nothing more.
    */
-  async begin(data: Buffer, dir: unknown, name: unknown, grade: unknown, sectors?: number, kind: unknown = 'cd', items?: unknown, o: { rest?: unknown; codes?: boolean } = {}): Promise<DiscJob> {
+  async begin(data: Buffer, dir: unknown, name: unknown, grade: unknown, sectors?: number, kind: unknown = 'cd', items?: unknown, o: { rest?: unknown; codes?: boolean; ecc?: unknown } = {}): Promise<DiscJob> {
     if (this.job.state === 'working') throw new VaultError(409, 'A disc track is being written already');
     const folder = String(dir ?? ''), stem = String(name ?? '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 80) || 'disc';
     if (!path.isAbsolute(folder) || folder.includes('\0')) throw new VaultError(400, 'Choose the folder for the track first');
     if (!(await fs.stat(folder).then(s => s.isDirectory(), () => false))) throw new VaultError(404, 'There is no such folder');
     if (typeof grade !== 'string' || !Object.hasOwn(GRADES, grade)) throw new VaultError(400, 'Unknown size of the codes');
-    const g = grade as Grade;
+    const g = grade as Grade, ecc: Ecc = o.ecc === 'L' || o.ecc === 'Q' || o.ecc === 'H' ? o.ecc : 'M';
     if (!data.length) throw new VaultError(400, 'There is nothing to store');
     if (kind !== 'cd' && kind !== 'dvd' && kind !== 'bd') throw new VaultError(400, 'The disc has to be a CD, a DVD or a Blu-ray');
     const sources = await this.sources(items), all = sectors ?? TRACKS[kind].sectors, m = sources ? mixed(kind, sized(sources) / 2048, all) : null;
@@ -96,7 +96,7 @@ export class DiscWriter {
       if (sources) throw new VaultError(400, 'Onto the rest of a disc InkMap writes the codes only. Take the files away');
       const next = whole(o.rest, all), r = rest(kind, next, all);
       if (r.start >= all) throw new VaultError(413, 'This disc has no room left');
-      const p = await plan(new Uint8Array(data), kind, g, r.inner);
+      const p = await plan(new Uint8Array(data), kind, g, r.inner, ecc);
       if (!p?.fits) throw new VaultError(413, 'On the rest of this disc there is no room for the codes at this size. Take smaller codes');
       const made = kind === 'cd' ? ['.wav', '.toc', '.disc.json'] : ['.iso', '.disc.json'];
       await free(made);
@@ -111,7 +111,7 @@ export class DiscWriter {
       return this.job;
     }
     if (m && m.start >= all) throw new VaultError(413, `These files do not fit on a ${DISCS[kind].name}`);
-    const p = await plan(new Uint8Array(data), kind, g, m?.inner);
+    const p = await plan(new Uint8Array(data), kind, g, m?.inner, ecc);
     if (!p?.fits) throw new VaultError(413, m ? 'Beside these files there is no room for the codes at this size. Take fewer files, or smaller codes' : 'This does not fit on the disc at this size of the codes');
     const made = kind === 'cd' ? (m ? ['.iso', '.wav', '.cue', '.toc'] : ['.wav', '.cue']) : ['.iso'];
     await free(made);

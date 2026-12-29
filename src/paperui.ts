@@ -4,29 +4,32 @@ import wasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { api } from './api.ts';
 import { DISCS, draw, GRADES, plan, planRing, readDisc, room, svg, toRGBA, type DiscKind, type DiscPlan, type Grade, type Picture } from './disc.ts';
 import { canWrite } from './burnplan.ts';
+import { ECCS, isOwn, readQr, type Ecc } from './qrset.ts';
 import { h } from './dom.ts';
 import { DENSE, LARGE, pack, Pieces, ranges, restored, ZpaqError, type Restored } from './paper.ts';
 import { browse, modal } from './settings.ts';
 
 type Bytes = Uint8Array<ArrayBuffer>;
 const MM = 72 / 25.4, A4 = [595.28, 841.89] as const;
-/** Codes across and down one sheet. The dense sheet is Repo2QR's own. */
-const GRID = { dense: [3, 4], large: [2, 3] } as const;
-type Size = keyof typeof GRID;
-const perSheet = (s: Size) => GRID[s][0] * GRID[s][1];
+/** How a sheet is laid out, and how its codes are made. */
+export interface Layout { cols: number; rows: number; ecc: Ecc; quiet: number; labels: boolean }
+/** The dense sheet is Repo2QR's own; `own` is what was set under “QR copies”. */
+type Size = 'dense' | 'large' | 'own';
+const LAYOUT: Record<'dense' | 'large', Layout> = { dense: { cols: 3, rows: 4, ecc: 'H', quiet: 4, labels: true }, large: { cols: 2, rows: 3, ecc: 'H', quiet: 4, labels: true } };
 /** The standard PDF fonts have no ő or ű, and a label needs none. */
 const ascii = (s: string) => s.normalize('NFD').replace(/[^\x20-\x7e]/g, '');
 
 /** One black path for a code, in units of one module. */
-function codePath(text: string): { d: string; size: number } {
-  const q = encode(text, { ecc: 'H', border: 4 }), out: string[] = [];
+function codePath(text: string, l: Layout): { d: string; size: number } {
+  const q = encode(text, { ecc: l.ecc, border: l.quiet }), out: string[] = [];
   q.data.forEach((row, y) => { for (let x = 0; x < row.length; x++) { if (!row[x]) continue; let e = x; while (row[e + 1]) e++; out.push(`M${x} ${y}h${e - x + 1}v1h${x - e - 1}z`); x = e; } });
   return { d: out.join(''), size: q.size };
 }
-export async function sheets(name: string, codes: string[], size: Size): Promise<Blob> {
+export async function sheets(name: string, codes: string[], l: Layout | 'dense' | 'large'): Promise<Blob> {
+  if (typeof l === 'string') l = LAYOUT[l];
   const { PDFDocument, StandardFonts, rgb } = await import('@cantoo/pdf-lib');
   const doc = await PDFDocument.create(), bold = await doc.embedFont(StandardFonts.HelveticaBold), font = await doc.embedFont(StandardFonts.Helvetica);
-  const [cols, rows] = GRID[size], [pw, ph] = A4, mx = 12 * MM, my = 14 * MM, head = 14 * MM, foot = 12 * MM;
+  const { cols, rows } = l, [pw, ph] = A4, mx = 12 * MM, my = 14 * MM, head = 14 * MM, foot = 12 * MM;
   const cw = (pw - 2 * mx) / cols, ch = (ph - 2 * my - head - foot) / rows, side = Math.min(cw, ch) * 0.78, total = codes.length, count = Math.ceil(total / (cols * rows)), black = rgb(0, 0, 0);
   const right = (page: ReturnType<typeof doc.addPage>, text: string, y: number) => page.drawText(text, { x: pw - mx - font.widthOfTextAtSize(text, 9), y, size: 9, font });
   doc.setTitle(ascii(name)); doc.setCreator('InkMap');
@@ -35,13 +38,13 @@ export async function sheets(name: string, codes: string[], size: Size): Promise
     const at = i % (cols * rows);
     if (!at) {
       if (i) page = doc.addPage([pw, ph]);
-      page.drawText('Repo2QR archive', { x: mx, y: ph - my - 10, size: 12, font: bold }); right(page, `Page ${i / (cols * rows) + 1}/${count}`, ph - my - 10);
-      page.drawText(`File: ${ascii(name).slice(0, 80)}`, { x: mx, y: ph - my - 24, size: 9, font }); right(page, `Slices: ${total}`, ph - my - 24);
-      page.drawText('Made with InkMap. Scan the codes in any order with InkMap or Repo2QR; each one holds its number and the total.', { x: mx, y: my - 6, size: 8, font });
+      if (l.labels) { page.drawText('Repo2QR archive', { x: mx, y: ph - my - 10, size: 12, font: bold }); right(page, `Page ${i / (cols * rows) + 1}/${count}`, ph - my - 10);
+      page.drawText(`File: ${ascii(name).slice(0, 80)}`, { x: mx, y: ph - my - 24, size: 9, font }); right(page, `Slices: ${total}`, ph - my - 24); }
+      if (l.labels) page.drawText('Made with InkMap. Scan the codes in any order with InkMap or Repo2QR; each one holds its number and the total.', { x: mx, y: my - 6, size: 8, font });
     }
-    const x = mx + (at % cols) * cw + (cw - side) / 2, top = ph - my - head - Math.floor(at / cols) * ch - ch * 0.1, { d, size: n } = codePath(code), label = `${i + 1}/${total}`;
+    const x = mx + (at % cols) * cw + (cw - side) / 2, top = ph - my - head - Math.floor(at / cols) * ch - ch * 0.1, { d, size: n } = codePath(code, l), label = `${i + 1}/${total}`;
     page.drawSvgPath(d, { x, y: top, scale: side / n, color: black, borderWidth: 0 });
-    page.drawText(label, { x: x + side / 2 - bold.widthOfTextAtSize(label, 12) / 2, y: top - side - 14, size: 12, font: bold });
+    if (l.labels) page.drawText(label, { x: x + side / 2 - bold.widthOfTextAtSize(label, 12) / 2, y: top - side - 14, size: 12, font: bold });
   });
   return new Blob([await doc.save() as Bytes], { type: 'application/pdf' });
 }
@@ -50,17 +53,19 @@ export async function sheets(name: string, codes: string[], size: Size): Promise
 export function paperDialog(name: string, data: Bytes, save: (pdf: Blob, name: string) => void, note = ''): Promise<void> {
   return modal('Paper copy as QR codes', close => {
     const status = h('p', { cls: 'muted' }, 'Counting…'), error = h('p', { cls: 'error' }), go = h('button', { type: 'button', cls: 'primary', disabled: true }, 'Save the sheets as PDF');
-    let size: Size = 'dense', sets: Record<Size, string[]> | undefined;
+    const set = readQr(), mine: Layout = { cols: set.cols, rows: set.rows, ecc: set.ecc, quiet: set.quiet, labels: set.labels }, layout = (s: Size) => (s === 'own' ? mine : LAYOUT[s]), perSheet = (s: Size) => layout(s).cols * layout(s).rows;
+    let size: Size = isOwn(set) ? 'own' : 'dense', sets: Record<Size, string[]> | undefined;
+    if (data.length > set.maxMb * 1e6) return [h('p', { cls: 'error' }, `${name} has ${(data.length / 1e6).toFixed(1)} MB, more than the ${set.maxMb} MB set as the largest file for QR copies (Settings, QR copies).`), h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Close'))];
     const show = () => { if (!sets) return; const n = sets[size].length, s = Math.ceil(n / perSheet(size)); status.textContent = `${n} ${n === 1 ? 'code' : 'codes'} on ${s} ${s === 1 ? 'sheet' : 'sheets'} of A4, for ${data.length.toLocaleString()} bytes.${s > 20 ? ' That is a lot of paper: ink and pictures take much more room than text.' : ''}`; };
     const pick = (v: Size, label: string, hint: string) => h('label', { cls: 'paper-size' }, h('input', { type: 'radio', name: 'paper-size', checked: v === size, onchange: () => { size = v; show(); } }), h('span', {}, h('b', {}, label), h('small', { cls: 'muted' }, hint)));
-    void Promise.all([pack(data, DENSE), pack(data, LARGE)]).then(([dense, large]) => { sets = { dense, large }; go.disabled = false; show(); }, e => { status.textContent = ''; error.textContent = e instanceof Error ? e.message : String(e); });
+    void Promise.all([pack(data, DENSE), pack(data, LARGE), pack(data, set.chunk, set.compress)]).then(([dense, large, own]) => { sets = { dense, large, own }; go.disabled = false; show(); }, e => { status.textContent = ''; error.textContent = e instanceof Error ? e.message : String(e); });
     go.onclick = async () => {
       go.disabled = true; go.textContent = 'Drawing the codes…';
-      try { save(await sheets(name, sets![size], size), `${name.replace(/\.[^.]+$/, '')} QR.pdf`); close(); } catch (e) { error.textContent = e instanceof Error ? e.message : String(e); go.disabled = false; go.textContent = 'Save the sheets as PDF'; }
+      try { save(await sheets(name, sets![size], layout(size)), `${name.replace(/\.[^.]+$/, '')} QR.pdf`); close(); } catch (e) { error.textContent = e instanceof Error ? e.message : String(e); go.disabled = false; go.textContent = 'Save the sheets as PDF'; }
     };
     return [h('p', {}, h('b', {}, name), ' is packed and printed as QR codes. Scanned again, in any order, the codes give the file back, here with “Restore from QR pages” or with Repo2QR and its Android app.'),
       note && h('p', { cls: 'muted' }, note),
-      h('div', { cls: 'paper-sizes' }, pick('dense', 'Dense', '12 codes a sheet, as Repo2QR prints them. Needs a good print and a scanner or a steady camera.'), pick('large', 'Large', '6 codes a sheet. More paper, read more easily by a phone.')),
+      h('div', { cls: 'paper-sizes' }, pick('dense', 'Dense', '12 codes a sheet, as Repo2QR prints them. Needs a good print and a scanner or a steady camera.'), pick('large', 'Large', '6 codes a sheet. More paper, read more easily by a phone.'), pick('own', 'As set', `${set.cols * set.rows} codes a sheet, ${set.chunk} letters a code, ${ECCS.find(e => e[0] === set.ecc)![1].toLowerCase()} error correction${set.compress ? '' : ', not packed'}. Change it in Settings, QR copies.`)),
       status, error, h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Cancel'), go)];
   });
 }
@@ -176,6 +181,7 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
   let watch = 0;
   return modal('Disc copy as QR codes', close => {
     let kind: DiscKind = 'cd', grade: Grade = 'medium', now: DiscPlan | null = null, run = 0;
+    const ecc = readQr().discEcc;
     const view = h('canvas', { cls: 'disc-view', width: 520, height: 520, role: 'img', 'aria-label': 'The codes on the disc' }), status = h('p', { cls: 'muted' }), error = h('p', { cls: 'error' }), progress = h('progress', { max: 1, value: 0, hidden: true });
     const savePic = h('button', { type: 'button', disabled: true }, 'Save the picture'), make = h('button', { type: 'button', cls: 'primary', disabled: true }, 'Write the CD track…'), stop = h('button', { type: 'button', hidden: true, onclick: () => void api.discStop() }, 'Stop');
     const stem = name.replace(/\.[^.]+$/, '');
@@ -232,7 +238,7 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
       const from = h('input', { type: 'number', min: 8, max: 58, step: 0.5, value: String(DISCS[kind].inner), 'aria-label': 'From, in millimetres from the middle' }), to = h('input', { type: 'number', min: 12, max: 60, step: 0.5, value: String(DISCS[kind].outer), 'aria-label': 'To, in millimetres from the middle' });
       const mirror = h('input', { type: 'checkbox' }), outline = h('input', { type: 'checkbox', checked: true }), says = h('p', { cls: 'muted' }), go = h('button', { type: 'button', cls: 'primary', disabled: true }, 'Save the drawing as SVG');
       let p: DiscPlan | null = null, turn = 0;
-      const lay = async () => { const id = ++turn, q = await planRing(data, kind, grade, Number(from.value) || 0, Number(to.value) || 0); if (id !== turn) return; p = q?.fits ? q : null; go.disabled = !p; says.textContent = !q ? 'Codes of this size have no room on this ring.' : q.fits ? `${q.codes.length} ${q.codes.length === 1 ? 'code' : 'codes'} of ${q.size.toFixed(1)} mm in ${q.slots.length} places, with squares of ${GRADES[grade].dot} mm.` : `This needs ${q.codes.length} codes and the ring has ${q.slots.length} places. Widen the ring, or choose smaller codes.`; };
+      const lay = async () => { const id = ++turn, q = await planRing(data, kind, grade, Number(from.value) || 0, Number(to.value) || 0, ecc); if (id !== turn) return; p = q?.fits ? q : null; go.disabled = !p; says.textContent = !q ? 'Codes of this size have no room on this ring.' : q.fits ? `${q.codes.length} ${q.codes.length === 1 ? 'code' : 'codes'} of ${q.size.toFixed(1)} mm in ${q.slots.length} places, with squares of ${GRADES[grade].dot} mm.` : `This needs ${q.codes.length} codes and the ring has ${q.slots.length} places. Widen the ring, or choose smaller codes.`; };
       from.oninput = to.oninput = () => void lay(); void lay();
       go.onclick = () => { if (!p) return; save(new Blob([svg(p, { mirror: mirror.checked, outline: outline.checked })], { type: 'image/svg+xml' }), `${stem} disc.svg`); shut(); };
       return [h('p', {}, 'A disc that is full, closed or pressed cannot be written by a drive any more. Its sides can still be engraved or printed: this gives the codes as a drawing of 120 mm with true sizes, in the size chosen in the dialog behind.'),
@@ -247,7 +253,7 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
       useRest.textContent = onto ? 'Do not use the rest of a disc' : 'Use the rest of the disc in the drive'; engrave.disabled = false;
       if (items.length || onto) try { space = await api.discRoom(kind, items, onto?.next); } catch (e) { if (id !== run) return; view.getContext('2d')!.clearRect(0, 0, 520, 520); now = null; status.textContent = ''; error.textContent = (e as Error).message; return; }
       if (id !== run) return;
-      const p = await plan(data, kind, grade, space?.inner); if (id !== run) return;
+      const p = await plan(data, kind, grade, space?.inner, ecc); if (id !== run) return;
       now = p?.fits ? p : null;
       const g = view.getContext('2d')!, c = 260, mm = 520 / 124;
       g.clearRect(0, 0, 520, 520);
@@ -262,7 +268,7 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
         const fits = items.length > 0 && !!space && space.inner < DISCS[kind].outer; status.textContent = !items.length ? 'Without the codes there is nothing to write yet: add files.' : fits ? `Only the files (${space!.files.toLocaleString()}, ${size(space!.bytes)}) are written, as a disc any computer reads. No codes are drawn.` : `These files do not fit on a ${DISCS[kind].name}.`;
         savePic.disabled = true; make.disabled = !fits || !near; make.textContent = 'Write the image of the files…'; return; }
       status.textContent = !p ? (space ? `Beside the files (${size(space.bytes)}) these codes have no room on the ${DISCS[kind].name}. Take fewer files, or smaller codes.` : 'These codes are too large for the disc.') : p.fits ? `${p.codes.length} ${p.codes.length === 1 ? 'code' : 'codes'} of ${p.size.toFixed(1)} mm, repeated over ${p.slots.length} places along the spiral, so each is there ${Math.floor(p.slots.length / p.codes.length)} times or more.${taken}`
-        : `This needs ${p.codes.length} codes and the ${DISCS[kind].name} has ${p.slots.length} places at this size (about ${kB(room(kind, grade, space?.inner))} after packing). Choose smaller codes, or store less.${taken}`;
+        : `This needs ${p.codes.length} codes and the ${DISCS[kind].name} has ${p.slots.length} places at this size (about ${kB(room(kind, grade, space?.inner, ecc))} after packing). Choose smaller codes, or store less.${taken}`;
       savePic.disabled = !now; make.disabled = !now || !near; make.textContent = kind === 'dvd' ? 'Write the DVD image…' : kind === 'bd' ? 'Write the Blu-ray image…' : 'Write the CD track…';
       make.title = !near ? 'It is written on the computer where InkMap runs.' : '';
     };
@@ -290,14 +296,14 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
       const dir = await browse({ title: kind === 'dvd' ? 'Folder for the DVD image' : kind === 'bd' ? 'Folder for the Blu-ray image' : 'Folder for the CD track', start: localStorage.getItem('inkmap.disc.dir') ?? '', about: kind === 'dvd' ? 'The image of a whole DVD is a file of 4.7 GB and takes some minutes to write.' : kind === 'bd' ? 'The image of a whole Blu-ray disc is a file of 25 GB and takes about twenty minutes to write. Make sure the folder has that much room.' : 'The track of a whole CD is a WAV file of 846 MB, with a small .cue file beside it.' });
       if (dir === null) return;
       localStorage.setItem('inkmap.disc.dir', dir); error.textContent = '';
-      try { await api.discBegin(new Blob([data]), dir, stem, grade, kind, items, { rest: onto?.next, codes }); make.disabled = savePic.disabled = true; stop.hidden = false; follow(); } catch (e) { error.textContent = (e as Error).message; }
+      try { await api.discBegin(new Blob([data]), dir, stem, grade, kind, items, { rest: onto?.next, codes, ecc }); make.disabled = savePic.disabled = true; stop.hidden = false; follow(); } catch (e) { error.textContent = (e as Error).message; }
     };
     void show();
     void api.discJob().then(j => { if (j.state === 'working') { make.disabled = true; stop.hidden = false; follow(); } }, () => {});
     return [h('p', {}, h('b', {}, name), ' is packed into QR codes that lie along a spiral on the data side of a disc. Burnt as a picture, they can be photographed and read back with “Restore from QR pages”.'), note && h('p', { cls: 'muted' }, note),
       h('div', { cls: 'disc-pick' }, view, h('div', {},
         pick<DiscKind>('disc-kind', (Object.keys(DISCS) as DiscKind[]).map(k => [k, DISCS[k].name, `${DISCS[k].inner}–${DISCS[k].outer} mm from the middle`]), () => kind, v => { kind = v; }),
-        pick<Grade>('disc-grade', (Object.keys(GRADES) as Grade[]).map(k => [k, GRADES[k].name, `Squares of ${GRADES[k].dot} mm; holds about ${kB(room(kind, k))} after packing${GRADES[k].close ? '. Too small for a photograph by hand: read it from the disc in a drive, or from a scan' : ''}`]), () => grade, v => { grade = v; }))),
+        pick<Grade>('disc-grade', (Object.keys(GRADES) as Grade[]).map(k => [k, GRADES[k].name, `Squares of ${GRADES[k].dot} mm; holds about ${kB(room(kind, k, 0, ecc))} after packing${GRADES[k].close ? '. Too small for a photograph by hand: read it from the disc in a drive, or from a scan' : ''}`]), () => grade, v => { grade = v; }))),
       near && h('div', { cls: 'disc-with' }, h('span', { cls: 'muted' }, 'Files on the disc too:'), chosen, add(true), add(false), h('label', { cls: 'check', title: 'Without the tick only the files are written, as a plain disc of files' }, withCodes, ' Draw the codes')),
       h('div', { cls: 'disc-with' }, near && useRest, near && restNote, engrave),
       status, progress, error, h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Close'), stop, check, savePic, make)];

@@ -1,3 +1,5 @@
+import { cleanQr } from './qrset.ts';
+import { cleanVisual } from './visualset.ts';
 import { DAYS_AS, STARTS } from './dates.ts';
 import { cleanName, FONTS, SIZES, WIDTHS } from './fonts.ts';
 import { ACTIONS, allowed } from './keys.ts';
@@ -28,7 +30,7 @@ const LIST: [string, string, Check][] = [
   ['theme', 'Theme', one('light', 'dark')], ['look', 'Dense style', one('plain', 'dense')], ['font.ui', 'Font of the interface', font], ['font.read', 'Font of the notes', font],
   ['size', 'Text size', one(...SIZES.map(String))], ['width', 'Line width', one(...Object.keys(WIDTHS))],
   ['date', 'Dates', one(...DAYS_AS)], ['clock', 'Time of day', one('24', '12')], ['week', 'First day of the week', one(...STARTS)], ['spell', 'Spell check in a browser', flag], ['langs', 'Languages you write in', langs],
-  ['visual', 'Visual editor', flag], ['want.calm', 'Short sidebar', flag], ['want.was', 'When a note was last open', flag], ['want.dim', 'Dimmed paragraphs', flag], ['tabmax', 'Tabs that stay open', one('0', '1', '3', '4', '6', '8', '10')],
+  ['visual', 'Visual editor', flag], ['visual.set', 'Writing in the visual editor', json(o => cleanVisual(o))], ['qr', 'QR copies', json(o => cleanQr(o))], ['want.calm', 'Short sidebar', flag], ['want.was', 'When a note was last open', flag], ['want.dim', 'Dimmed paragraphs', flag], ['tabmax', 'Tabs that stay open', one('0', '1', '3', '4', '6', '8', '10')],
   ['read', 'Reading handwriting', flag], ['paper', 'Paper of new notes', one('dots', 'grid', 'lines', 'plain')], ['tools', 'Pens and tools', tools], ['keys', 'Shortcuts', shortcuts],
 ];
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
