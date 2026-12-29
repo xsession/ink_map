@@ -190,8 +190,8 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
       g.save(); g.globalCompositeOperation = 'destination-out'; g.beginPath(); g.arc(c, c, 7.5 * mm, 0, 7); g.fill(); g.restore();
       status.textContent = !p ? 'These codes are too large for the disc.' : p.fits ? `${p.codes.length} ${p.codes.length === 1 ? 'code' : 'codes'} of ${p.size.toFixed(1)} mm, repeated over ${p.slots.length} places along the spiral, so each is there ${Math.floor(p.slots.length / p.codes.length)} times or more.`
         : `This needs ${p.codes.length} codes and the ${DISCS[kind].name} has ${p.slots.length} places at this size (about ${kB(room(kind, grade))} after packing). Choose smaller codes, or store less.`;
-      savePic.disabled = !now; make.disabled = !now || kind !== 'cd' || !near;
-      make.title = kind !== 'cd' ? 'InkMap writes the track for a CD. For a DVD or Blu-ray, save the picture and open it in Disc Image Studio.' : !near ? 'The track is written on the computer where InkMap runs.' : '';
+      savePic.disabled = !now; make.disabled = !now || kind === 'bd' || !near; make.textContent = kind === 'dvd' ? 'Write the DVD image…' : 'Write the CD track…';
+      make.title = kind === 'bd' ? 'InkMap writes the data for a CD or a DVD. For a Blu-ray, save the picture and open it in Disc Image Studio.' : !near ? 'It is written on the computer where InkMap runs.' : '';
     };
     const pick = <T extends string>(group: string, all: [T, string, string][], get: () => T, set: (v: T) => void) => h('div', { cls: 'paper-sizes' }, ...all.map(([v, label, hint]) => h('label', { cls: 'paper-size' }, h('input', { type: 'radio', name: group, checked: v === get(), onchange: () => { set(v); void show(); } }), h('span', {}, h('b', {}, label), h('small', { cls: 'muted' }, hint)))));
     savePic.onclick = () => {
@@ -202,16 +202,17 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
     const follow = () => { watch = window.setInterval(async () => {
       const j = await api.discJob().catch(() => null); if (!j) return;
       progress.hidden = false; progress.max = j.of || 1; progress.value = j.done;
-      if (j.state === 'working') { status.textContent = `Writing the track: ${Math.round(100 * j.done / (j.of || 1))} %`; return; }
+      if (j.state === 'working') { status.textContent = `Writing: ${Math.round(100 * j.done / (j.of || 1))} %`; return; }
       clearInterval(watch); stop.hidden = true; make.disabled = savePic.disabled = false;
-      if (j.state === 'done') { status.textContent = `Written: ${j.wav} and its .cue file. Burn the .cue as an audio CD, at a low speed, on a CD-R; the codes show on the data side.`; if (j.cue && burn) { const cue = j.cue; status.append(' ', h('button', { type: 'button', cls: 'txt', onclick: () => { close(); burn(cue); } }, 'Open it in the disc writer')); } }
+      if (j.state === 'done' && !j.cue) status.textContent = `Written: ${j.wav}. Burn it as an image onto a DVD-R or DVD+R, in the disc writer under “Burn an image”; the codes show on the data side. It holds no files: a computer will show the disc as unreadable, which is as it should be.`;
+      else if (j.state === 'done') { status.textContent = `Written: ${j.wav} and its .cue file. Burn the .cue as an audio CD, at a low speed, on a CD-R; the codes show on the data side.`; if (j.cue && burn) { const cue = j.cue; status.append(' ', h('button', { type: 'button', cls: 'txt', onclick: () => { close(); burn(cue); } }, 'Open it in the disc writer')); } }
       else { progress.hidden = true; error.textContent = j.error ?? 'The track could not be written.'; }
     }, 700); };
     make.onclick = async () => {
-      const dir = await browse({ title: 'Folder for the CD track', start: localStorage.getItem('inkmap.disc.dir') ?? '', about: 'The track of a whole CD is a WAV file of 846 MB, with a small .cue file beside it.' });
+      const dir = await browse({ title: kind === 'dvd' ? 'Folder for the DVD image' : 'Folder for the CD track', start: localStorage.getItem('inkmap.disc.dir') ?? '', about: kind === 'dvd' ? 'The image of a whole DVD is a file of 4.7 GB and takes some minutes to write.' : 'The track of a whole CD is a WAV file of 846 MB, with a small .cue file beside it.' });
       if (dir === null) return;
       localStorage.setItem('inkmap.disc.dir', dir); error.textContent = '';
-      try { await api.discBegin(new Blob([data]), dir, stem, grade); make.disabled = savePic.disabled = true; stop.hidden = false; follow(); } catch (e) { error.textContent = (e as Error).message; }
+      try { await api.discBegin(new Blob([data]), dir, stem, grade, kind); make.disabled = savePic.disabled = true; stop.hidden = false; follow(); } catch (e) { error.textContent = (e as Error).message; }
     };
     void show();
     void api.discJob().then(j => { if (j.state === 'working') { make.disabled = true; stop.hidden = false; follow(); } }, () => {});

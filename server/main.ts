@@ -118,7 +118,7 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
   // Asking whether the vault is open must not keep it open, nor must work done while nobody is there.
   if (route !== 'GET /api/status' && !req.headers['x-inkmap-background']) idle.touch();
   if (route === 'POST /api/pdftext') { await vault.addPdfText(q('src'), (await body(req)).toString('utf8')); return {}; }
-  if (route === 'POST /api/disc/track') { local(); return disc.begin(await body(req), q('dir'), q('name'), q('grade')); }
+  if (route === 'POST /api/disc/track') { local(); return disc.begin(await body(req), q('dir'), q('name'), q('grade'), undefined, q('kind') || 'cd'); }
   if (route === 'POST /api/blog/picture') { local(); return blog.addPicture(q('name'), await body(req)); }
   if (route === 'POST /api/asset') return { src: await vault.addAsset(req.headers['content-type'] ?? '', await body(req), q('name')) };
   if (route === 'POST /api/sound') { await vault.addSound(q('id'), Number(q('n')), await body(req), { path: q('path'), at: Number(q('at')), type: req.headers['content-type'] ?? '' }); return {}; }

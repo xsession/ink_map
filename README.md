@@ -311,7 +311,10 @@ does the same for any small file.
 - **For a CD**, *Write the CD track…* makes a WAV file of 846 MB with a `.cue` file beside it, in about a minute. Burnt as an audio
   CD on a CD-R, the sound is the picture: the codes show on the data side. This part is the CD path of
   [Disc Image Studio](https://github.com/JiaFeiMiao-K-Cat/DiscImageStudio), carried over to TypeScript.
-- **For a DVD or Blu-ray**, *Save the picture* gives a PNG of 4000 points for Disc Image Studio itself, which knows those discs.
+- **For a DVD**, *Write the DVD image…* makes the plain data of a whole disc: a file of 4.7 GB, in some minutes. Burnt as an
+  image onto a DVD-R or DVD+R, its texture is the picture. It holds no files, so a computer shows the disc as unreadable, which
+  is as it should be. This part is the DVD path of Disc Image Studio (`src/dvdimage/`), carried over to TypeScript.
+- **For a Blu-ray**, *Save the picture* gives a PNG of 4000 points for Disc Image Studio itself.
 - **Reading back:** photograph the disc from straight above and give the photograph to *Import → Restore from QR pages…*. A burnt
   picture is faint under the shine of the disc, so InkMap compares every point with its surroundings before it looks for codes,
   and accepts codes that show light on dark.
@@ -505,8 +508,11 @@ handwriting model are in `~/.local/share/inkmap`.
   searched, trashed, restored and kept across a reload. It has not been run on a phone yet. It is a debug build, signed with
   a debug key: fine for your own phone, not for a store.
 - An image holds no file of 4 GiB or more, and no names longer than 103 letters.
-- Of Disc Image Studio only the CD audio path with two tones and an even track pitch is carried over: no DVD, no Blu-ray, no
-  burning, no calibration from photographs, no dithering or colour.
+- Of Disc Image Studio the CD audio path (two and four tones, dithering) and the DVD path that its own window uses (the fast
+  whole-disc writer, with even and fitted track pitch, and the read-back simulation) are carried over. Not carried over: Blu-ray,
+  its Windows burner, calibration from photographs, colour, the search solvers for single blocks and the DVD images with files
+  on them. The DVD port passes the self-tests of the original with their expected values; neither port was compared byte for
+  byte with the original's output, since .NET is not installed here.
 - Of Katalog the catalogs, search, duplicates, differences, exploring, statistics, devices and tags are carried over. Its
   history of searches is replaced by InkMap's own short list, and media metadata (length of films, size of pictures) is not read.
 - The blog and the book are written on the computer where InkMap runs, not from a paired phone. The first compile of a long book
@@ -540,10 +546,10 @@ Built without the submodule, it contains neither.
 QR codes are read with [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) (MIT; ZXing-C++ is Apache-2.0) and drawn with uqr (MIT). Books are compiled with
 [typst.ts](https://github.com/Myriad-Dreamin/typst.ts) (Apache-2.0), which contains Typst (Apache-2.0).
 
-Three files are ports of programs under the GNU General Public License and keep it: `src/cdimage.ts` from Disc Image Studio
-(GPL-3.0-or-later, with a delay table from CDImage by arduinocelentano), and `src/katalog.ts` and `server/katalog.ts` from Katalog
-(GPL-2.0-or-later). InkMap as a whole, which contains them, may therefore only be passed on under the terms of the GPL, version 3;
-its text is in `LICENSES/GPL-3.0.txt`. The other files stay under MIT, and InkMap without these three files and the views that
+Some files are ports of programs under the GNU General Public License and keep it: `src/cdimage.ts` and `src/dvdimage/` from
+Disc Image Studio (GPL-3.0-or-later, with a delay table from CDImage by arduinocelentano), and `src/katalog.ts` and
+`server/katalog.ts` from Katalog (GPL-2.0-or-later). InkMap as a whole, which contains them, may therefore only be passed on under the terms of the GPL, version 3;
+its text is in `LICENSES/GPL-3.0.txt`. The other files stay under MIT, and InkMap without these files and the views that
 use them is under MIT alone.
 
 The icons are from [Lucide](https://lucide.dev) (ISC licence); `scripts/icons.mjs` copies the ones InkMap uses into `src/icons.ts`.
