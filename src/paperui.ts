@@ -184,7 +184,7 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
     check.onclick = async () => {
       check.disabled = true; error.textContent = ''; const said = status.textContent; status.textContent = 'Reading the file back. A whole disc takes a minute or more…';
       try {
-        const grey = await api.discLook(written, kind), px = Math.round(Math.sqrt(grey.length)), pic = { data: toRGBA(grey), width: px, height: px };
+        const grey = await api.discLook(written, kind, grade), px = Math.round(Math.sqrt(grey.length)), pic = { data: toRGBA(grey), width: px, height: px };
         const tmp = h('canvas', { width: px, height: px }); tmp.getContext('2d')!.putImageData(new ImageData(pic.data, px, px), 0, 0);
         const g = view.getContext('2d')!; g.clearRect(0, 0, 520, 520); g.imageSmoothingQuality = 'high'; g.drawImage(tmp, 0, 0, 520, 520);
         status.textContent = 'Looking for the codes in what was read back…';
@@ -255,7 +255,7 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
     return [h('p', {}, h('b', {}, name), ' is packed into QR codes that lie along a spiral on the data side of a disc. Burnt as a picture, they can be photographed and read back with “Restore from QR pages”.'), note && h('p', { cls: 'muted' }, note),
       h('div', { cls: 'disc-pick' }, view, h('div', {},
         pick<DiscKind>('disc-kind', (Object.keys(DISCS) as DiscKind[]).map(k => [k, DISCS[k].name, `${DISCS[k].inner}–${DISCS[k].outer} mm from the middle`]), () => kind, v => { kind = v; }),
-        pick<Grade>('disc-grade', (Object.keys(GRADES) as Grade[]).map(k => [k, GRADES[k].name, `Squares of ${GRADES[k].dot} mm; holds about ${kB(room(kind, k))} after packing`]), () => grade, v => { grade = v; }))),
+        pick<Grade>('disc-grade', (Object.keys(GRADES) as Grade[]).map(k => [k, GRADES[k].name, `Squares of ${GRADES[k].dot} mm; holds about ${kB(room(kind, k))} after packing${GRADES[k].close ? '. Too small for a photograph by hand: read it from the disc in a drive, or from a scan' : ''}`]), () => grade, v => { grade = v; }))),
       near && h('div', { cls: 'disc-with' }, h('span', { cls: 'muted' }, 'Files on the disc too:'), chosen, add(true), add(false)),
       status, progress, error, h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Close'), stop, check, savePic, make)];
   }, true).finally(() => clearInterval(watch));

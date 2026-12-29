@@ -12,10 +12,14 @@ export type DiscKind = 'cd' | 'dvd' | 'bd';
 export const DISCS: Record<DiscKind, { name: string; inner: number; outer: number }> = {
   cd: { name: 'CD', inner: 24.5, outer: 57.5 }, dvd: { name: 'DVD', inner: 24, outer: 58 }, bd: { name: 'Blu-ray', inner: 24, outer: 58 },
 };
-export type Grade = 'coarse' | 'medium' | 'fine';
-/** How large one square of a code is, and how many Base64 letters a code holds. Coarse is read most easily and holds least. */
-export const GRADES: Record<Grade, { name: string; dot: number; chunk: number }> = {
+export type Grade = 'coarse' | 'medium' | 'fine' | 'veryfine';
+/**
+ * How large one square of a code is, and how many Base64 letters a code holds. Coarse is read most easily and holds least.
+ * `close` marks a size too small for a photograph by hand: it is read from the disc's own bytes, or from a scan.
+ */
+export const GRADES: Record<Grade, { name: string; dot: number; chunk: number; close?: true }> = {
   coarse: { name: 'Coarse', dot: 0.45, chunk: 50 }, medium: { name: 'Medium', dot: 0.3, chunk: 94 }, fine: { name: 'Fine', dot: 0.2, chunk: 110 },
+  veryfine: { name: 'Very fine', dot: 0.1, chunk: 110, close: true },
 };
 /** A code is repeated around the disc, so each one carries the middle amount of correction, which leaves more room for the file. */
 const ECC = 'M', QUIET = 3, EDGE = 0.6, HALF = Math.SQRT1_2;
@@ -143,7 +147,8 @@ export function crop(p: Picture, x: number, y: number, w: number, h: number, tim
 }
 /**
  * Read the codes on a photograph of a disc. `read` finds QR codes in one picture. The photograph is tried as it
- * is, then with faint codes made plain, then in overlapping quarters, and `enough` stops the work early.
+ * is, then with faint codes made plain, then in overlapping quarters, a large one also in small tiles, and `enough`
+ * stops the work early.
  */
 export async function readDisc(p: Picture, read: (p: Picture) => Promise<string[]>, enough: (found: Set<string>) => boolean = () => false): Promise<string[]> {
   const found = new Set<string>(), take = async (q: Picture) => { for (const t of await read(q).catch(() => [])) found.add(t); return enough(found); };
@@ -153,6 +158,9 @@ export async function readDisc(p: Picture, read: (p: Picture) => Promise<string[
   // A finer comparison finds small codes that the first one smeared.
   if (await take(enhance(p, Math.max(7, Math.round(Math.min(p.width, p.height) / 60))))) return [...found];
   const w = Math.ceil(p.width * 0.6), h = Math.ceil(p.height * 0.6), times = Math.max(w, h) < 1400 ? 2 : 1;
-  for (const [x, y] of [[0, 0], [p.width - w, 0], [0, p.height - h], [p.width - w, p.height - h], [(p.width - w) >> 1, (p.height - h) >> 1]]) if (await take(crop(plain, x, y, w, h, times))) break;
+  for (const [x, y] of [[0, 0], [p.width - w, 0], [0, p.height - h], [p.width - w, p.height - h], [(p.width - w) >> 1, (p.height - h) >> 1]]) if (await take(crop(plain, x, y, w, h, times))) return [...found];
+  // A large picture with many small codes, as the read-back of a disc gives it: tile by tile, each enlarged, and the tiles overlap by half so that every code lies whole in one of them.
+  const tile = 900;
+  if (Math.min(p.width, p.height) >= 3000) for (let y = 0; y < p.height - tile / 2; y += tile / 2) for (let x = 0; x < p.width - tile / 2; x += tile / 2) if (await take(crop(p, Math.min(x, p.width - tile), Math.min(y, p.height - tile), tile, tile, 2))) return [...found];
   return [...found];
 }

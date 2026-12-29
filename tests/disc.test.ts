@@ -75,3 +75,13 @@ test('making plain keeps the size, and a part can be cut out enlarged', () => {
   assert.equal(e.width, 20); assert.equal(e.height, 10); assert.ok(e.data[9 * 4] < 100 && e.data[10 * 4] > 156, 'a step of 8 becomes black and white');
   const c = crop(p, 8, 2, 4, 3, 2); assert.equal(c.width, 8); assert.equal(c.height, 6); assert.deepEqual([c.data[0], c.data[4 * 4]], [100, 108]);
 });
+
+test('very fine codes hold far more, and a large picture of them is read tile by tile', async () => {
+  for (const k of ['cd', 'dvd', 'bd'] as const) assert.ok(room(k, 'veryfine') > 4 * room(k, 'fine'), `${k}: ${room(k, 'veryfine')}`);
+  assert.equal(GRADES.veryfine.close, true); assert.equal(GRADES.fine.close, undefined);
+  // 4 points for a square of a code, as the read-back of a track gives them.
+  const data = text(6000), p = (await plan(data, 'cd', 'veryfine'))!, px = 4800, grey = draw(p, px);
+  assert.ok(p.fits && p.codes.length > 40, `${p.codes.length} codes`);
+  const found = await readDisc({ data: toRGBA(grey), width: px, height: px }, read, f => f.size >= p.codes.length);
+  assert.equal(found.filter(t => p.codes.includes(t)).length, p.codes.length);
+});

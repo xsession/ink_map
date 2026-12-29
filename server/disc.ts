@@ -8,7 +8,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { fork } from 'node:child_process';
 import { CD, cueSheet, PLAIN, SECTOR, track, waveHeader, type CdParams } from '../src/cdimage.ts';
-import { CD_GAP, DISCS, draw, mixed, plan, TRACKS, type DiscPlan } from '../src/disc.ts';
+import { CD_GAP, DISCS, draw, GRADES, mixed, plan, TRACKS, type DiscPlan, type Grade } from '../src/disc.ts';
 import { BD, bdImage } from '../src/bdimage/index.ts';
 import { dvdImage } from '../src/dvdimage/index.ts';
 import { imageSize, writeImage, type Source } from '../src/iso.ts';
@@ -67,12 +67,13 @@ export class DiscWriter {
     const folder = String(dir ?? ''), stem = String(name ?? '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 80) || 'disc';
     if (!path.isAbsolute(folder) || folder.includes('\0')) throw new VaultError(400, 'Choose the folder for the track first');
     if (!(await fs.stat(folder).then(s => s.isDirectory(), () => false))) throw new VaultError(404, 'There is no such folder');
-    if (grade !== 'coarse' && grade !== 'medium' && grade !== 'fine') throw new VaultError(400, 'Unknown size of the codes');
+    if (typeof grade !== 'string' || !Object.hasOwn(GRADES, grade)) throw new VaultError(400, 'Unknown size of the codes');
+    const g = grade as Grade;
     if (!data.length) throw new VaultError(400, 'There is nothing to store');
     if (kind !== 'cd' && kind !== 'dvd' && kind !== 'bd') throw new VaultError(400, 'The disc has to be a CD, a DVD or a Blu-ray');
     const sources = await this.sources(items), all = sectors ?? TRACKS[kind].sectors, m = sources ? mixed(kind, sized(sources) / 2048, all) : null;
     if (m && m.start >= all) throw new VaultError(413, `These files do not fit on a ${DISCS[kind].name}`);
-    const p = await plan(new Uint8Array(data), kind, grade, m?.inner);
+    const p = await plan(new Uint8Array(data), kind, g, m?.inner);
     if (!p?.fits) throw new VaultError(413, m ? 'Beside these files there is no room for the codes at this size. Take fewer files, or smaller codes' : 'This does not fit on the disc at this size of the codes');
     const at = (ext: string) => path.join(folder, stem + ext), made = kind === 'cd' ? (m ? ['.iso', '.wav', '.cue', '.toc'] : ['.wav', '.cue']) : ['.iso'];
     for (const e of made) if (await fs.stat(at(e)).then(() => true, () => false)) throw new VaultError(409, `${stem + e} is there already. Choose another name or folder`);
@@ -111,8 +112,8 @@ export class DiscWriter {
   }
   /** The plain data of a whole DVD (4.7 GB) or Blu-ray disc (25 GB): on a mixed disc the files first, then the picture. It takes minutes. */
   private async writeImage(kind: 'dvd' | 'bd', p: DiscPlan, iso: string, sectors: number | undefined, mix: Mix | null) {
-    // The picture is 120 mm across. 4096 points are enough for squares of 0.2 mm and keep the work to minutes.
-    const px = 4096, grey = draw(p, px), start = mix?.start ?? 0;
+    // The picture is 120 mm across. 4096 points are enough for squares of 0.2 mm and keep the work to minutes; squares of 0.1 mm need twice as many.
+    const px = GRADES[p.grade].close ? 8192 : 4096, grey = draw(p, px), start = mix?.start ?? 0;
     let chunks: Iterable<Uint8Array>;
     if (kind === 'dvd') chunks = dvdImage({ data: grey, size: px }, { sourceImageOuterRadiusMm: 60, ...(sectors && { totalSectors: sectors }), startSector: start });
     else {
@@ -125,9 +126,9 @@ export class DiscWriter {
   }
   /**
    * The picture a finished track (.wav) or image (.iso) will show on the disc, read back from the file: grey values of
-   * a square. An image of up to 5 GB is taken for a DVD and a larger one for a Blu-ray, unless `kind` says which.
+   * a square, 2400 points across, or 4800 where the codes are of a size that needs it. An image of up to 5 GB is taken for a DVD and a larger one for a Blu-ray, unless `kind` says which.
    */
-  async look(file: unknown, kind?: unknown): Promise<Buffer> {
+  async look(file: unknown, kind?: unknown, grade?: unknown): Promise<Buffer> {
     const f = String(file ?? ''), ext = path.extname(f).toLowerCase();
     if (!path.isAbsolute(f) || f.includes('\0') || (ext !== '.wav' && ext !== '.iso')) throw new VaultError(400, 'Choose the .wav or .iso file that was written for the disc');
     const s = await fs.stat(f).catch(() => null);
@@ -141,7 +142,7 @@ export class DiscWriter {
     this.looking = true;
     try {
       return await new Promise<Buffer>((ok, no) => {
-        const c = fork(path.join(import.meta.dirname, 'disc-look.ts'), [f, k, String(from)], { serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+        const c = fork(path.join(import.meta.dirname, 'disc-look.ts'), [f, k, String(from), typeof grade === 'string' && Object.hasOwn(GRADES, grade) && GRADES[grade as Grade].close ? '4800' : '2400'], { serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
         let got = false;
         c.on('message', (m: { data?: Uint8Array; error?: string }) => { got = true; if (m.data) ok(Buffer.from(m.data.buffer, m.data.byteOffset, m.data.byteLength)); else no(new VaultError(422, m.error ?? 'The file could not be read back')); });
         c.on('error', e => no(new VaultError(500, e.message)));

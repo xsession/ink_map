@@ -312,7 +312,9 @@ read InkMap's sheets and InkMap reads theirs. Sheets that Repo2QR packed with zp
 
 *Disc copy as QR codes…* in the note menu packs the note into QR codes that lie along a spiral on the data side of a CD, DVD or
 Blu-ray disc, from the hub outwards. The codes are repeated until the spiral is full, so a scratch does not lose one. A disc holds
-little: about 0.3, 1.3 or 3.5 kB after packing, for squares of 0.45, 0.3 or 0.2 mm. *Import → Any file as QR codes for a disc…*
+little: about 0.3, 1.3 or 3.5 kB after packing, for squares of 0.45, 0.3 or 0.2 mm. *Very fine*, with squares of 0.1 mm, holds
+about 17 kB, but is too small for a photograph taken by hand: it is for reading the picture from the disc
+in a drive (*Disc to image*, then *Check what was written*), or from a scan. *Import → Any file as QR codes for a disc…*
 does the same for any small file.
 
 - **For a CD**, *Write the CD track…* makes a WAV file of 846 MB with a `.cue` file beside it, in about a minute. Burnt as an audio

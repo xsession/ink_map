@@ -28,7 +28,7 @@ export function look(file: string, kind: LookKind, size = 2400, from = 0): { dat
         if (i < held || i >= held + have) { held = Math.max(0, i - (1 << 20)); have = readSync(fd, win, 0, win.length, 44 + held); if (i >= held + have) return -1; }
         return win[i - held];
       };
-      return preview(at, bytes, { ...CD, imageOuter: 60, sectors }, size, 48, true, true, from);
+      return preview(at, bytes, { ...CD, imageOuter: 60, sectors }, size, size > 2400 ? 16 : 48, true, true, from);
     }
     if (length % 2048 || !length) throw new Error('This is not an image made for a disc.');
     const sectors = length / 2048, head = new Uint8Array(2048), step = kind === 'dvd' ? 16 : 32;
@@ -56,6 +56,6 @@ export function look(file: string, kind: LookKind, size = 2400, from = 0): { dat
 }
 
 if (import.meta.main && process.send) {
-  try { const [file, kind, from] = process.argv.slice(2), made = look(file, kind as LookKind, undefined, Number(from) || 0); process.send({ data: made.data, size: made.size }, () => process.exit(0)); }
+  try { const [file, kind, from, size] = process.argv.slice(2), made = look(file, kind as LookKind, Number(size) || undefined, Number(from) || 0); process.send({ data: made.data, size: made.size }, () => process.exit(0)); }
   catch (e) { process.send({ error: (e as Error).message }, () => process.exit(1)); }
 }
