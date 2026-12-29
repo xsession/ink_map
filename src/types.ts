@@ -170,7 +170,7 @@ export interface BookProblem { file: string; line: number; col: number; message:
 export interface BookResult { ok: boolean; pages: number; ms: number; problems: BookProblem[]; /** When the PDF was made; 0 if there is none from this compile. */ made: number }
 
 /** Writing the audio track of a CD that shows QR codes. `done` and `of` count sectors. */
-export interface DiscJob { state: 'idle' | 'working' | 'done' | 'failed'; done: number; of: number; wav?: string; cue?: string; /** On a mixed CD: the data track, and the list that cdrdao burns. */ iso?: string; toc?: string; /** On a mixed disc: how many files, and the sector at which the picture begins. */ files?: number; start?: number; codes?: number; places?: number; error?: string }
+export interface DiscJob { state: 'idle' | 'working' | 'done' | 'failed'; done: number; of: number; wav?: string; cue?: string; /** On a mixed CD: the data track, and the list that cdrdao burns. */ iso?: string; toc?: string; /** On a mixed disc: how many files, and the sector at which the picture begins. */ files?: number; start?: number; /** For the rest of a disc written in part: the sector it would write next. */ rest?: number; codes?: number; places?: number; error?: string }
 
 /** The collection of catalogs of files; see src/katalog.ts. `updated` is when a catalog file was last written. */
 export interface KatalogState { dir: string; catalogs: (import('./katalog.ts').CatalogMeta & { updated: number })[]; /** The devices the catalogs lie on. */ storage: import('./katalog.ts').Storage[]; tags: import('./katalog.ts').Tag[]; /** The last searches, the newest first. */ searches: import('./katalog.ts').Criteria[] }

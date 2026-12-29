@@ -17,9 +17,11 @@ export interface Media {
   status: string; rewritable: boolean;
   /** Bytes that are on it, and bytes that still fit; -1 where unknown. */
   used: number; free: number;
+  /** On a disc that is written in part and not closed: the sector that would be written next. */
+  next?: number;
 }
 export type Task =
-  | { do: 'image'; dev: string; image: string; family: 'cd' | 'dvd' | 'bd'; speed?: number; simulate?: boolean }
+  | { do: 'image'; dev: string; image: string; family: 'cd' | 'dvd' | 'bd'; speed?: number; simulate?: boolean; /** Write it after what the disc holds already, instead of onto an empty disc. */ append?: boolean }
   | { do: 'audio'; dev: string; /** A .cue file, or .wav files in the order of the tracks. */ files: string[]; speed?: number; simulate?: boolean }
   | { do: 'files'; dev: string; family: 'dvd' | 'bd'; items: Graft[]; label: string; speed?: number; simulate?: boolean }
   | { do: 'make'; out: string; items: Graft[]; label: string }
@@ -45,7 +47,9 @@ export function parseMediaInfo(text: string): Media | null {
   if (!kind) return null;
   const status = /Disc status:\s*(\S+)/.exec(text)?.[1].toLowerCase() ?? '', blocks = (re: RegExp) => { const m = re.exec(text); return m ? Number(m[1]) * 2048 : -1; };
   const cap = /READ CAPACITY:\s*(\d+)\*2048/.exec(text), free = blocks(/Free Blocks:\s*(\d+)\*2KB/);
-  return { kind, family: /^BD/i.test(kind) ? 'bd' : 'dvd', status, rewritable: /RW|RE|RAM/i.test(kind), used: status === 'blank' ? 0 : cap ? Number(cap[1]) * 2048 : -1, free: status === 'complete' && !/RW|RE|RAM/i.test(kind) ? 0 : free };
+  // Every track of the disc names where it would be written next; the last one is where the disc goes on.
+  const next = [...text.matchAll(/Next Writable Address:\s*(\d+)\*2KB/g)].at(-1);
+  return { kind, family: /^BD/i.test(kind) ? 'bd' : 'dvd', status, rewritable: /RW|RE|RAM/i.test(kind), used: status === 'blank' ? 0 : cap ? Number(cap[1]) * 2048 : -1, free: status === 'complete' && !/RW|RE|RAM/i.test(kind) ? 0 : free, ...(status === 'appendable' && next && { next: Number(next[1]) }) };
 }
 /** A CD, from what `cdrdao disk-info` prints. Null when it names none. */
 export function parseCdInfo(text: string): Media | null {
@@ -54,7 +58,9 @@ export function parseCdInfo(text: string): Media | null {
   if (rw === undefined && empty === undefined && toc === undefined) return null;
   // A sector of a CD holds 2048 bytes of data, or 2352 of sound; the smaller number is the safe one.
   const all = total ? Number(total[1]) * 2048 : -1, free = empty === 'yes' ? all : left ? Number(left[1]) * 2048 : empty === 'no' && field('Appendable') === 'no' ? 0 : -1;
-  return { kind: rw === 'yes' ? 'CD-RW' : empty !== undefined ? 'CD-R' : 'CD', family: 'cd', status: empty === 'yes' ? 'blank' : field('Appendable') === 'yes' ? 'appendable' : 'complete', rewritable: rw === 'yes', used: empty === 'yes' ? 0 : all >= 0 && free >= 0 ? all - free : -1, free };
+  // Where a new session would begin, as a sector; where cdrdao does not say, it is what the disc holds less what is left.
+  const said = /^Start of new session\s*:\s*(\d+)\s*\(/m.exec(text), next = said ? Number(said[1]) : total && left ? Number(total[1]) - Number(left[1]) : undefined, open = empty !== 'yes' && field('Appendable') === 'yes';
+  return { kind: rw === 'yes' ? 'CD-RW' : empty !== undefined ? 'CD-R' : 'CD', family: 'cd', status: empty === 'yes' ? 'blank' : open ? 'appendable' : 'complete', rewritable: rw === 'yes', used: empty === 'yes' ? 0 : all >= 0 && free >= 0 ? all - free : -1, free, ...(open && next !== undefined && { next }) };
 }
 export const noMedia = (): Media => ({ ...NONE });
 
@@ -101,6 +107,7 @@ function windowsSteps(t: Exclude<Task, { do: 'make' } | { do: 'read' }>): Step[]
   const head = PS_HEAD(t.dev);
   if (t.do === 'eject') return [powershell('Opening the tray', `${head}$rec.EjectMedia()`)];
   if (t.do === 'blank') { if (!/RW|RE|RAM/i.test(t.kind)) throw new Error('This disc cannot be erased: it can be written once only.'); return [powershell('Erasing the disc', `${head}$e=New-Object -ComObject IMAPI2.MsftDiscFormat2Erase;$e.Recorder=$rec;$e.ClientName='InkMap';$e.FullErase=$${t.whole ? 'true' : 'false'};$e.EraseMedia();'Erased.'`)]; }
+  if (t.do === 'image' && t.append) throw new Error('The burner of Windows cannot write onto the rest of a disc that is written in part.');
   if (t.do === 'image') return [powershell('Writing the image to the disc', `${head}${PS_STREAM}$f=New-Object -ComObject IMAPI2.MsftDiscFormat2Data;$f.Recorder=$rec;$f.ClientName='InkMap';$f.ForceMediaToBeClosed=$true;if(-not $f.IsCurrentMediaSupported($rec)){throw 'media is not recognized as recordable'};$s=[InkMapStream]::Open(${ps(t.image)});$f.Write($s);'Written.'`)];
   if (t.do === 'audio') {
     if (!t.files.length) throw new Error('Add the sound files first.');
@@ -140,6 +147,10 @@ export function steps(t: Task, os: Os = 'linux'): Step[] {
     }
     if (!cue && !t.files.every(f => /\.wav$/i.test(f))) throw new Error('An audio CD is made from one .cue file or .toc list, or from .wav files with CD sound.');
     return [{ name: t.simulate ? 'Trying it without writing' : 'Writing the audio CD', program: 'wodim', args: ['-v', `dev=${t.dev}`, ...speed(t.speed), ...(t.simulate ? ['-dummy'] : []), '-dao', ...(cue ? [`cuefile=${t.files[0]}`] : ['-audio', '-pad', ...t.files])], reads: 'wodim' }];
+  }
+  if (t.append) {
+    if (t.family === 'cd') throw new Error('On a CD the rest is written as a track of sound, from its .toc list under “Audio CD”.');
+    return [{ name: t.simulate ? 'Trying it without writing' : 'Writing onto the rest of the disc', program: 'growisofs', args: [...(t.speed ? [`-speed=${Math.round(t.speed)}`] : []), ...(t.simulate ? ['-dry-run'] : []), '-M', `${t.dev}=${t.image}`], reads: 'growisofs' }];
   }
   if (t.family === 'cd') return [{ name: t.simulate ? 'Trying it without writing' : 'Writing the image to the CD', program: 'wodim', args: ['-v', `dev=${t.dev}`, ...speed(t.speed), ...(t.simulate ? ['-dummy'] : []), '-dao', '-data', t.image], reads: 'wodim' }];
   return [{ name: t.simulate ? 'Trying it without writing' : 'Writing the image to the disc', program: 'growisofs', args: ['-dvd-compat', ...(t.speed ? [`-speed=${Math.round(t.speed)}`] : []), ...(t.simulate ? ['-dry-run'] : []), '-Z', `${t.dev}=${t.image}`], reads: 'growisofs' }];

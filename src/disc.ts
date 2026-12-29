@@ -75,11 +75,23 @@ export function mixed(kind: DiscKind, dataSectors: number, sectors = TRACKS[kind
   return { data, start, inner: Math.sqrt(t.inner * t.inner + Math.min(1, start / sectors) * (t.outer * t.outer - t.inner * t.inner)) };
 }
 
+/**
+ * A disc that is written in part and not closed: the picture goes on the rest. `next` is the sector the drive would
+ * write next. This gives the sector at which the picture begins (the next one its kind of disc allows) and the
+ * radius from which codes may lie.
+ */
+export function rest(kind: DiscKind, next: number, sectors = TRACKS[kind].sectors): { start: number; inner: number } {
+  const t = TRACKS[kind], start = Math.ceil(next / t.step) * t.step;
+  return { start, inner: Math.sqrt(t.inner * t.inner + Math.min(1, start / sectors) * (t.outer * t.outer - t.inner * t.inner)) };
+}
+
 /** Lay a file out on a disc. Null where even one code has no room. `inner` is the radius from which codes may lie, where files take the inner part of the disc. */
-export async function plan(data: Bytes, kind: DiscKind, grade: Grade, inner = 0): Promise<DiscPlan | null> {
-  const g = GRADES[grade], d = DISCS[kind], codes = await pack(data, g.chunk);
+export function plan(data: Bytes, kind: DiscKind, grade: Grade, inner = 0): Promise<DiscPlan | null> { return planRing(data, kind, grade, Math.max(DISCS[kind].inner, inner), DISCS[kind].outer); }
+/** Lay a file out on any ring, in millimetres from the middle: for the label side of a disc, which an engraver or a printer reaches from 18 mm outwards. */
+export async function planRing(data: Bytes, kind: DiscKind, grade: Grade, from: number, to: number): Promise<DiscPlan | null> {
+  const g = GRADES[grade], d = { inner: Math.max(8, from), outer: Math.min(60, to) }, codes = await pack(data, g.chunk);
   // Every code gets the size the fullest one needs, so that they fill their places alike.
-  const version = Math.max(...codes.map(versionFor)), side = 17 + 4 * version + 2 * QUIET, size = side * g.dot, slots = spiral(Math.max(d.inner, inner), d.outer, size);
+  const version = Math.max(...codes.map(versionFor)), side = 17 + 4 * version + 2 * QUIET, size = side * g.dot, slots = d.outer > d.inner ? spiral(d.inner, d.outer, size) : [];
   if (!slots.length) return null;
   const matrices = codes.map(c => encode(c, { ecc: ECC, border: QUIET, minVersion: version, maxVersion: version }).data);
   return { kind, grade, codes, side, size, slots, at: slots.map((_, n) => n % codes.length), fits: codes.length <= slots.length, matrices };
@@ -107,6 +119,23 @@ export function draw(p: DiscPlan, px: number): Uint8Array {
     }
   });
   return out;
+}
+/**
+ * The codes as a drawing with true sizes, 120 mm across, for a laser engraver, a cutter or a printer: every dark
+ * square is a filled shape, so it stays sharp at any size. `mirror` turns left and right, for a side that is looked
+ * at from behind. `outline` adds the edge of the disc and its hole as hair lines in red, which engravers take as
+ * lines to follow and which help to lay the disc in place.
+ */
+export function svg(p: DiscPlan, o: { mirror?: boolean; outline?: boolean } = {}): string {
+  const n = (v: number) => String(Math.round(v * 1000) / 1000), dot = p.size / p.side;
+  const codes = p.slots.map((s, i) => {
+    const m = p.matrices[p.at[i]]; let d = '';
+    // Squares that lie side by side in a row become one bar.
+    for (let y = 0; y < p.side; y++) for (let x = 0; x < p.side; x++) { if (!m[y]?.[x]) continue; let w = 1; while (m[y][x + w]) w++; d += `M${x} ${y}h${w}v1h-${w}z`; x += w; }
+    return `<path transform="translate(${n(s.x + 60)} ${n(s.y + 60)}) rotate(${n(s.turn * 180 / Math.PI)}) translate(${n(-p.size / 2)} ${n(-p.size / 2)}) scale(${n(dot)})" d="${d}"/>`;
+  }).join('');
+  const outline = o.outline ? '<g id="outline" fill="none" stroke="#f00" stroke-width="0.05"><circle cx="60" cy="60" r="60"/><circle cx="60" cy="60" r="7.5"/></g>' : '';
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="120mm" viewBox="0 0 120 120"><title>QR codes for a disc</title>${outline}<g id="codes" fill="#000"${o.mirror ? ' transform="translate(120 0) scale(-1 1)"' : ''}>${codes}</g></svg>\n`;
 }
 /** Grey values as the red, green, blue and alpha a canvas or a picture file wants. */
 export function toRGBA(grey: Uint8Array): Uint8ClampedArray<ArrayBuffer> {

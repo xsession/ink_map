@@ -336,6 +336,18 @@ does the same for any small file.
     cannot write such a disc; there the `.cue` is for a program that burns CUE sheets.
   - The picture is not a file on the disc: it lies after the files, where a computer does not look. *Disc to image* in the
     disc writer copies the whole disc, picture included.
+- **Files, codes, or both:** take the tick from *Draw the codes* and only the files are written, as a plain disc of files.
+- **Old discs.** What a drive can still do depends on the disc:
+  - *A rewritable disc* (CD-RW, DVD±RW, BD-RE) is erased in the disc writer and then written like an empty one.
+  - *A disc written in part and never closed* still has free room at its outside. *Use the rest of the disc in the drive* asks
+    the drive where the disc goes on, shows the written part in blue and lays the codes on the rest. What is written then holds
+    only that rest (for a CD a track of sound with a `.toc` list), with a small `.disc.json` beside it that says for which place
+    it was made. The disc writer burns it after what the disc holds (`growisofs -M`, or `cdrdao` for a CD), and refuses when
+    the disc in the drive goes on at another place, since the picture would come out twisted there. Linux only.
+  - *A full, closed or pressed disc* cannot be changed by any drive: it has no unburnt dye left, or never had any. For these,
+    *For an engraver or printer…* saves the codes as an SVG drawing of 120 mm with true sizes, on any ring from 8 to 60 mm from
+    the middle, mirrored if wanted, with the edge and the hole of the disc as red hair lines. A laser engraver, a cutter or a
+    printer for printable discs puts it on either side.
 - **Before a disc is used up**, *Check what was written* reads the finished file back the way the disc will hold it, shows that
   picture and counts the codes in it. For a CD this takes some seconds, for a whole DVD or Blu-ray image a minute or more.
 - *Save the picture* gives a PNG of 4000 points, for Disc Image Studio itself or any other use.

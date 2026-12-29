@@ -2,7 +2,8 @@
 import { encode } from 'uqr';
 import wasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { api } from './api.ts';
-import { DISCS, draw, GRADES, plan, readDisc, room, toRGBA, type DiscKind, type DiscPlan, type Grade, type Picture } from './disc.ts';
+import { DISCS, draw, GRADES, plan, planRing, readDisc, room, svg, toRGBA, type DiscKind, type DiscPlan, type Grade, type Picture } from './disc.ts';
+import { canWrite } from './burnplan.ts';
 import { h } from './dom.ts';
 import { DENSE, LARGE, pack, Pieces, ranges, restored, ZpaqError, type Restored } from './paper.ts';
 import { browse, modal } from './settings.ts';
@@ -202,25 +203,64 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
     const add = (file: boolean) => h('button', { type: 'button', onclick: async () => {
       const p = await browse({ title: file ? 'A file for the disc' : 'A folder for the disc', start: items.at(-1) ?? localStorage.getItem('inkmap.burn.dir') ?? '', file, about: 'It is put on the disc as a file any computer reads. The codes take the rest of the disc.' });
       if (p === null || items.includes(p)) return;
-      items.push(p); list(); void show();
+      items.push(p); onto = null; list(); void show();
     } }, file ? 'Add a file…' : 'Add a folder…');
+    // The codes can be left away, for a disc of the files only.
+    let codes = true;
+    const withCodes = h('input', { type: 'checkbox', checked: true, onchange: () => { codes = withCodes.checked; if (!codes) onto = null; void show(); } });
+    // A disc that is written in part and not closed: the codes go on its free rest.
+    let onto: { dev: string; next: number; name: string } | null = null;
+    const useRest = h('button', { type: 'button', title: 'For a disc that is written in part and was not closed: the codes are laid on the part that is still free' }, 'Use the rest of the disc in the drive'), restNote = h('span', { cls: 'muted' });
+    useRest.onclick = async () => {
+      if (onto) { onto = null; void show(); return; }
+      useRest.disabled = true; error.textContent = ''; restNote.textContent = 'Asking the drive…';
+      try {
+        const st = await api.burn(), writers = st.drives.filter(canWrite); let seen = '';
+        if (!writers.length) throw new Error(st.able ? 'This computer has no drive that writes discs.' : 'Discs can be written on Linux and on Windows.');
+        for (const d of writers) {
+          const m = await api.burnMedia(d.dev);
+          if (m.status === 'appendable' && m.next !== undefined && m.family) { onto = { dev: d.dev, next: m.next, name: m.kind }; kind = m.family; items.length = 0; list(); codes = withCodes.checked = true; document.querySelectorAll<HTMLInputElement>('input[name="disc-kind"]').forEach((r, n) => { r.checked = (Object.keys(DISCS) as DiscKind[])[n] === kind; }); break; }
+          seen ||= !m.kind ? `No disc is in ${d.dev}.` : m.status === 'blank' ? `The ${m.kind} in ${d.dev} is empty: it needs nothing special, write it as usual.` : m.status === 'appendable' ? `The ${m.kind} in ${d.dev} is open, but the drive does not say where it goes on${st.os === 'windows' ? '; on Windows InkMap cannot find that out' : ''}.` : `The ${m.kind} in ${d.dev} is closed or full: a drive cannot write on it any more. For such a disc there is “For an engraver or printer…”.`;
+        }
+        if (!onto) throw new Error(seen);
+      } catch (e) { error.textContent = (e as Error).message; }
+      useRest.disabled = false; restNote.textContent = ''; void show();
+    };
+    // For a disc no drive can write on: the codes as a drawing for a laser engraver, a cutter or a printer.
+    const engrave = h('button', { type: 'button', title: 'The codes as an SVG drawing with true sizes, for a laser engraver, a cutter or a printer' }, 'For an engraver or printer…');
+    engrave.onclick = () => void modal('Codes for an engraver or printer', shut => {
+      const from = h('input', { type: 'number', min: 8, max: 58, step: 0.5, value: String(DISCS[kind].inner), 'aria-label': 'From, in millimetres from the middle' }), to = h('input', { type: 'number', min: 12, max: 60, step: 0.5, value: String(DISCS[kind].outer), 'aria-label': 'To, in millimetres from the middle' });
+      const mirror = h('input', { type: 'checkbox' }), outline = h('input', { type: 'checkbox', checked: true }), says = h('p', { cls: 'muted' }), go = h('button', { type: 'button', cls: 'primary', disabled: true }, 'Save the drawing as SVG');
+      let p: DiscPlan | null = null, turn = 0;
+      const lay = async () => { const id = ++turn, q = await planRing(data, kind, grade, Number(from.value) || 0, Number(to.value) || 0); if (id !== turn) return; p = q?.fits ? q : null; go.disabled = !p; says.textContent = !q ? 'Codes of this size have no room on this ring.' : q.fits ? `${q.codes.length} ${q.codes.length === 1 ? 'code' : 'codes'} of ${q.size.toFixed(1)} mm in ${q.slots.length} places, with squares of ${GRADES[grade].dot} mm.` : `This needs ${q.codes.length} codes and the ring has ${q.slots.length} places. Widen the ring, or choose smaller codes.`; };
+      from.oninput = to.oninput = () => void lay(); void lay();
+      go.onclick = () => { if (!p) return; save(new Blob([svg(p, { mirror: mirror.checked, outline: outline.checked })], { type: 'image/svg+xml' }), `${stem} disc.svg`); shut(); };
+      return [h('p', {}, 'A disc that is full, closed or pressed cannot be written by a drive any more. Its sides can still be engraved or printed: this gives the codes as a drawing of 120 mm with true sizes, in the size chosen in the dialog behind.'),
+        h('div', { cls: 'disc-ring' }, h('label', {}, 'From ', from, ' mm'), h('label', {}, 'to ', to, ' mm from the middle')),
+        h('label', { cls: 'check' }, mirror, ' Mirrored, for a side that is looked at from behind'), h('label', { cls: 'check' }, outline, ' With the edge and the hole of the disc as red hair lines'),
+        says, h('div', { cls: 'row' }, h('button', { type: 'button', onclick: shut }, 'Cancel'), go)];
+    });
     const list = () => chosen.replaceChildren(...items.map((p, n) => h('span', { cls: 'chip', title: p }, p.replace(/^.*[\\/]/, ''), h('button', { type: 'button', cls: 'txt', 'aria-label': `Take ${p} off the disc`, onclick: () => { items.splice(n, 1); list(); void show(); } }, '×'))));
     const show = async () => {
       const id = ++run; error.textContent = ''; savePic.disabled = make.disabled = true; check.hidden = true;
       space = null;
-      if (items.length) try { space = await api.discRoom(kind, items); } catch (e) { if (id !== run) return; view.getContext('2d')!.clearRect(0, 0, 520, 520); now = null; status.textContent = ''; error.textContent = (e as Error).message; return; }
+      useRest.textContent = onto ? 'Do not use the rest of a disc' : 'Use the rest of the disc in the drive'; engrave.disabled = false;
+      if (items.length || onto) try { space = await api.discRoom(kind, items, onto?.next); } catch (e) { if (id !== run) return; view.getContext('2d')!.clearRect(0, 0, 520, 520); now = null; status.textContent = ''; error.textContent = (e as Error).message; return; }
       if (id !== run) return;
       const p = await plan(data, kind, grade, space?.inner); if (id !== run) return;
       now = p?.fits ? p : null;
       const g = view.getContext('2d')!, c = 260, mm = 520 / 124;
       g.clearRect(0, 0, 520, 520);
-      if (p) { const pic = new ImageData(toRGBA(draw(p, 496)), 496, 496), tmp = h('canvas', { width: 496, height: 496 }); tmp.getContext('2d')!.putImageData(pic, 0, 0); g.save(); g.beginPath(); g.arc(c, c, 60 * mm, 0, 7); g.clip(); g.fillStyle = '#d9dde3'; g.fillRect(0, 0, 520, 520); g.globalCompositeOperation = 'multiply'; g.drawImage(tmp, c - 60 * mm, c - 60 * mm, 120 * mm, 120 * mm); g.restore(); }
+      if (p && codes) { const pic = new ImageData(toRGBA(draw(p, 496)), 496, 496), tmp = h('canvas', { width: 496, height: 496 }); tmp.getContext('2d')!.putImageData(pic, 0, 0); g.save(); g.beginPath(); g.arc(c, c, 60 * mm, 0, 7); g.clip(); g.fillStyle = '#d9dde3'; g.fillRect(0, 0, 520, 520); g.globalCompositeOperation = 'multiply'; g.drawImage(tmp, c - 60 * mm, c - 60 * mm, 120 * mm, 120 * mm); g.restore(); }
       // The part the files take: a plain ring from the inside.
       if (space) { g.save(); g.beginPath(); g.arc(c, c, Math.min(space.inner, DISCS[kind].outer) * mm, 0, 7); g.arc(c, c, DISCS[kind].inner * mm, 0, 7, true); g.fillStyle = 'rgba(31, 86, 216, .28)'; g.fill('evenodd'); g.restore(); }
       // The hub and the edges of the ring that can be burnt.
       g.strokeStyle = '#8a8f98'; g.lineWidth = 1; for (const r of [60, DISCS[kind].outer, DISCS[kind].inner]) { g.beginPath(); g.arc(c, c, r * mm, 0, 7); g.stroke(); }
       g.save(); g.globalCompositeOperation = 'destination-out'; g.beginPath(); g.arc(c, c, 7.5 * mm, 0, 7); g.fill(); g.restore();
-      const taken = space ? ` The files (${space.files.toLocaleString()}, ${size(space.bytes)}) take the blue ring, out to ${space.inner.toFixed(1)} mm from the middle.` : '';
+      const taken = onto && space ? ` The ${onto.name} in ${onto.dev} is written out to ${space.inner.toFixed(1)} mm from the middle (the blue ring); the codes go on the rest.` : space ? ` The files (${space.files.toLocaleString()}, ${size(space.bytes)}) take the blue ring, out to ${space.inner.toFixed(1)} mm from the middle.` : '';
+      if (!codes) { now = null; g.save(); g.beginPath(); g.arc(c, c, 60 * mm, 0, 7); g.arc(c, c, 7.5 * mm, 0, 7, true); g.fillStyle = '#d9dde3'; g.fill('evenodd'); g.restore(); if (space && space.inner < DISCS[kind].outer) { g.save(); g.beginPath(); g.arc(c, c, space.inner * mm, 0, 7); g.arc(c, c, DISCS[kind].inner * mm, 0, 7, true); g.fillStyle = 'rgba(31, 86, 216, .28)'; g.fill('evenodd'); g.restore(); }
+        const fits = items.length > 0 && !!space && space.inner < DISCS[kind].outer; status.textContent = !items.length ? 'Without the codes there is nothing to write yet: add files.' : fits ? `Only the files (${space!.files.toLocaleString()}, ${size(space!.bytes)}) are written, as a disc any computer reads. No codes are drawn.` : `These files do not fit on a ${DISCS[kind].name}.`;
+        savePic.disabled = true; make.disabled = !fits || !near; make.textContent = 'Write the image of the files…'; return; }
       status.textContent = !p ? (space ? `Beside the files (${size(space.bytes)}) these codes have no room on the ${DISCS[kind].name}. Take fewer files, or smaller codes.` : 'These codes are too large for the disc.') : p.fits ? `${p.codes.length} ${p.codes.length === 1 ? 'code' : 'codes'} of ${p.size.toFixed(1)} mm, repeated over ${p.slots.length} places along the spiral, so each is there ${Math.floor(p.slots.length / p.codes.length)} times or more.${taken}`
         : `This needs ${p.codes.length} codes and the ${DISCS[kind].name} has ${p.slots.length} places at this size (about ${kB(room(kind, grade, space?.inner))} after packing). Choose smaller codes, or store less.${taken}`;
       savePic.disabled = !now; make.disabled = !now || !near; make.textContent = kind === 'dvd' ? 'Write the DVD image…' : kind === 'bd' ? 'Write the Blu-ray image…' : 'Write the CD track…';
@@ -237,7 +277,9 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
       progress.hidden = false; progress.max = j.of || 1; progress.value = j.done;
       if (j.state === 'working') { status.textContent = `Writing: ${Math.round(100 * j.done / (j.of || 1))} %`; return; }
       clearInterval(watch); stop.hidden = true; make.disabled = savePic.disabled = false;
-      check.hidden = j.state !== 'done' || !j.wav; written = j.wav ?? ''; wanted = j.codes ?? 0;
+      check.hidden = j.state !== 'done' || !j.wav || !j.codes; written = j.wav ?? ''; wanted = j.codes ?? 0;
+      if (j.state === 'done' && !j.codes) { status.textContent = `Written: ${j.wav} with the ${j.files} files. Burn it as an image in the disc writer under “Burn an image”. No codes are on it.`; return; }
+      if (j.state === 'done' && j.rest !== undefined) { status.textContent = j.toc ? `Written: ${j.wav} and its .toc list, for the rest of this very disc. Burn the .toc in the disc writer under “Audio CD”, at a low speed. InkMap first looks whether the disc still goes on at the same place.` : `Written: ${j.wav}, for the rest of this very disc. Burn it in the disc writer under “Burn an image”: InkMap writes it after what the disc holds, and first looks whether the disc still goes on at the same place.`; if (j.toc && burn) { const toc = j.toc; status.append(' ', h('button', { type: 'button', cls: 'txt', onclick: () => { close(); burn(toc); } }, 'Open it in the disc writer')); } return; }
       if (j.state === 'done' && j.toc) { status.textContent = `Written: ${j.iso} with the ${j.files} files, ${j.wav} with the picture, and the lists .toc and .cue that put them on one CD. Burn the .toc in the disc writer under “Audio CD”, at a low speed, on a CD-R: a computer reads the files, and the codes show on the rest of the data side.`; if (burn) { const toc = j.toc; status.append(' ', h('button', { type: 'button', cls: 'txt', onclick: () => { close(); burn(toc); } }, 'Open it in the disc writer')); } }
       else if (j.state === 'done' && !j.cue && j.files) status.textContent = `Written: ${j.wav}. Burn it as an image onto an empty ${kind === 'bd' ? 'BD-R' : 'DVD-R or DVD+R'}, in the disc writer under “Burn an image”. A computer reads its ${j.files} files, and the codes show on the rest of the data side.`;
       else if (j.state === 'done' && !j.cue) status.textContent = `Written: ${j.wav}. Burn it as an image onto an empty ${kind === 'bd' ? 'BD-R' : 'DVD-R or DVD+R'}, in the disc writer under “Burn an image”; the codes show on the data side. It holds no files: a computer will show the disc as unreadable, which is as it should be.`;
@@ -248,7 +290,7 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
       const dir = await browse({ title: kind === 'dvd' ? 'Folder for the DVD image' : kind === 'bd' ? 'Folder for the Blu-ray image' : 'Folder for the CD track', start: localStorage.getItem('inkmap.disc.dir') ?? '', about: kind === 'dvd' ? 'The image of a whole DVD is a file of 4.7 GB and takes some minutes to write.' : kind === 'bd' ? 'The image of a whole Blu-ray disc is a file of 25 GB and takes about twenty minutes to write. Make sure the folder has that much room.' : 'The track of a whole CD is a WAV file of 846 MB, with a small .cue file beside it.' });
       if (dir === null) return;
       localStorage.setItem('inkmap.disc.dir', dir); error.textContent = '';
-      try { await api.discBegin(new Blob([data]), dir, stem, grade, kind, items); make.disabled = savePic.disabled = true; stop.hidden = false; follow(); } catch (e) { error.textContent = (e as Error).message; }
+      try { await api.discBegin(new Blob([data]), dir, stem, grade, kind, items, { rest: onto?.next, codes }); make.disabled = savePic.disabled = true; stop.hidden = false; follow(); } catch (e) { error.textContent = (e as Error).message; }
     };
     void show();
     void api.discJob().then(j => { if (j.state === 'working') { make.disabled = true; stop.hidden = false; follow(); } }, () => {});
@@ -256,7 +298,8 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
       h('div', { cls: 'disc-pick' }, view, h('div', {},
         pick<DiscKind>('disc-kind', (Object.keys(DISCS) as DiscKind[]).map(k => [k, DISCS[k].name, `${DISCS[k].inner}–${DISCS[k].outer} mm from the middle`]), () => kind, v => { kind = v; }),
         pick<Grade>('disc-grade', (Object.keys(GRADES) as Grade[]).map(k => [k, GRADES[k].name, `Squares of ${GRADES[k].dot} mm; holds about ${kB(room(kind, k))} after packing${GRADES[k].close ? '. Too small for a photograph by hand: read it from the disc in a drive, or from a scan' : ''}`]), () => grade, v => { grade = v; }))),
-      near && h('div', { cls: 'disc-with' }, h('span', { cls: 'muted' }, 'Files on the disc too:'), chosen, add(true), add(false)),
+      near && h('div', { cls: 'disc-with' }, h('span', { cls: 'muted' }, 'Files on the disc too:'), chosen, add(true), add(false), h('label', { cls: 'check', title: 'Without the tick only the files are written, as a plain disc of files' }, withCodes, ' Draw the codes')),
+      h('div', { cls: 'disc-with' }, near && useRest, near && restNote, engrave),
       status, progress, error, h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Close'), stop, check, savePic, make)];
   }, true).finally(() => clearInterval(watch));
 }

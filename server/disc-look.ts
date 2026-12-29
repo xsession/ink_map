@@ -11,8 +11,9 @@ import { dvdImageSectors, ReadbackRenderer, readbackOptions } from '../src/dvdim
 export type LookKind = 'cd' | 'dvd' | 'bd';
 /** Grey values of a square picture `size` across, black where the disc will be dark. */
 /**
- * `from` is for the sound of a mixed CD: the sector of the disc at which it begins. A DVD or Blu-ray image says
- * itself whether files lie before the picture: it then begins as a disc of files, whose length is written in it.
+ * `from` is the sector of the disc at which the file begins: the sound of a mixed CD, or a picture made for the rest
+ * of a disc. A DVD or Blu-ray image says itself whether files lie before the picture: it then begins as a disc of
+ * files, whose length is written in it.
  */
 export function look(file: string, kind: LookKind, size = 2400, from = 0): { data: Uint8Array; size: number } {
   const fd = openSync(file, 'r');
@@ -31,14 +32,14 @@ export function look(file: string, kind: LookKind, size = 2400, from = 0): { dat
       return preview(at, bytes, { ...CD, imageOuter: 60, sectors }, size, size > 2400 ? 16 : 48, true, true, from);
     }
     if (length % 2048 || !length) throw new Error('This is not an image made for a disc.');
-    const sectors = length / 2048, head = new Uint8Array(2048), step = kind === 'dvd' ? 16 : 32;
+    const sectors = length / 2048 + from, head = new Uint8Array(2048), step = kind === 'dvd' ? 16 : 32;
     // The first list of a disc of files is in sector 16, and holds the count of the sectors the files take.
-    const files = sectors > 16 && readSync(fd, head, 0, 2048, 16 * 2048) === 2048 && head[0] === 1 && String.fromCharCode(...head.subarray(1, 6)) === 'CD001' ? new DataView(head.buffer).getUint32(80, true) : 0;
-    const start = Math.min(sectors, Math.ceil(files / step) * step);
+    const files = !from && sectors > 16 && readSync(fd, head, 0, 2048, 16 * 2048) === 2048 && head[0] === 1 && String.fromCharCode(...head.subarray(1, 6)) === 'CD001' ? new DataView(head.buffer).getUint32(80, true) : 0;
+    const start = Math.min(sectors, Math.ceil(Math.max(files, from) / step) * step);
     if (kind === 'dvd') {
       const own = { sourceImageOuterRadiusMm: 60, previewSize: size }, o = readbackOptions({ ...(sectors === dvdImageSectors(own) ? own : { ...own, totalSectors: sectors }), startSector: start });
       const r = new ReadbackRenderer(o), block = new Uint8Array(32768);
-      for (let lba = start; lba + 16 <= sectors; lba += 16) { if (readSync(fd, block, 0, block.length, lba * 2048) < block.length) break; r.add(lba, block); }
+      for (let lba = start; lba + 16 <= sectors; lba += 16) { if (readSync(fd, block, 0, block.length, (lba - from) * 2048) < block.length) break; r.add(lba, block); }
       const made = r.finish();
       return { data: made.data, size: made.size };
     }
@@ -46,9 +47,9 @@ export function look(file: string, kind: LookKind, size = 2400, from = 0): { dat
     let held = -1;
     // The picture reaches to the edge of the disc, as the one the image was made from did.
     const made = readback(s => {
-      if (s < 0 || s >= sectors) return null;
+      if (s < from || s >= sectors) return null;
       const c = s >> 5;
-      if (c !== held) { cluster.fill(0); readSync(fd, cluster, 0, cluster.length, c * 65536); held = c; }
+      if (c !== held) { const at = c * 65536 - from * 2048; cluster.fill(0); if (at >= 0) readSync(fd, cluster, 0, cluster.length, at); else readSync(fd, cluster, -at, cluster.length + at, 0); held = c; }
       return cluster.subarray((s & 31) * 2048, (s & 31) * 2048 + 2048);
     }, disc, size, start);
     return { data: made.data, size: made.size };

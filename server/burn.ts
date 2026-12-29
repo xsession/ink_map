@@ -113,6 +113,7 @@ export class Burner {
       const files: string[] = []; for (const f of Array.isArray(t.files) ? t.files.slice(0, 99) : []) { const p = whole(f, 'every sound file'); if (!(await fs.stat(p).then(s => s.isFile(), () => false))) throw new VaultError(404, `${p} is not there`); files.push(p); }
       const toc = files.length === 1 && /\.toc$/i.test(files[0]);
       if (toc) for (const m of (await fs.readFile(files[0], 'utf8')).matchAll(/^\s*(?:DATAFILE|AUDIOFILE|FILE)\s+"([^"]+)"/gim)) { const f = path.resolve(path.dirname(files[0]), m[1]); if (!(await fs.stat(f).then(x => x.isFile(), () => false))) throw new VaultError(404, `${f}, which the list names, is not there`); }
+      if (toc) await this.placed(files[0], d.dev);
       if (this.os !== 'windows' || toc) return { plan: plan({ do: 'audio', dev: d.dev, files, speed, simulate }), title: toc ? 'Writing a CD with files and sound' : 'Writing an audio CD', temp: [], dev: d.dev };
       // The burner of Windows takes plain CD sound, one file for each track, which is made from the WAV files first.
       const sounds = await this.sounds(files), raw: string[] = []; for (let i = 0; i < sounds.length; i++) raw.push(await this.temp(`track-${Date.now()}-${i + 1}.raw`));
@@ -123,6 +124,8 @@ export class Burner {
     if (t.do === 'image') {
       const image = whole(t.image, 'the image'), s = await fs.stat(image).catch(() => null);
       if (!s?.isFile()) throw new VaultError(404, 'There is no such image file');
+      // A picture made for the rest of a disc is written after what that disc holds, and fits no other place.
+      if (await this.placed(image, d.dev)) return { plan: plan({ do: 'image', dev: d.dev, image, family, speed, simulate, append: true }), title: `Writing ${path.basename(image)} onto the rest of the disc`, temp: [], dev: d.dev };
       return { plan: plan({ do: 'image', dev: d.dev, image, family, speed, simulate }), title: `Writing ${path.basename(image)}`, temp: [], image, dev: d.dev, size: s.size };
     }
     if (t.do === 'files') {
@@ -131,6 +134,19 @@ export class Burner {
       return { plan: [...plan({ do: 'make', out: image, items, label: name }), ...plan({ do: 'image', dev: d.dev, image, family, speed, simulate })], title: 'Writing files to the disc', temp: [image], image, dev: d.dev, sources, label: name, size };
     }
     throw new VaultError(400, 'Unknown task');
+  }
+  /**
+   * Whether a file was made for the rest of a disc that is written in part, which the small `.disc.json` beside it
+   * says. If so, the disc in the drive has to go on at exactly that sector: at any other place the picture would
+   * come out twisted, so nothing is written then.
+   */
+  private async placed(file: string, dev: string): Promise<boolean> {
+    const made = await fs.readFile(file.replace(/\.[^.\\/]+$/, '') + '.disc.json', 'utf8').then(t => JSON.parse(t) as { from?: unknown }, () => null);
+    if (!made || !Number.isInteger(made.from)) return false;
+    const m = await this.media(dev).catch(() => noMedia());
+    if (m.status !== 'appendable' || m.next === undefined) throw new VaultError(409, m.status === 'blank' ? 'This was made for the rest of a disc that is written in part, and the disc in the drive is empty' : 'This was made for the rest of a disc that is written in part. The disc in the drive is closed, or no such disc is in');
+    if (m.next !== made.from) throw new VaultError(409, `This was made for a disc that goes on at sector ${Number(made.from).toLocaleString()}, and the disc in the drive goes on at ${m.next.toLocaleString()}. Make it anew for this disc`);
+    return true;
   }
   /** The WAV files of an audio CD in the order of its tracks; a CUE sheet is read for the files it names. */
   private async sounds(files: string[]): Promise<string[]> {

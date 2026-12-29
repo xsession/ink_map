@@ -580,3 +580,5 @@ textarea { font: inherit; color: inherit; background: var(--paper); border: 1px 
 .disc-files { display: contents; }
 .disc-files .chip { display: inline-flex; align-items: center; gap: 2px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .disc-files .chip { padding: 2px 4px 2px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 12.5px; }
+.disc-ring { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 8px 0; }
+.disc-ring input { width: 5.5em; }
