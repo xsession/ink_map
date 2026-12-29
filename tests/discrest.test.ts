@@ -70,8 +70,10 @@ test('the drive says where a disc written in part goes on', () => {
   assert.equal(parseCdInfo('CD-RW                : no\nCD-R empty           : no\nAppendable           : no\n')!.next, undefined);
 });
 test('a picture for the rest of a disc is written after what the disc holds', () => {
-  assert.deepEqual(steps({ do: 'image', dev: '/dev/sr1', image: '/d/r.iso', family: 'dvd', append: true })[0].args, ['-M', '/dev/sr1=/d/r.iso']);
-  assert.deepEqual(steps({ do: 'image', dev: '/dev/sr1', image: '/d/r.iso', family: 'bd', append: true, simulate: true, speed: 2 })[0].args, ['-speed=2', '-dry-run', '-M', '/dev/sr1=/d/r.iso']);
+  assert.deepEqual(steps({ do: 'image', dev: '/dev/sr1', image: '/d/r.iso', family: 'dvd', append: true, open: true })[0].args, ['-M', '/dev/sr1=/d/r.iso']);
+  // Unless it is to stay open, the disc is closed with what is written last.
+  assert.deepEqual(steps({ do: 'image', dev: '/dev/sr1', image: '/d/r.iso', family: 'dvd', append: true })[0].args, ['-dvd-compat', '-M', '/dev/sr1=/d/r.iso']);
+  assert.deepEqual(steps({ do: 'image', dev: '/dev/sr1', image: '/d/r.iso', family: 'bd', append: true, simulate: true, speed: 2 })[0].args, ['-dvd-compat', '-speed=2', '-dry-run', '-M', '/dev/sr1=/d/r.iso']);
   assert.throws(() => steps({ do: 'image', dev: '/dev/sr1', image: '/d/r.iso', family: 'cd', append: true }), /track of sound/);
   assert.throws(() => steps({ do: 'image', dev: 'D:', image: 'C:\\r.iso', family: 'dvd', append: true }, 'windows'), /cannot write onto the rest/);
 });

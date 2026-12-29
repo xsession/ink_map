@@ -43,7 +43,7 @@ export async function gather(items: Graft[]): Promise<Source[]> {
 }
 
 /** A task as it arrives: nothing in it is taken on trust. */
-interface Loose { do?: unknown; dev?: unknown; image?: unknown; family?: unknown; speed?: unknown; simulate?: unknown; files?: unknown; items?: unknown; label?: unknown; out?: unknown; kind?: unknown; whole?: unknown }
+interface Loose { do?: unknown; dev?: unknown; image?: unknown; family?: unknown; speed?: unknown; simulate?: unknown; open?: unknown; files?: unknown; items?: unknown; label?: unknown; out?: unknown; kind?: unknown; whole?: unknown }
 export interface BurnRequest { task?: Loose; confirm?: boolean; verify?: boolean; eject?: boolean }
 interface Checked { plan: Step[]; title: string; temp: string[]; image?: string; dev?: string; size?: number; sources?: Source[]; label?: string; sounds?: string[] }
 
@@ -101,7 +101,7 @@ export class Burner {
   private async checked(t: Loose | undefined): Promise<Checked> {
     if (!t || typeof t !== 'object') throw new VaultError(400, 'No task was given');
     const fresh = async (p: unknown) => { const f = whole(p, 'the file to write'); if (await fs.stat(f).then(() => true, () => false)) throw new VaultError(409, `${path.basename(f)} is there already. Choose another name`); if (!(await fs.stat(path.dirname(f)).then(s => s.isDirectory(), () => false))) throw new VaultError(404, 'The folder for the file is not there'); return f; };
-    const speed = Number(t.speed) > 0 && Number(t.speed) <= 72 ? Number(t.speed) : undefined, simulate = t.simulate === true, name = String(t.label ?? ''), plan = (task: Task) => { try { return steps(task, this.os); } catch (e) { throw new VaultError(400, (e as Error).message); } };
+    const speed = Number(t.speed) > 0 && Number(t.speed) <= 72 ? Number(t.speed) : undefined, simulate = t.simulate === true, open = t.open === true, name = String(t.label ?? ''), plan = (task: Task) => { try { return steps(task, this.os); } catch (e) { throw new VaultError(400, (e as Error).message); } };
     const sized = (sources: Source[]) => { try { return imageSize(sources); } catch (e) { throw new VaultError(400, (e as Error).message); } };
     if (t.do === 'make') { const out = await fresh(t.out), items = await this.items(t.items), sources = await gather(items); return { plan: plan({ do: 'make', out, items, label: name }), title: `Making ${path.basename(out)}`, temp: [], sources, label: name, size: sized(sources) }; }
     const d = await this.drive(t.dev);
@@ -114,10 +114,10 @@ export class Burner {
       const toc = files.length === 1 && /\.toc$/i.test(files[0]);
       if (toc) for (const m of (await fs.readFile(files[0], 'utf8')).matchAll(/^\s*(?:DATAFILE|AUDIOFILE|FILE)\s+"([^"]+)"/gim)) { const f = path.resolve(path.dirname(files[0]), m[1]); if (!(await fs.stat(f).then(x => x.isFile(), () => false))) throw new VaultError(404, `${f}, which the list names, is not there`); }
       if (toc) await this.placed(files[0], d.dev);
-      if (this.os !== 'windows' || toc) return { plan: plan({ do: 'audio', dev: d.dev, files, speed, simulate }), title: toc ? 'Writing a CD with files and sound' : 'Writing an audio CD', temp: [], dev: d.dev };
+      if (this.os !== 'windows' || toc) return { plan: plan({ do: 'audio', dev: d.dev, files, speed, simulate, open }), title: toc ? 'Writing a CD with files and sound' : 'Writing an audio CD', temp: [], dev: d.dev };
       // The burner of Windows takes plain CD sound, one file for each track, which is made from the WAV files first.
       const sounds = await this.sounds(files), raw: string[] = []; for (let i = 0; i < sounds.length; i++) raw.push(await this.temp(`track-${Date.now()}-${i + 1}.raw`));
-      return { plan: [{ name: 'Getting the sound ready', program: 'inkmap', args: ['sound', ...sounds], reads: 'none' }, ...plan({ do: 'audio', dev: d.dev, files: raw, speed, simulate })], title: 'Writing an audio CD', temp: raw, dev: d.dev, sounds };
+      return { plan: [{ name: 'Getting the sound ready', program: 'inkmap', args: ['sound', ...sounds], reads: 'none' }, ...plan({ do: 'audio', dev: d.dev, files: raw, speed, simulate, open })], title: 'Writing an audio CD', temp: raw, dev: d.dev, sounds };
     }
     const family = t.family === 'cd' || t.family === 'dvd' || t.family === 'bd' ? t.family : null;
     if (!family) throw new VaultError(400, 'Say whether the disc is a CD, a DVD or a Blu-ray');
@@ -125,13 +125,13 @@ export class Burner {
       const image = whole(t.image, 'the image'), s = await fs.stat(image).catch(() => null);
       if (!s?.isFile()) throw new VaultError(404, 'There is no such image file');
       // A picture made for the rest of a disc is written after what that disc holds, and fits no other place.
-      if (await this.placed(image, d.dev)) return { plan: plan({ do: 'image', dev: d.dev, image, family, speed, simulate, append: true }), title: `Writing ${path.basename(image)} onto the rest of the disc`, temp: [], dev: d.dev };
-      return { plan: plan({ do: 'image', dev: d.dev, image, family, speed, simulate }), title: `Writing ${path.basename(image)}`, temp: [], image, dev: d.dev, size: s.size };
+      if (await this.placed(image, d.dev)) return { plan: plan({ do: 'image', dev: d.dev, image, family, speed, simulate, open, append: true }), title: `Writing ${path.basename(image)} onto the rest of the disc`, temp: [], dev: d.dev };
+      return { plan: plan({ do: 'image', dev: d.dev, image, family, speed, simulate, open }), title: `Writing ${path.basename(image)}`, temp: [], image, dev: d.dev, size: s.size };
     }
     if (t.do === 'files') {
       // Files go on a disc by way of an image, which is made first and taken away afterwards.
       const items = await this.items(t.items), sources = await gather(items), image = await this.temp(`files-${Date.now()}.iso`), size = sized(sources);
-      return { plan: [...plan({ do: 'make', out: image, items, label: name }), ...plan({ do: 'image', dev: d.dev, image, family, speed, simulate })], title: 'Writing files to the disc', temp: [image], image, dev: d.dev, sources, label: name, size };
+      return { plan: [...plan({ do: 'make', out: image, items, label: name }), ...plan({ do: 'image', dev: d.dev, image, family, speed, simulate, open })], title: 'Writing files to the disc', temp: [image], image, dev: d.dev, sources, label: name, size };
     }
     throw new VaultError(400, 'Unknown task');
   }

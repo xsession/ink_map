@@ -19,7 +19,7 @@ export class BurnView {
   private state: BurnState | null = null;
   private dev = ''; private media: Media | null = null; private mediaNote = '';
   private what: What = 'image';
-  private v = { image: '', out: '', label: '', speed: 0, simulate: false, verify: true, eject: true, whole: false, family: 'dvd' as Family, items: [] as { path: string; as: string }[], sounds: [] as string[], lookAt: '' };
+  private v = { image: '', out: '', label: '', speed: 0, simulate: false, open: false, verify: true, eject: true, whole: false, family: 'dvd' as Family, items: [] as { path: string; as: string }[], sounds: [] as string[], lookAt: '' };
   private found: { files: string[]; more: boolean; label: string } | null = null;
   private timer = 0;
   private panel = h('div', { cls: 'burn-job' }); private form = h('div', { cls: 'burn-form' });
@@ -76,7 +76,7 @@ export class BurnView {
     return h('div', { cls: 'burn-list' }, rows.length ? h('ul', {}, ...rows.map((p, n) => h('li', {}, icon(sound ? 'speak' : 'doc'), h('span', { title: p }, sound && rows.length > 1 ? `${n + 1}. ${base(p)}` : base(p)), h('small', { cls: 'muted' }, p.replace(/[\\/][^\\/]*$/, '')), h('button', { type: 'button', cls: 'txt', 'aria-label': `Take ${base(p)} off the list`, onclick: () => drop(n) }, icon('close'))))) : h('p', { cls: 'muted' }, empty),
       h('div', { cls: 'row-left' }, h('button', { type: 'button', cls: 'txt browse', onclick: () => void add(true) }, icon('plus'), sound ? 'Add a sound file…' : 'Add a file…'), !sound && h('button', { type: 'button', cls: 'txt browse', onclick: () => void add(false) }, icon('folder'), 'Add a folder…')));
   }
-  private check(key: 'simulate' | 'verify' | 'eject' | 'whole', label: string, hint: string) { const i = h('input', { type: 'checkbox', checked: this.v[key], onchange: () => { this.v[key] = i.checked; } }); return h('label', { cls: 'check', title: hint }, i, label); }
+  private check(key: 'simulate' | 'open' | 'verify' | 'eject' | 'whole', label: string, hint: string) { const i = h('input', { type: 'checkbox', checked: this.v[key], onchange: () => { this.v[key] = i.checked; } }); return h('label', { cls: 'check', title: hint }, i, label); }
   private speed() { const s = h('select', { onchange: () => { this.v.speed = Number(s.value); } }, ...[0, 2, 4, 8, 16, 24, 48].map(n => h('option', { value: String(n), selected: n === this.v.speed }, n ? `${n}×` : 'As the drive chooses'))); return field('Speed', s); }
   private family(all: Family[]) { if (!all.includes(this.v.family)) this.v.family = all[0]; const s = h('select', { onchange: () => { this.v.family = s.value as Family; } }, ...all.map(f => h('option', { value: f, selected: f === this.v.family }, { cd: 'CD', dvd: 'DVD', bd: 'Blu-ray' }[f]))); return field('Kind of disc', s); }
   private drawForm() {
@@ -84,13 +84,14 @@ export class BurnView {
     const label = () => { const i = h('input', { type: 'text', maxLength: 32, value: v.label, placeholder: 'For example: Photos 2024', oninput: () => { v.label = i.value; } }); return field('Name of the disc', i); };
     const opts = (...more: (HTMLElement | false)[]) => h('div', { cls: 'burn-opts' }, ...more.filter((x): x is HTMLElement => !!x));
     const sim = this.check('simulate', 'Only try it, write nothing', 'The drive goes through the motions with the laser off, to see whether it would work'), eject = this.check('eject', 'Open the tray when done', '');
+    const open = this.check('open', 'Leave the disc open', 'The disc is not closed, so more can be written onto its free part later. Some players read only closed discs');
     const kids: (HTMLElement | false)[] =
-      w === 'image' ? [h('p', { cls: 'muted' }, 'Writes a disc image, such as an .iso file, to an empty disc. The disc then holds exactly what the image holds.'), this.path('Image file', 'image', { title: 'The image to write', file: true }), opts(this.family(['cd', 'dvd', 'bd']), this.speed()), opts(sim, this.check('verify', 'Check the disc afterwards', 'Reads the disc back and compares it with the image'), eject),
-        go('Burn the image…', () => ({ do: 'image', dev: this.dev, image: v.image, family: v.family, speed: v.speed, simulate: v.simulate }))]
-      : w === 'files' ? [h('p', { cls: 'muted' }, 'Puts files and folders on an empty disc, readable on any computer.'), this.list('items', 'Nothing chosen yet.', false), opts(label(), this.family(['cd', 'dvd', 'bd']), this.speed()), opts(sim, eject),
-        go('Burn the files…', () => ({ do: 'files', dev: this.dev, family: v.family, items: v.items, label: v.label, speed: v.speed, simulate: v.simulate }))]
-      : w === 'audio' ? [h('p', { cls: 'muted' }, 'An audio CD for any player, from .wav files with CD sound (44.1 kHz, 16 bit, stereo) in the order of the tracks, or from one .cue sheet. The track that “Disc copy as QR codes” writes is burnt here, from its .cue file.'), this.list('sounds', 'No sound files yet.', true), opts(this.speed()), opts(sim, eject),
-        go('Burn the audio CD…', () => ({ do: 'audio', dev: this.dev, files: v.sounds, speed: v.speed, simulate: v.simulate }))]
+      w === 'image' ? [h('p', { cls: 'muted' }, 'Writes a disc image, such as an .iso file, to an empty disc. The disc then holds exactly what the image holds.'), this.path('Image file', 'image', { title: 'The image to write', file: true }), opts(this.family(['cd', 'dvd', 'bd']), this.speed()), opts(sim, open, this.check('verify', 'Check the disc afterwards', 'Reads the disc back and compares it with the image'), eject),
+        go('Burn the image…', () => ({ do: 'image', dev: this.dev, image: v.image, family: v.family, speed: v.speed, simulate: v.simulate, open: v.open }))]
+      : w === 'files' ? [h('p', { cls: 'muted' }, 'Puts files and folders on an empty disc, readable on any computer.'), this.list('items', 'Nothing chosen yet.', false), opts(label(), this.family(['cd', 'dvd', 'bd']), this.speed()), opts(sim, open, eject),
+        go('Burn the files…', () => ({ do: 'files', dev: this.dev, family: v.family, items: v.items, label: v.label, speed: v.speed, simulate: v.simulate, open: v.open }))]
+      : w === 'audio' ? [h('p', { cls: 'muted' }, 'An audio CD for any player, from .wav files with CD sound (44.1 kHz, 16 bit, stereo) in the order of the tracks, or from one .cue sheet. The track that “Disc copy as QR codes” writes is burnt here, from its .cue file.'), this.list('sounds', 'No sound files yet.', true), opts(this.speed()), opts(sim, open, eject),
+        go('Burn the audio CD…', () => ({ do: 'audio', dev: this.dev, files: v.sounds, speed: v.speed, simulate: v.simulate, open: v.open }))]
       : w === 'read' ? [h('p', { cls: 'muted' }, 'Copies a data disc into an .iso file, which can be kept, looked into and burnt again. Audio CDs and copy-protected films cannot be copied this way.'), this.path('Image file to write', 'out', { title: 'Folder for the image', file: false, fresh: 'disc.iso' }), go('Read the disc', () => ({ do: 'read', dev: this.dev, out: v.out }), { writes: false })]
       : w === 'make' ? [h('p', { cls: 'muted' }, 'Makes an .iso file from files and folders, without a disc. It can be burnt later, or kept as it is.'), this.list('items', 'Nothing chosen yet.', false), opts(label()), this.path('Image file to write', 'out', { title: 'Folder for the image', file: false, fresh: 'files.iso' }), go('Make the image', () => ({ do: 'make', out: v.out, items: v.items, label: v.label }), { writes: false })]
       : w === 'look' ? [h('p', { cls: 'muted' }, 'Lists the files in an image without writing or mounting anything.'), this.path('Image file', 'lookAt', { title: 'The image to look into', file: true }),

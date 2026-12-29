@@ -110,3 +110,11 @@ test('a CD with files and sound is burnt by cdrdao from its list, in the folder 
   assert.equal(steps({ do: 'audio', dev: '/dev/sr1', files: ['/home/me/discs/note.toc'], simulate: true })[0].args[0], 'simulate');
   assert.throws(() => steps({ do: 'audio', dev: 'D:', files: ['C:\\discs\\note.toc'] }, 'windows'), /cannot write a CD with files and sound together/);
 });
+
+test('a disc that is to stay open is not closed by any of the burning programs', () => {
+  assert.deepEqual(steps({ do: 'image', dev: '/dev/sr1', image: '/x/a.iso', family: 'dvd', open: true })[0].args, ['-Z', '/dev/sr1=/x/a.iso']);
+  assert.deepEqual(steps({ do: 'image', dev: '/dev/sr1', image: '/x/a.iso', family: 'cd', open: true })[0].args, ['-v', 'dev=/dev/sr1', '-multi', '-dao', '-data', '/x/a.iso']);
+  assert.ok(steps({ do: 'audio', dev: '/dev/sr1', files: ['/x/a.toc'], open: true })[0].args.includes('--multi'));
+  assert.match(steps({ do: 'image', dev: 'D:', image: 'C:\\a.iso', family: 'dvd', open: true }, 'windows')[0].args.at(-1)!, /ForceMediaToBeClosed=\$false/);
+  assert.match(steps({ do: 'image', dev: 'D:', image: 'C:\\a.iso', family: 'dvd' }, 'windows')[0].args.at(-1)!, /ForceMediaToBeClosed=\$true/);
+});
