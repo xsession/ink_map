@@ -113,10 +113,12 @@ export interface Status { vault: string;
   /** Minutes without use before an encrypted vault locks; 0 is never. */
   autoLock: number;
   /** Asked from the computer InkMap runs on. */
-  near: boolean }
+  near: boolean;
+  /** The blog, the book, the catalogs and the disc writer may be used from this window. */
+  tools: boolean }
 /** Dictation. `able` is false where the recogniser has no build for the system; `local` tells whether the assistant's model runs here. */
 export interface SpeechState { able: boolean; ready: boolean; dir: string; size: number; busy: { done: number; of: number } | null; error: string; local?: boolean }
-export interface LanState { on: boolean; running: boolean; forced: boolean; error: string; port: number; hosts: string[]; fingerprint: string; devices: { id: string; name: string; made: number; seen: number }[] }
+export interface LanState { /** Paired devices may use the blog, the book, the catalogs and the disc writer. */ tools: boolean; on: boolean; running: boolean; forced: boolean; error: string; port: number; hosts: string[]; fingerprint: string; devices: { id: string; name: string; made: number; seen: number }[] }
 export interface SyncResult { sent: number; received: number; removed: number; merged: number; conflicts: string[] }
 export interface Hit { path: string; snippet: string }
 export type MapLayout = Record<string, [number, number]>;
@@ -169,8 +171,8 @@ export interface BookResult { ok: boolean; pages: number; ms: number; problems: 
 export interface DiscJob { state: 'idle' | 'working' | 'done' | 'failed'; done: number; of: number; wav?: string; cue?: string; codes?: number; places?: number; error?: string }
 
 /** The collection of catalogs of files; see src/katalog.ts. `updated` is when a catalog file was last written. */
-export interface KatalogState { dir: string; catalogs: (import('./katalog.ts').CatalogMeta & { updated: number })[] }
+export interface KatalogState { dir: string; catalogs: (import('./katalog.ts').CatalogMeta & { updated: number })[]; /** The devices the catalogs lie on. */ storage: import('./katalog.ts').Storage[]; tags: import('./katalog.ts').Tag[]; /** The last searches, the newest first. */ searches: import('./katalog.ts').Criteria[] }
 
 /** A task of the disc writer. `at` and `of` count its steps; `progress` is how far the running step is, from 0 to 1, or null where it does not tell. */
 export interface BurnJob { state: 'idle' | 'working' | 'done' | 'failed'; title: string; step: string; at: number; of: number; progress: number | null; log: string[]; error?: string }
-export interface BurnState { /** Burning is built for Linux. */ able: boolean; tools: Record<string, boolean>; drives: import('./burnplan.ts').Drive[]; job: BurnJob }
+export interface BurnState { /** Discs can be written here: on Linux and on Windows. */ able: boolean; os: import('./burnplan.ts').Os; /** The burning programs of Linux, and whether each is installed. */ tools: Record<string, boolean>; drives: import('./burnplan.ts').Drive[]; job: BurnJob }

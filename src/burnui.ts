@@ -1,5 +1,5 @@
 /** The disc writer: the drive and the disc in it, the tasks, and the task that is running with what it prints. */
-import { api, ApiError } from './api.ts';
+import { api } from './api.ts';
 import { canWrite, type Drive, type Media } from './burnplan.ts';
 import { h, icon, toast } from './dom.ts';
 import { sizeText } from './katalog.ts';
@@ -27,7 +27,7 @@ export class BurnView {
   /** A sound file or a cue sheet to begin with, such as the track of a disc with QR codes. */
   offer(file: string) { this.what = 'audio'; this.v.sounds = [file]; }
   async load() {
-    try { this.state = await api.burn(); } catch (e) { this.state = null; this.el.replaceChildren(h('div', { cls: 'blog-empty' }, h('h1', {}, 'Disc writer'), h('p', {}, e instanceof ApiError && e.status === 403 ? 'Discs are written on the computer where InkMap runs. Open InkMap there.' : (e as Error).message))); return; }
+    try { this.state = await api.burn(); } catch (e) { this.state = null; this.el.replaceChildren(h('div', { cls: 'blog-empty' }, h('h1', {}, 'Disc writer'), h('p', {}, (e as Error).message))); return; }
     const d = this.state.drives; if (!d.some(x => x.dev === this.dev)) this.dev = (d.find(canWrite) ?? d[0])?.dev ?? '';
     this.draw(); if (this.state.job.state === 'working') this.follow(); else if (this.dev) void this.look();
   }
@@ -38,13 +38,14 @@ export class BurnView {
   private draw() {
     const s = this.state; if (!s) return;
     const missing = Object.entries(s.tools).filter(([, ok]) => !ok).map(([n]) => n);
-    const drives = h('select', { 'aria-label': 'Drive', disabled: this.busy, onchange: () => { this.dev = drives.value; this.media = null; this.draw(); void this.look(); } }, ...s.drives.map(d => h('option', { value: d.dev, selected: d.dev === this.dev }, `${d.dev} · ${canWrite(d) ? `writes ${[d.cdR && 'CD', d.dvdR && 'DVD and Blu-ray'].filter(Boolean).join(', ')}` : 'reads only'}`)));
+    const drives = h('select', { 'aria-label': 'Drive', disabled: this.busy, onchange: () => { this.dev = drives.value; this.media = null; this.draw(); void this.look(); } }, ...s.drives.map(d => h('option', { value: d.dev, selected: d.dev === this.dev }, `${d.dev}${d.name ? ` ${d.name}` : ''} · ${canWrite(d) ? `writes ${[d.cdR && 'CD', d.dvdR && 'DVD and Blu-ray'].filter(Boolean).join(', ')}` : 'reads only'}`)));
     const m = this.media, disc = !this.dev ? 'No drive was found on this computer.' : this.mediaNote || (!m ? 'Looking at the disc…' : !m.kind ? 'No disc in the drive, or it cannot be read.' : `${m.kind}, ${m.status || 'state unknown'}${m.used > 0 ? `, ${sizeText(m.used)} on it` : ''}${m.free > 0 ? `, ${sizeText(m.free)} free` : ''}.`);
     const bar = h('header', { cls: 'blog-bar' }, h('h1', {}, 'Disc writer'), s.drives.length ? drives : null, h('span', { cls: 'muted burn-disc', role: 'status' }, disc), h('span', { cls: 'grow' }),
       h('button', { type: 'button', cls: 'txt', disabled: !this.dev || this.busy, onclick: () => void this.look() }, icon('sync'), 'Look again'), h('button', { type: 'button', cls: 'txt', disabled: !this.dev || this.busy, onclick: () => void this.begin({ do: 'eject', dev: this.dev }, false) }, 'Eject'));
     const tabs = h('nav', { cls: 'burn-tabs', 'aria-label': 'Tasks' }, ...WHATS.map(([w, name, hint]) => h('button', { type: 'button', 'aria-current': this.what === w ? 'true' : undefined, onclick: () => { this.what = w; this.draw(); } }, h('b', {}, name), h('small', {}, hint))));
-    const notes = [!s.able && 'Writing discs is built for Linux, where the programs wodim, growisofs and genisoimage do the work. On this system only the commands can be shown.',
-      s.able && missing.length > 0 && `Not installed: ${missing.join(', ')}. Tasks that need them will fail; on Debian and Ubuntu they come with the packages wodim, growisofs, genisoimage and cdrdao.`,
+    const notes = [!s.able && 'Discs are written on Linux and on Windows. On this system InkMap makes images, reads discs into images and looks into them.',
+      s.os === 'linux' && missing.length > 0 && `Not installed: ${missing.join(', ')}. Burning needs them; on Debian and Ubuntu they come with the packages wodim, growisofs, dvd+rw-tools and cdrdao. Images are made and read without them.`,
+      s.os === 'windows' && 'On Windows the burner that is part of Windows does the writing. It shows no progress while it writes and cannot try a burn without writing; choose a speed in the drive’s own settings.',
       this.drive && !canWrite(this.drive) && 'This drive reads discs but does not write them. Images can still be made, read and looked into.'].filter(Boolean) as string[];
     this.drawForm(); this.drawJob();
     this.el.replaceChildren(bar, h('div', { cls: 'burn-body' }, tabs, h('div', { cls: 'burn-main' }, ...notes.map(n => h('p', { cls: 'burn-note' }, icon('warn'), n)), this.form, this.panel)));

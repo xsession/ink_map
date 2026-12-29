@@ -5,7 +5,7 @@
 // See src/katalog.ts for what a catalog is. Ported for InkMap in 2026-12.
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { APP_VERSION, differences, explore, readCatalog, readHeader, search, stamp, statistics, statisticsLine, typeOf, writeCatalog, type CatalogMeta, type Criteria, type FileRow, type FileType, type Found, type Level, type Stats } from '../src/katalog.ts';
+import { APP_VERSION, differences, emptyStorage, explore, readCatalog, readHeader, readStorage, readTags, search, stamp, statistics, statisticsLine, storageStatisticsLine, typeOf, writeCatalog, writeStorage, writeTags, type CatalogMeta, type Criteria, type FileRow, type FileType, type Found, type Level, type Stats, type Storage, type Tag } from '../src/katalog.ts';
 import type { KatalogState } from '../src/types.ts';
 import { dataDir } from './sync.ts';
 import { VaultError } from './vault.ts';
@@ -59,7 +59,7 @@ export class Katalog {
     return path.join(this.dir, n + '.idx');
   }
   async state(): Promise<KatalogState> {
-    if (!this.dir) return { dir: '', catalogs: [] };
+    if (!this.dir) return { dir: '', catalogs: [], storage: [], tags: [], searches: [] };
     const all = await fs.readdir(this.dir, { withFileTypes: true }).catch(() => { throw new VaultError(404, `The folder of the catalogs, ${this.dir}, is not there`); }), catalogs: KatalogState['catalogs'] = [];
     for (const d of all) {
       if (!d.isFile() || !/\.idx$/i.test(d.name) || /\.folders\.idx$/i.test(d.name)) continue;
@@ -69,7 +69,35 @@ export class Katalog {
       try { const buf = Buffer.alloc(4096), { bytesRead } = await h.read(buf, 0, 4096, 0), s = await h.stat(); catalogs.push({ ...readHeader(buf.subarray(0, bytesRead).toString('utf8'), d.name.replace(/\.idx$/i, '')), updated: s.mtimeMs }); } finally { await h.close(); }
     }
     catalogs.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-    return { dir: this.dir, catalogs };
+    return { dir: this.dir, catalogs, storage: await this.storage(), tags: await this.tags(), searches: await this.searches() };
+  }
+  private async text(name: string): Promise<string> { return fs.readFile(path.join(this.dir, name), 'utf8').catch(() => ''); }
+  private async put(name: string, text: string) { const full = path.join(this.dir, name), part = `${full}.${process.pid}.part`; await fs.writeFile(part, text); await fs.rename(part, full); }
+  private async storage(): Promise<Storage[]> { return readStorage(await this.text('storage.csv')); }
+  private async tags(): Promise<Tag[]> { return readTags(await this.text('tags.csv')); }
+  /** The last searches, kept by InkMap in a file of its own; Katalog's history file has another form and is left alone. */
+  private async searches(): Promise<Criteria[]> { try { const o = JSON.parse(await this.text('inkmap-searches.json')); return Array.isArray(o) ? o.slice(0, 30) : []; } catch { return []; } }
+  /** Add a device, or change the one with this id. Where its path is connected, the room on it is measured. */
+  async saveStorage(d: Partial<Storage>): Promise<KatalogState> {
+    if (!this.dir) throw new VaultError(409, 'Choose the folder for your catalogs first');
+    const name = String(d.name ?? '').trim(); if (!name) throw new VaultError(400, 'Give the device a name');
+    const list = await this.storage(), old = list.find(x => x.id === Number(d.id)), next: Storage = { ...(old ?? emptyStorage(Math.max(0, ...list.map(x => x.id)) + 1, name)), name };
+    for (const k of ['type', 'location', 'path', 'label', 'fileSystem', 'brandModel', 'serialNumber', 'buildDate', 'contentType', 'container', 'comment'] as const) if (typeof d[k] === 'string') next[k] = d[k]!.slice(0, 300);
+    if (list.some(x => x !== old && x.name.toLowerCase() === name.toLowerCase())) throw new VaultError(409, 'A device with this name is there already');
+    const room = next.path && path.isAbsolute(next.path) ? await fs.statfs(next.path).catch(() => null) : null;
+    if (room) { next.total = room.blocks * room.bsize; next.free = room.bavail * room.bsize; await fs.appendFile(path.join(this.dir, 'statistics_storage.csv'), storageStatisticsLine(next, new Date())).catch(() => {}); }
+    await this.put('storage.csv', writeStorage(old ? list.map(x => (x === old ? next : x)) : [...list, next]));
+    return this.state();
+  }
+  async removeStorage(id: unknown): Promise<KatalogState> { if (!this.dir) throw new VaultError(409, 'Choose the folder for your catalogs first'); await this.put('storage.csv', writeStorage((await this.storage()).filter(x => x.id !== Number(id)))); return this.state(); }
+  /** Put a tag on a folder, or with `remove` take it off. */
+  async tag(folder: unknown, tag: unknown, remove = false): Promise<KatalogState> {
+    if (!this.dir) throw new VaultError(409, 'Choose the folder for your catalogs first');
+    const f = String(folder ?? '').trim().replace(/[\t\r\n]/g, ' ').replace(/\/+$/, ''), t = String(tag ?? '').trim().replace(/[\t\r\n]/g, ' ').slice(0, 60);
+    if (!f || !t) throw new VaultError(400, 'A tag needs a folder and a name');
+    const list = (await this.tags()).filter(x => !(x.folder === f && x.tag === t));
+    await this.put('tags.csv', writeTags(remove ? list : [...list, { folder: f, tag: t }]));
+    return this.state();
   }
   private async files(name: unknown): Promise<{ name: string; files: FileRow[] }> {
     const full = this.at(name), n = path.basename(full, '.idx'), s = await fs.stat(full).catch(() => null);
@@ -117,7 +145,12 @@ export class Katalog {
   async search(c: Criteria, names?: unknown): Promise<{ rows: Found[]; total: number; size: number }> {
     const want = Array.isArray(names) && names.length ? names.map(String) : (await this.state()).catalogs.map(x => x.name), cats = [];
     for (const n of want.slice(0, 200)) cats.push(await this.files(n));
-    return search(cats, c ?? {});
+    // A search that asked for something is remembered, the newest first.
+    if (c && (c.text?.trim() || c.tag || c.type || c.duplicates || c.sizeMin !== undefined || c.sizeMax !== undefined || c.dateMin || c.dateMax)) {
+      const key = JSON.stringify(c), rest = (await this.searches()).filter(x => JSON.stringify(x) !== key);
+      await this.put('inkmap-searches.json', JSON.stringify([c, ...rest].slice(0, 30))).catch(() => {});
+    }
+    return search(cats, c ?? {}, 2000, c?.tag ? await this.tags() : []);
   }
   async differences(a: unknown, b: unknown, by: { name?: boolean; size?: boolean; date?: boolean } = {}): Promise<{ rows: Found[]; total: number }> { const d = differences(await this.files(a), await this.files(b), by); return { rows: d.slice(0, 2000), total: d.length }; }
   async explore(name: unknown, folder: unknown): Promise<Level & { root: string }> {

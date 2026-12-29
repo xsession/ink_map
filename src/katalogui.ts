@@ -1,11 +1,11 @@
 /** Catalogs of files on discs and other devices: the list of catalogs, searching in them, looking around and counting. */
-import { api, ApiError } from './api.ts';
+import { api } from './api.ts';
 import { h, icon, toast } from './dom.ts';
-import { folderOf, nameOf, sizeText, type Criteria, type FileRow, type Found, type TextHow, type TextIn } from './katalog.ts';
+import { folderOf, nameOf, sizeText, type Criteria, type FileRow, type Found, type Storage, type TextHow, type TextIn } from './katalog.ts';
 import { browse, confirmBox, modal } from './settings.ts';
 import type { KatalogState } from './types.ts';
 
-type Tab = 'catalogs' | 'search' | 'explore' | 'statistics';
+type Tab = 'catalogs' | 'search' | 'explore' | 'statistics' | 'devices' | 'tags';
 const KINDS = ['', 'Image', 'Audio', 'Video', 'Text'] as const;
 const day = (ms: number) => new Date(ms).toLocaleDateString([], { dateStyle: 'medium' });
 const select = <T extends string>(all: readonly (readonly [T, string])[], value: T, on: (v: T) => void, label: string) => { const s = h('select', { 'aria-label': label, onchange: () => on(s.value as T) }, ...all.map(([v, text]) => h('option', { value: v, selected: v === value }, text))); return s; };
@@ -25,7 +25,7 @@ export class KatalogView {
   private busy = false;
   constructor(fail: (e: unknown) => void) { this.fail = fail; }
   async load() {
-    try { this.state = await api.katalog(); } catch (e) { this.state = null; this.el.replaceChildren(h('div', { cls: 'blog-empty' }, h('h1', {}, 'Catalogs'), h('p', {}, e instanceof ApiError && e.status === 403 ? 'Catalogs are kept on the computer where InkMap runs. Open InkMap there.' : (e as Error).message))); return; }
+    try { this.state = await api.katalog(); } catch (e) { this.state = null; this.el.replaceChildren(h('div', { cls: 'blog-empty' }, h('h1', {}, 'Catalogs'), h('p', {}, (e as Error).message))); return; }
     this.draw();
   }
   private names() { return this.state?.catalogs.map(c => c.name) ?? []; }
@@ -36,10 +36,10 @@ export class KatalogView {
         h('button', { type: 'button', cls: 'primary', onclick: () => void this.choose() }, icon('folder'), 'Browse…')));
       return;
     }
-    const tabs = h('div', { cls: 'blog-chips', role: 'tablist' }, ...([['catalogs', 'Catalogs'], ['search', 'Search'], ['explore', 'Explore'], ['statistics', 'Statistics']] as [Tab, string][]).map(([v, label]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(this.tab === v), 'aria-pressed': String(this.tab === v), onclick: () => { this.tab = v; this.draw(); } }, label)));
+    const tabs = h('div', { cls: 'blog-chips', role: 'tablist' }, ...([['catalogs', 'Catalogs'], ['search', 'Search'], ['explore', 'Explore'], ['statistics', 'Statistics'], ['devices', 'Devices'], ['tags', 'Tags']] as [Tab, string][]).map(([v, label]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(this.tab === v), 'aria-pressed': String(this.tab === v), onclick: () => { this.tab = v; this.draw(); } }, label)));
     this.el.replaceChildren(h('header', { cls: 'blog-bar' }, h('h1', {}, 'Catalogs'), h('button', { type: 'button', cls: 'txt blog-dir', title: `${s.dir}\nChoose another folder`, onclick: () => void this.choose() }, icon('folder'), h('span', {}, s.dir.split(/[\\/]/).pop()!)), tabs, h('span', { cls: 'grow' }),
       h('button', { type: 'button', cls: 'primary', onclick: () => void this.create() }, icon('plus'), 'New catalog')), this.body);
-    if (this.tab === 'catalogs') this.drawCatalogs(); else if (this.tab === 'search') this.drawSearch(); else if (this.tab === 'explore') void this.drawExplore(); else void this.drawStatistics();
+    if (this.tab === 'catalogs') this.drawCatalogs(); else if (this.tab === 'search') this.drawSearch(); else if (this.tab === 'explore') void this.drawExplore(); else if (this.tab === 'devices') this.drawDevices(); else if (this.tab === 'tags') this.drawTags(); else void this.drawStatistics();
   }
   private rows(files: (FileRow & { catalog?: string })[], withCatalog: boolean): HTMLElement {
     return h('table', { cls: 'katalog-table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Folder'), h('th', { cls: 'num' }, 'Size'), h('th', {}, 'Changed'), withCatalog && h('th', {}, 'Catalog'))),
@@ -90,13 +90,15 @@ export class KatalogView {
 
   // ---- searching ----------------------------------------------------------------------
   private drawSearch() {
-    const c = this.c, names = this.names(), text = h('input', { type: 'search', value: c.text ?? '', placeholder: 'Words in the name', 'aria-label': 'Words to find', oninput: () => { c.text = text.value; } });
+    const c = this.c, names = this.names(), tagNames = [...new Set((this.state?.tags ?? []).map(t => t.tag))].sort(), past = this.state?.searches ?? [];
+    const describe = (p: Criteria) => [p.text?.trim(), p.type, p.tag && `tag ${p.tag}`, p.duplicates && 'duplicates', (p.sizeMin !== undefined || p.sizeMax !== undefined) && 'by size', (p.dateMin || p.dateMax) && 'by date'].filter(Boolean).join(', ') || 'everything';
+    const text = h('input', { type: 'search', value: c.text ?? '', placeholder: 'Words in the name', 'aria-label': 'Words to find', oninput: () => { c.text = text.value; } });
     const num = (v: number | undefined, on: (n: number | undefined) => void, label: string) => { const i = h('input', { type: 'number', min: '0', step: 'any', value: v === undefined ? '' : String(v / 1e6), 'aria-label': label, placeholder: 'MB', oninput: () => on(i.value === '' ? undefined : Math.round(Number(i.value) * 1e6)) }); return i; };
     const date = (v: string | undefined, on: (s: string | undefined) => void, label: string) => { const i = h('input', { type: 'date', value: (v ?? '').replace(/\//g, '-'), 'aria-label': label, oninput: () => on(i.value ? i.value.replace(/-/g, '/') : undefined) }); return i; };
     const dup = h('input', { type: 'checkbox', checked: this.dup, onchange: () => { this.dup = dup.checked; } });
     const a = h('select', { 'aria-label': 'First catalog' }, ...names.map(n => h('option', {}, n))), b = h('select', { 'aria-label': 'Second catalog' }, ...names.map((n, i) => h('option', { selected: i === 1 }, n)));
     const run = async () => {
-      try { const r = await api.katalogSearch({ ...c, ...(this.dup && { duplicates: { name: true, size: true } }) }, this.within ? [this.within] : []); this.found = { ...r, what: this.dup ? 'files that are there more than once, with the same name and size' : 'files' }; this.drawSearch(); } catch (e) { this.fail(e); }
+      try { const r = await api.katalogSearch({ ...c, ...(this.dup && { duplicates: { name: true, size: true } }) }, this.within ? [this.within] : []); this.found = { ...r, what: this.dup ? 'files that are there more than once, with the same name and size' : 'files' }; this.state = await api.katalog().catch(() => this.state); this.drawSearch(); } catch (e) { this.fail(e); }
     };
     const compare = async () => { try { const r = await api.katalogDifferences(a.value, b.value, { name: true, size: true }); this.found = { ...r, what: `files that only one of “${a.value}” and “${b.value}” has, by name and size` }; this.drawSearch(); } catch (e) { this.fail(e); } };
     const f = this.found;
@@ -108,7 +110,9 @@ export class KatalogView {
         select([['', 'All catalogs'] as const, ...names.map(n => [n, n] as const)], this.within, v => { this.within = v; }, 'Which catalog'),
         h('span', { cls: 'katalog-range' }, 'Size', num(c.sizeMin, n => { c.sizeMin = n; }, 'Smallest size in MB'), '–', num(c.sizeMax, n => { c.sizeMax = n; }, 'Largest size in MB')),
         h('span', { cls: 'katalog-range' }, 'Changed', date(c.dateMin, s => { c.dateMin = s; }, 'From this day'), '–', date(c.dateMax, s => { c.dateMax = s; }, 'To this day')),
+        tagNames.length > 0 && select([['', 'Any tag'] as const, ...tagNames.map(t => [t, `Tag: ${t}`] as const)], c.tag ?? '', v => { c.tag = v || undefined; }, 'Tag on the folder'),
         h('label', { cls: 'check' }, dup, 'Only duplicates'), h('button', { cls: 'primary' }, icon('search'), 'Search')),
+      past.length > 0 && h('div', { cls: 'katalog-form' }, h('span', { cls: 'muted' }, 'Searched before:'), ...past.slice(0, 8).map(p => h('button', { type: 'button', cls: 'txt', onclick: () => { this.c = { how: 'All Words', where: 'File names only', ...p, duplicates: undefined }; this.dup = !!p.duplicates; this.drawSearch(); void run(); } }, describe(p)))),
       names.length > 1 && h('div', { cls: 'katalog-form' }, h('span', { cls: 'muted' }, 'What two catalogs do not share:'), a, b, h('button', { type: 'button', cls: 'txt', onclick: () => void compare() }, 'Compare')),
       f ? h('p', { cls: 'muted' }, `${f.total.toLocaleString()} ${f.what}${f.size !== undefined ? `, ${sizeText(f.size)}` : ''}${f.total > f.rows.length ? `. The first ${f.rows.length.toLocaleString()} are shown.` : '.'}`) : h('p', { cls: 'muted' }, 'Search finds files by name in every catalog, also while their devices are not connected.'),
       f && f.rows.length ? this.rows(f.rows, true) : null);
@@ -129,6 +133,34 @@ export class KatalogView {
         h('div', { cls: 'katalog-folders' }, ...l.folders.map(d => h('button', { type: 'button', onclick: () => go(d.path) }, icon('folder'), h('span', {}, d.name), h('small', {}, `${d.files.toLocaleString()} files · ${sizeText(d.size)}`)))),
         l.files.length ? this.rows(l.files, false) : !l.folders.length ? h('p', { cls: 'muted' }, 'Nothing is listed in this folder.') : null);
     } catch (e) { this.body.replaceChildren(h('div', { cls: 'katalog-form' }, pick), h('p', { cls: 'error' }, (e as Error).message)); }
+  }
+
+  // ---- the devices the catalogs lie on ----------------------------------------------------------
+  private drawDevices() {
+    const list = this.state?.storage ?? [];
+    const edit = (d?: Storage) => modal(d ? `Device “${d.name}”` : 'New device', close => {
+      const f = (label: string, value: string, placeholder = '') => { const i = h('input', { type: 'text', value, placeholder }); return { i, el: field(label, i) }; };
+      const name = f('Name', d?.name ?? '', 'For example: Backup disc 3'), type = f('Kind', d?.type ?? '', 'DVD, USB stick, hard disk …'), location = f('Where it is kept', d?.location ?? '', 'Blue box, shelf 2'), where = f('Path when it is connected', d?.path ?? '', 'So that its free room can be measured'), label = f('Label', d?.label ?? ''), comment = f('Note', d?.comment ?? ''), error = h('p', { cls: 'error' });
+      const pick = h('button', { type: 'button', cls: 'txt browse', onclick: async () => { const p = await browse({ title: 'Where the device is connected', start: where.i.value }); if (p !== null) where.i.value = p; } }, icon('folder'), 'Browse…');
+      const save = async () => { try { this.state = await api.katalogStorage({ id: d?.id, name: name.i.value, type: type.i.value, location: location.i.value, path: where.i.value.trim(), label: label.i.value, comment: comment.i.value }); close(); this.draw(); } catch (e) { error.textContent = (e as Error).message; } };
+      return [name.el, type.el, location.el, h('div', { cls: 'with-browse' }, where.el, pick), label.el, comment.el, error, h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { type: 'button', cls: 'primary', onclick: () => void save() }, 'Save'))];
+    });
+    const remove = async (d: Storage) => { if (!(await confirmBox(`Remove the device “${d.name}” from the list?`, 'Its catalogs stay as they are.', 'Remove'))) return; try { this.state = await api.katalogStorage({ id: d.id, remove: true }); this.draw(); } catch (e) { this.fail(e); } };
+    put(this.body, h('div', { cls: 'katalog-form' }, h('span', { cls: 'muted' }, 'The discs, sticks and drives your catalogs lie on, with where each is kept and how much room it has.'), h('button', { type: 'button', cls: 'txt', onclick: () => void edit() }, 'Add a device…')),
+      list.length > 0 && h('table', { cls: 'katalog-table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Device'), h('th', {}, 'Kind'), h('th', {}, 'Kept'), h('th', { cls: 'num' }, 'Size'), h('th', { cls: 'num' }, 'Free'), h('th', {}, 'Catalogs'), h('th', {}))),
+        h('tbody', {}, ...list.map(d => h('tr', {}, h('td', {}, h('b', {}, d.name), d.comment && h('div', { cls: 'muted' }, d.comment)), h('td', {}, d.type), h('td', {}, d.location), h('td', { cls: 'num' }, d.total ? sizeText(d.total) : ''), h('td', { cls: 'num' }, d.total ? sizeText(d.free) : ''),
+          h('td', { cls: 'muted' }, (this.state?.catalogs ?? []).filter(c => c.storage === d.name).map(c => c.name).join(', ')),
+          h('td', { cls: 'katalog-acts' }, h('button', { type: 'button', cls: 'txt', onclick: () => void edit(d) }, 'Change'), h('button', { type: 'button', cls: 'txt', title: 'Measure its room again; it has to be connected', onclick: async () => { try { this.state = await api.katalogStorage(d); this.draw(); } catch (e) { this.fail(e); } } }, 'Measure'), h('button', { type: 'button', cls: 'txt', onclick: () => void remove(d) }, 'Remove')))))));
+  }
+
+  // ---- tags on folders --------------------------------------------------------------------------
+  private drawTags() {
+    const tags = this.state?.tags ?? [], folder = h('input', { type: 'search', placeholder: 'A folder as a catalog lists it, for example /media/disc/photos', 'aria-label': 'Folder' }), tag = h('input', { type: 'search', placeholder: 'Tag', 'aria-label': 'Tag', list: 'katalog-tags' });
+    const add = async () => { try { this.state = await api.katalogTag(folder.value, tag.value); this.draw(); } catch (e) { this.fail(e); } };
+    put(this.body, h('p', { cls: 'muted' }, 'A tag on a folder marks every file under it. Search can then be kept to one tag, across all catalogs.'),
+      h('form', { cls: 'katalog-form', onsubmit: (e: Event) => { e.preventDefault(); void add(); } }, folder, tag, h('datalist', { id: 'katalog-tags' }, ...[...new Set(tags.map(t => t.tag))].map(t => h('option', { value: t }))), h('button', { cls: 'primary' }, 'Add the tag')),
+      tags.length > 0 && h('table', { cls: 'katalog-table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Tag'), h('th', {}, 'Folder'), h('th', {}))), h('tbody', {}, ...tags.map(t => h('tr', {}, h('td', {}, h('b', {}, t.tag)), h('td', { cls: 'muted' }, t.folder),
+        h('td', { cls: 'katalog-acts' }, h('button', { type: 'button', cls: 'txt', onclick: async () => { try { this.state = await api.katalogTag(t.folder, t.tag, true); this.draw(); } catch (e) { this.fail(e); } } }, 'Take off')))))));
   }
 
   // ---- counting ---------------------------------------------------------------------------

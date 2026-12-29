@@ -6,7 +6,7 @@ import { EditorView, keymap } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 import { basicSetup } from 'codemirror';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { api, ApiError } from './api.ts';
+import { api } from './api.ts';
 import { ask, h, icon, menu, toast } from './dom.ts';
 import { pdfjs } from './pdf.ts';
 import { browse, confirmBox } from './settings.ts';
@@ -95,7 +95,7 @@ export class BookView {
       EditorView.updateListener.of(u => { if (u.docChanged && !this.loading) this.changed(); })] });
   }
   async load() {
-    try { this.state = await api.book(); } catch (e) { this.state = null; this.el.replaceChildren(h('div', { cls: 'blog-empty' }, h('h1', {}, 'Book'), h('p', {}, e instanceof ApiError && e.status === 403 ? 'The book is written on the computer where InkMap runs. Open InkMap there.' : (e as Error).message))); return; }
+    try { this.state = await api.book(); } catch (e) { this.state = null; this.el.replaceChildren(h('div', { cls: 'blog-empty' }, h('h1', {}, 'Book'), h('p', {}, (e as Error).message))); return; }
     this.draw();
     if (this.state.dir && !this.open && this.state.main) await this.openFile(this.state.main);
     if (this.state.dir && this.state.able && !this.result) void this.compile();

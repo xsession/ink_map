@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader';
-import { CD, checkParams, cueSheet, DARK, Interleaver, LIGHT, OFFSET, polar, preview, sample, SECTOR, track, waveHeader, writtenOuter, type CdParams, type Grey } from '../src/cdimage.ts';
+import { adjusted, CD, checkParams, cueSheet, DARK, Interleaver, LIGHT, normalTone, OFFSET, PHOTO, phase, PLAIN, polar, preview, sample, SECTOR, toneByte, track, waveHeader, writtenOuter, type CdParams, type Grey } from '../src/cdimage.ts';
 import { draw, plan, toRGBA } from '../src/disc.ts';
 import { Pieces } from '../src/paper.ts';
 
@@ -54,6 +54,21 @@ test('a picture is written as a track of dark and light bytes, as many sectors a
   const [, a] = polar(p, 20000); assert.equal(sample(g, p, 20000), Math.cos(a) < 0 ? 0 : 255);
   assert.equal(join(track(g, { ...p, usable: 100 })).length, 100 * SECTOR);
   assert.equal(sample({ data: new Uint8Array(4), size: 2 }, { ...p, imageOuter: 10 }, 0), 255, 'outside the picture is white');
+});
+test('greys become bytes: hard edges for codes, scattered dots or four steps for photographs', () => {
+  assert.equal(toneByte(127, PLAIN, 5), DARK); assert.equal(toneByte(128, PLAIN, 5), LIGHT);
+  // The scattering is a fixed pattern: the same place always gives the same number, spread evenly between 0 and 1.
+  const ph = Array.from({ length: 20000 }, (_, i) => phase(i)); assert.ok(ph.every(v => v >= 0 && v < 1)); assert.equal(phase(12345), phase(12345)); assert.equal(phase(0), 0);
+  assert.ok(Math.abs(ph.reduce((a, b) => a + b, 0) / ph.length - 0.5) < 0.01); assert.ok(new Set(ph.map(v => Math.floor(v * 10))).size === 10);
+  // With full scattering a mid grey is light about half of the time, a light grey most of the time.
+  const light = (grey: number) => Array.from({ length: 20000 }, (_, i) => toneByte(grey, { dither: 1, levels: 2, brightness: 0 }, i)).filter(b => b === LIGHT).length / 20000;
+  assert.ok(Math.abs(light(128) - 0.5) < 0.02, String(light(128))); assert.ok(Math.abs(light(64) - 0.25) < 0.02); assert.ok(Math.abs(light(204) - 0.8) < 0.02); assert.ok(light(0) < 0.001, 'black stays black, but for the one place where the pattern is exactly 0'); assert.equal(light(255), 1);
+  const four = (grey: number) => toneByte(grey, { dither: 0, levels: 4, brightness: 0 }, 0); assert.deepEqual([0, 60, 110, 180, 255].map(four), [DARK, 0x10, 0x10, 0x63, LIGHT]);
+  assert.equal(adjusted({ ...PLAIN, brightness: 64 }, 200), 255); assert.equal(adjusted({ ...PLAIN, brightness: -64 }, 100), 36); assert.equal(adjusted({ ...PLAIN, srgb: true }, 128), 55); assert.equal(adjusted({ ...PLAIN, srgb: true }, 255), 255);
+  assert.deepEqual(normalTone({ dither: 9, levels: 3 as never, brightness: -999 }), { dither: 1, levels: 2, brightness: -64, srgb: false }); assert.deepEqual(normalTone({ dither: NaN, levels: 4, brightness: NaN, srgb: true }), { dither: 0, levels: 4, brightness: 0, srgb: true });
+  // A grey picture as a track: without scattering it is all one byte, with it both, in the share of the grey.
+  const size = 200, g: Grey = { data: new Uint8Array(size * size).fill(90), size }, p: CdParams = { ...CD, sectors: 120 }, count = (t: typeof PLAIN) => { let n = 0, all = 0; for (const s of track(g, p, true, false, t)) for (const b of s) { all++; if (b === LIGHT) n++; } return n / all; };
+  assert.equal(count(PLAIN), 0); const share = count({ ...PHOTO, dither: 1 }); assert.ok(Math.abs(share - 90 / 255) < 0.02, String(share)); assert.ok(count(PHOTO) > 0.2 && count(PHOTO) < share + 0.2);
 });
 test('QR codes drawn for a disc are read again from the finished track', async () => {
   const bytes = Uint8Array.from({ length: 500 }, (_, i) => (i * 97 + (i >> 2) * 13) & 255), pl = (await plan(bytes, 'cd', 'medium'))!, px = 1500;

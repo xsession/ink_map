@@ -944,7 +944,7 @@ async function paperCopy() {
 }
 /** The open note, or any file, as QR codes for the data side of a disc. */
 async function discCopy(file?: File) {
-  const near = (await api.status()).near, ui = await import('./paperui.ts');
+  const near = (await api.status()).tools, ui = await import('./paperui.ts');
   const burn = (cue: string) => { burnView.offer(cue); openBurn(); };
   if (file) { await ui.discDialog(file.name, new Uint8Array(await file.arrayBuffer()), download, near, '', burn); return; }
   if (!cur) return;

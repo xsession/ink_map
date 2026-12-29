@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { differences, endingOf, explore, folderOf, nameOf, readCatalog, readHeader, search, sizeText, stamp, statistics, statisticsLine, typeOf, writeCatalog, type CatalogMeta, type FileRow } from '../src/katalog.ts';
+import { differences, emptyStorage, endingOf, explore, folderOf, nameOf, readCatalog, readHeader, readStorage, readTags, search, sizeText, stamp, statistics, statisticsLine, storageStatisticsLine, typeOf, writeCatalog, writeStorage, writeTags, type CatalogMeta, type FileRow } from '../src/katalog.ts';
 
 const meta: CatalogMeta = { name: 'Backup disc', sourcePath: '/media/disc', fileCount: 0, totalFileSize: 0, includeHidden: false, fileType: '', storage: 'Shelf 2', includeSymblinks: false, isFullDevice: true, includeMetadata: false, appVersion: '2.2' };
 const files: FileRow[] = [
@@ -73,7 +73,7 @@ test('a folder is listed into a catalog file, brought up to date, searched and t
     assert.deepEqual(rel(await listFiles(src, { fileType: 'Image' })), ['a/b/photo.JPG']);
     assert.deepEqual(rel(await listFiles(src, { includeSymblinks: true })).filter(f => f.startsWith('link/')), ['link/b/photo.JPG', 'link/one.txt'], 'a link is followed only when asked');
     const k = new Katalog(path.join(tmp, 'k.json'));
-    assert.deepEqual(await k.state(), { dir: '', catalogs: [] }); await assert.rejects(k.scan({ name: 'x', source: src }), /Choose the folder/);
+    assert.deepEqual(await k.state(), { dir: '', catalogs: [], storage: [], tags: [], searches: [] }); await assert.rejects(k.scan({ name: 'x', source: src }), /Choose the folder/);
     await k.choose(col);
     for (const bad of ['', '../x', 'a/b', '.hidden', 'x:y', 'ends. ']) await assert.rejects(k.scan({ name: bad, source: src }), /plain name/, bad);
     await assert.rejects(k.scan({ name: 'x', source: 'rel' }), /whole path/); await assert.rejects(k.scan({ name: 'x', source: path.join(tmp, 'gone') }), /not there/);
@@ -91,6 +91,31 @@ test('a folder is listed into a catalog file, brought up to date, searched and t
     assert.equal((await k.differences('My disc', 'Copy', { name: true })).total, 2); assert.equal((await k.search({ text: 'one' }, ['Copy'])).total, 1);
     s = await k.remove('Copy'); assert.deepEqual(s.catalogs.map(c => c.name), ['My disc']); assert.equal((await fs.readdir(path.join(col, 'removed'))).length, 1, 'the file is kept aside');
     await assert.rejects(k.remove('Copy'), /no longer there/); await assert.rejects(k.statistics('Copy'), /no catalog/);
+    // Devices with their room, tags on folders, and the searches that were made.
+    s = await k.saveStorage({ name: 'Blue stick', type: 'USB', location: 'drawer', path: src, comment: 'a\tb' });
+    assert.equal(s.storage.length, 1); assert.deepEqual([s.storage[0].id, s.storage[0].name, s.storage[0].type, s.storage[0].comment], [1, 'Blue stick', 'USB', 'a b'], 'a tab cannot break the line'); assert.ok(s.storage[0].total > 0 && s.storage[0].free > 0, 'its room is measured');
+    assert.match(await fs.readFile(path.join(col, 'storage.csv'), 'utf8'), /^ID\tName\tType\tLocation\tPath\tLabel\tFileSystem\tTotal\tFree\tBrandModel\tSerialNumber\tBuildDate\tContentType\tContainer\tComment\t\n1\tBlue stick\tUSB\tdrawer\t/);
+    assert.match(await fs.readFile(path.join(col, 'statistics_storage.csv'), 'utf8'), /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\tBlue stick\t\d+\t\d+\t1\tupdate\n$/);
+    await assert.rejects(k.saveStorage({ name: 'blue STICK' }), /already/); await assert.rejects(k.saveStorage({ name: ' ' }), /Give the device a name/);
+    s = await k.saveStorage({ id: 1, name: 'Blue stick', location: 'shelf' }); assert.equal(s.storage[0].location, 'shelf'); assert.equal(s.storage[0].type, 'USB', 'what is not named stays');
+    s = await k.saveStorage({ name: 'Away', path: path.join(tmp, 'not connected') }); assert.deepEqual([s.storage[1].id, s.storage[1].total], [2, 0]); s = await k.removeStorage(2); assert.equal(s.storage.length, 1);
+    s = await k.tag(path.join(src, 'a').split(path.sep).join('/') + '/', 'Family'); assert.deepEqual(s.tags, [{ folder: path.join(src, 'a').split(path.sep).join('/'), tag: 'Family' }]); s = await k.tag(s.tags[0].folder, 'Family'); assert.equal(s.tags.length, 1, 'the same tag is not added twice');
+    assert.deepEqual((await k.search({ tag: 'Family' })).rows.map(f => nameOf(f.path)).sort(), ['one.txt', 'photo.JPG']); assert.equal((await k.search({ tag: 'Nothing has this' })).total, 0); await assert.rejects(k.tag('', 'x'), /needs a folder/);
+    s = await k.state(); assert.deepEqual(s.searches.slice(0, 2), [{ tag: 'Nothing has this' }, { tag: 'Family' }]); assert.ok(!s.searches.some(c => Object.keys(c).length === 0), 'a search for everything is not remembered');
+    s = await k.tag(s.tags[0].folder, 'Family', true); assert.deepEqual(s.tags, []);
     const again = new Katalog(path.join(tmp, 'k.json')); await again.load(); assert.equal((await again.state()).catalogs.length, 1);
   } finally { await fs.rm(tmp, { recursive: true, force: true }); }
+});
+
+test('devices and tags are kept as Katalog keeps them', () => {
+  const d = { ...emptyStorage(3, 'Disc 3'), type: 'DVD', location: 'box', path: '/media/disc', total: 4_700_000_000, free: 100, comment: 'a\nb' }, text = writeStorage([d, emptyStorage(4, 'Stick')]);
+  assert.equal(text.split('\n')[0], 'ID\tName\tType\tLocation\tPath\tLabel\tFileSystem\tTotal\tFree\tBrandModel\tSerialNumber\tBuildDate\tContentType\tContainer\tComment\t');
+  assert.equal(text.split('\n')[1], '3\tDisc 3\tDVD\tbox\t/media/disc\t\t\t4700000000\t100\t\t\t\t\t\ta b');
+  assert.deepEqual(readStorage(text), [{ ...d, comment: 'a b' }, emptyStorage(4, 'Stick')]); assert.deepEqual(readStorage(''), []); assert.deepEqual(readStorage('ID\tName\t\n\n7\tOld\r\n').map(x => [x.id, x.name]), [[7, 'Old']]);
+  assert.equal(storageStatisticsLine(d, new Date(2026, 0, 2, 3, 4, 5)), '2026-01-02 03:04:05\tDisc 3\t100\t4700000000\t3\tupdate\n');
+  const tags = [{ folder: '/media/disc/photos', tag: 'Family' }, { folder: 'D:/music', tag: 'To sort' }];
+  assert.equal(writeTags(tags), '/media/disc/photos\tFamily\nD:/music\tTo sort\n'); assert.deepEqual(readTags(writeTags(tags) + 'broken line\n\tno folder\n'), tags);
+  const cats = [{ name: 'A', files }];
+  assert.deepEqual(search(cats, { tag: 'Family' }, 100, [{ folder: '/media/disc/photos/', tag: 'Family' }, { folder: '/media/disc/docs', tag: 'Work' }]).rows.map(f => nameOf(f.path)), ['Holiday beach.jpg', 'holiday hills.JPG', 'cat.png']);
+  assert.equal(search(cats, { tag: 'Family' }, 100, [{ folder: '/media/disc/photo', tag: 'Family' }]).total, 0, 'a folder is not the beginning of another name');
 });

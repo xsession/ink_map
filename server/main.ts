@@ -103,6 +103,8 @@ async function file(res: http.ServerResponse, abs: string, cache: string) {
 /** `near` is true for requests from this computer. */
 async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<unknown> {
   const here = () => { if (!near) throw new VaultError(403, 'Change this on the computer where InkMap runs'); };
+  // Blog, book, catalogs and disc writer reach files outside the notes. A paired phone or tablet may use them only where that was turned on here.
+  const local = () => { if (!near && !lan.tools) throw new VaultError(403, 'On the computer where InkMap runs, turn on “Blog, book, catalogs and disc writer on paired devices” in Settings, Devices'); };
   const q = (k: string) => url.searchParams.get(k) ?? '';
   const route = `${req.method} ${url.pathname}`;
   // A custom header forces a CORS preflight, so other websites cannot write to the vault.
@@ -116,8 +118,8 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
   // Asking whether the vault is open must not keep it open, nor must work done while nobody is there.
   if (route !== 'GET /api/status' && !req.headers['x-inkmap-background']) idle.touch();
   if (route === 'POST /api/pdftext') { await vault.addPdfText(q('src'), (await body(req)).toString('utf8')); return {}; }
-  if (route === 'POST /api/disc/track') { here(); return disc.begin(await body(req), q('dir'), q('name'), q('grade')); }
-  if (route === 'POST /api/blog/picture') { here(); return blog.addPicture(q('name'), await body(req)); }
+  if (route === 'POST /api/disc/track') { local(); return disc.begin(await body(req), q('dir'), q('name'), q('grade')); }
+  if (route === 'POST /api/blog/picture') { local(); return blog.addPicture(q('name'), await body(req)); }
   if (route === 'POST /api/asset') return { src: await vault.addAsset(req.headers['content-type'] ?? '', await body(req), q('name')) };
   if (route === 'POST /api/sound') { await vault.addSound(q('id'), Number(q('n')), await body(req), { path: q('path'), at: Number(q('at')), type: req.headers['content-type'] ?? '' }); return {}; }
   if (route === 'POST /api/print') { await vault.index(); return { src: await vault.addAsset('application/pdf', await officeToPdf(q('name'), await body(req))) }; }
@@ -206,43 +208,45 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
     case 'POST /api/restore': return { path: await vault.restore(b) };
     case 'POST /api/empty-trash': return { count: await vault.emptyTrash() };
     case 'GET /api/lan': here(); return lan.state();
-    case 'PUT /api/lan': here(); await lan.set(b.on === true); return lan.state();
+    case 'PUT /api/lan': here(); if (typeof b.tools === 'boolean') await lan.setTools(b.tools); if (typeof b.on === 'boolean') await lan.set(b.on); return lan.state();
     case 'POST /api/lan/code': here(); return lan.newCode();
     case 'POST /api/lan/remove': here(); await lan.remove(String(b.id)); return lan.state();
-    case 'GET /api/burn': here(); return burner.state();
-    case 'GET /api/burn/media': here(); return burner.media(q('dev'));
-    case 'POST /api/burn/look': here(); return burner.look(b.image);
-    case 'POST /api/burn/preview': here(); return burner.preview(b);
-    case 'POST /api/burn/start': here(); return burner.start(b);
-    case 'DELETE /api/burn': here(); return burner.cancel();
-    case 'GET /api/katalog': here(); return katalog.state();
-    case 'PUT /api/katalog': here(); return katalog.choose(b.dir);
-    case 'POST /api/katalog/scan': here(); return b.again === true && !b.source ? katalog.update(b.name) : katalog.scan(b, b.again === true);
-    case 'POST /api/katalog/remove': here(); return katalog.remove(b.name);
-    case 'POST /api/katalog/search': here(); return katalog.search(b.criteria ?? {}, b.catalogs);
-    case 'POST /api/katalog/differences': here(); return katalog.differences(b.a, b.b, b.by ?? {});
-    case 'POST /api/katalog/explore': here(); return katalog.explore(b.name, b.folder);
-    case 'POST /api/katalog/statistics': here(); return katalog.statistics(b.name);
-    case 'GET /api/disc/track': here(); return disc.state;
-    case 'DELETE /api/disc/track': here(); return disc.cancel();
-    case 'GET /api/book': here(); return book.state();
-    case 'PUT /api/book': here(); return book.choose(b.dir, b.main);
-    case 'GET /api/book/file': here(); return book.read(q('path'));
-    case 'PUT /api/book/file': here(); return book.write(b.path, b.text, b.mtime, b.fresh === true);
-    case 'POST /api/book/compile': here(); return book.compile();
-    case 'POST /api/book/pdf': here(); return book.savePdf();
-    case 'POST /api/book/commit': here(); return book.commit(b.message);
-    case 'POST /api/book/push': here(); return book.push();
-    case 'GET /api/blog': here(); return blog.state();
-    case 'PUT /api/blog': here(); return blog.choose(b.dir);
-    case 'GET /api/blog/post': here(); return blog.read(q('file'));
-    case 'PUT /api/blog/post': here(); return blog.write(b.file, b.md, b.mtime, b.fresh === true);
-    case 'GET /api/blog/picture': here(); return (await blog.picture(q('src'))) ?? {};
-    case 'POST /api/blog/commit': here(); return blog.commit(b.message);
-    case 'POST /api/blog/push': here(); return blog.push();
-    case 'GET /api/folders': here(); return listFolder(q('path'), q('files') === '1');
+    case 'GET /api/burn': local(); return burner.state();
+    case 'GET /api/burn/media': local(); return burner.media(q('dev'));
+    case 'POST /api/burn/look': local(); return burner.look(b.image);
+    case 'POST /api/burn/preview': local(); return burner.preview(b);
+    case 'POST /api/burn/start': local(); return burner.start(b);
+    case 'DELETE /api/burn': local(); return burner.cancel();
+    case 'GET /api/katalog': local(); return katalog.state();
+    case 'PUT /api/katalog': local(); return katalog.choose(b.dir);
+    case 'POST /api/katalog/scan': local(); return b.again === true && !b.source ? katalog.update(b.name) : katalog.scan(b, b.again === true);
+    case 'POST /api/katalog/remove': local(); return katalog.remove(b.name);
+    case 'POST /api/katalog/storage': local(); return b.remove === true ? katalog.removeStorage(b.id) : katalog.saveStorage(b);
+    case 'POST /api/katalog/tag': local(); return katalog.tag(b.folder, b.tag, b.remove === true);
+    case 'POST /api/katalog/search': local(); return katalog.search(b.criteria ?? {}, b.catalogs);
+    case 'POST /api/katalog/differences': local(); return katalog.differences(b.a, b.b, b.by ?? {});
+    case 'POST /api/katalog/explore': local(); return katalog.explore(b.name, b.folder);
+    case 'POST /api/katalog/statistics': local(); return katalog.statistics(b.name);
+    case 'GET /api/disc/track': local(); return disc.state;
+    case 'DELETE /api/disc/track': local(); return disc.cancel();
+    case 'GET /api/book': local(); return book.state();
+    case 'PUT /api/book': local(); return book.choose(b.dir, b.main);
+    case 'GET /api/book/file': local(); return book.read(q('path'));
+    case 'PUT /api/book/file': local(); return book.write(b.path, b.text, b.mtime, b.fresh === true);
+    case 'POST /api/book/compile': local(); return book.compile();
+    case 'POST /api/book/pdf': local(); return book.savePdf();
+    case 'POST /api/book/commit': local(); return book.commit(b.message);
+    case 'POST /api/book/push': local(); return book.push();
+    case 'GET /api/blog': local(); return blog.state();
+    case 'PUT /api/blog': local(); return blog.choose(b.dir);
+    case 'GET /api/blog/post': local(); return blog.read(q('file'));
+    case 'PUT /api/blog/post': local(); return blog.write(b.file, b.md, b.mtime, b.fresh === true);
+    case 'GET /api/blog/picture': local(); return (await blog.picture(q('src'))) ?? {};
+    case 'POST /api/blog/commit': local(); return blog.commit(b.message);
+    case 'POST /api/blog/push': local(); return blog.push();
+    case 'GET /api/folders': local(); return listFolder(q('path'), q('files') === '1');
     case 'PUT /api/folder': here(); await moveTo(b.path, b.make === true); return {};
-    case 'GET /api/status': return { near, vault: vault.root, seat, folder: { git: near ? await gitOf(vault.root) : null, recent: near ? recentFolders(vault.root) : [], given: place.from === 'given' }, state: await vault.state(), model: await modelReady(), office: await officeReady(), backup: backups.state, sync: sync.state(), recovery: !!(await vault.keyFile())?.recovery, autoLock: idle.minutes };
+    case 'GET /api/status': return { tools: near || lan.tools, near, vault: vault.root, seat, folder: { git: near ? await gitOf(vault.root) : null, recent: near ? recentFolders(vault.root) : [], given: place.from === 'given' }, state: await vault.state(), model: await modelReady(), office: await officeReady(), backup: backups.state, sync: sync.state(), recovery: !!(await vault.keyFile())?.recovery, autoLock: idle.minutes };
     case 'POST /api/unlock': await vault.unlock(String(b.password)); return {};
     case 'POST /api/lock': vault.forget(); await assistant.clear(); return {};
     case 'POST /api/encrypt': await vault.encrypt(b.password); await sync.forgetBase(); return {};
@@ -307,7 +311,7 @@ const answer = (near: boolean): http.RequestListener => async (req, res) => {
       return;
     }
     if (p === '/book.pdf') {
-      if (!near) throw new VaultError(403, 'The book is read on the computer where InkMap runs');
+      if (!near && !lan.tools) throw new VaultError(403, 'The book is read on the computer where InkMap runs');
       if (!book.made) throw new VaultError(404, 'The book is not compiled yet');
       res.writeHead(200, { 'content-type': 'application/pdf', 'cache-control': 'no-store' }).end(book.made); return;
     }

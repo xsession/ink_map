@@ -10,7 +10,7 @@ import { VaultError, writeAtomic } from './store.ts';
 import type { LanState } from '../src/types.ts';
 
 interface Device { id: string; name: string; hash: string; made: number; seen: number }
-interface Saved { on: boolean; devices: Device[] }
+interface Saved { on: boolean; devices: Device[]; /** Paired devices may use what reaches beyond the notes: blog, book, catalogs, disc writer, and the folders of this computer. */ tools?: boolean }
 const DAY = 864e5, CODE_LIFE = 10 * 60_000, TRIES = 10;
 /** Without characters that are easily taken for one another. */
 const LETTERS = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
@@ -85,13 +85,16 @@ export class Lan {
   /** Let go of the port. What is set stays as it is. */
   close() { return this.stop(); }
   private stop() { return this.queue(async () => { clearInterval(this.timer); this.code = null; const g = this.gate; this.gate = this.tls = null; g?.close(); for (const s of this.socks) s.destroy(); }); }
+  /** Whether paired devices may use the blog, the book, the catalogs and the disc writer. */
+  get tools(): boolean { return this.saved.tools === true; }
+  async setTools(on: boolean) { this.saved.tools = on; await this.save(); }
   async set(on: boolean) {
     if (!on && this.forced) throw new VaultError(409, 'InkMap was started with --lan, which keeps this on');
     this.saved.on = on; await this.save(); if (on) await this.start(); else await this.stop();
   }
   async state(): Promise<LanState> {
     const list = this.running ? [...addresses(), localName()] : [];
-    return { on: this.saved.on || this.forced, running: this.running, forced: this.forced, error: this.error, port: this.port, hosts: list, fingerprint: this.running ? new X509Certificate((await this.authority()).root).fingerprint256 : '',
+    return { tools: this.tools, on: this.saved.on || this.forced, running: this.running, forced: this.forced, error: this.error, port: this.port, hosts: list, fingerprint: this.running ? new X509Certificate((await this.authority()).root).fingerprint256 : '',
       devices: this.saved.devices.map(({ id, name, made, seen }) => ({ id, name, made, seen })) };
   }
   async root(): Promise<Buffer> { return new X509Certificate((await this.authority()).root).raw; }

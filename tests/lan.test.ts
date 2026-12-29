@@ -86,6 +86,16 @@ test('other devices get in only when paired', async t => {
   cookie = set.split(';')[0];
   assert.match((await sec('GET', '/api/index')).body, /Secret plan/); assert.equal(JSON.parse((await sec('GET', '/api/status')).body).near, false);
   for (const [m, p] of [['GET', '/api/lan'], ['POST', '/api/lan/code'], ['PUT', '/api/ai'], ['PUT', '/api/backup']]) assert.equal((await sec(m, p, m === 'GET' ? undefined : {})).status, 403, p);
+  // What reaches beyond the notes stays shut for a paired device, until it is opened on the computer itself.
+  const beyond: [string, string][] = [['GET', '/api/blog'], ['GET', '/api/book'], ['GET', '/api/katalog'], ['GET', '/api/burn'], ['GET', '/api/folders?path='], ['GET', '/api/disc/track'], ['PUT', '/api/blog'], ['POST', '/api/burn/start']];
+  for (const [m, p] of beyond) { const r = await sec(m, p, m === 'GET' ? undefined : {}); assert.equal(r.status, 403, p); assert.match(r.body, /turn on/); }
+  assert.equal((await sec('GET', '/book.pdf')).status, 403); assert.equal(JSON.parse((await sec('GET', '/api/status')).body).tools, false);
+  assert.equal((await sec('PUT', '/api/lan', { tools: true })).status, 403, 'a device cannot open this for itself');
+  assert.equal((await near('PUT', '/api/lan', { tools: true })).body.tools, true); assert.equal((await near('GET', '/api/lan')).body.on, true, 'the other setting is left as it was');
+  for (const [m, p] of beyond.filter(x => x[0] === 'GET')) assert.equal((await sec(m, p)).status, 200, p);
+  assert.equal(JSON.parse((await sec('GET', '/api/status')).body).tools, true); assert.equal((await sec('POST', '/api/burn/start', {})).status, 400, 'now it is the task that is refused, not the device');
+  for (const [m, p] of [['GET', '/api/lan'], ['PUT', '/api/ai'], ['PUT', '/api/backup'], ['PUT', '/api/folder']]) assert.equal((await sec(m, p, m === 'GET' ? undefined : {})).status, 403, `${p} stays shut`);
+  assert.equal((await near('PUT', '/api/lan', { tools: false })).body.tools, false); assert.equal((await sec('GET', '/api/blog')).status, 403);
   const dir = path.join(d, 'x/inkmap/lan'), file = (await fs.readdir(dir)).find(f => f.startsWith('devices-'))!;
   assert.ok(!(await fs.readFile(path.join(dir, file), 'utf8')).includes(cookie.split('=')[1]));
   if (process.platform !== 'win32') assert.equal((await fs.stat(path.join(dir, 'authority.json'))).mode & 0o77, 0);

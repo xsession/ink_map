@@ -91,6 +91,8 @@ export interface Criteria {
   dateMin?: string; dateMax?: string;
   /** Only files that are there more than once, alike in what is named. */
   duplicates?: { name?: boolean; size?: boolean; date?: boolean };
+  /** Only files in folders that carry this tag. */
+  tag?: string;
 }
 export interface Found extends FileRow { catalog: string }
 function textTest(c: Criteria): (f: FileRow) => boolean {
@@ -101,13 +103,15 @@ function textTest(c: Criteria): (f: FileRow) => boolean {
   return f => hit((where === 'File names only' ? nameOf(f.path) : where === 'Folder path only' ? folderOf(f.path) : f.path).toLowerCase());
 }
 /** The files of some catalogs that fit. `most` bounds the list; `total` and `size` count all that fit. */
-export function search(catalogs: { name: string; files: FileRow[] }[], c: Criteria, most = 2000): { rows: Found[]; total: number; size: number } {
+export function search(catalogs: { name: string; files: FileRow[] }[], c: Criteria, most = 2000, tags: Tag[] = []): { rows: Found[]; total: number; size: number } {
   const text = textTest(c), min = c.dateMin ?? '', max = c.dateMax ? c.dateMax + ' 99' : '';
+  const tagged = c.tag ? tags.filter(t => t.tag === c.tag).map(t => t.folder.replace(/\/+$/, '') + '/') : null;
   let all: Found[] = [];
   for (const cat of catalogs) for (const f of cat.files) {
     if (c.type && typeOf(f.path) !== c.type) continue;
     if ((c.sizeMin !== undefined && f.size < c.sizeMin) || (c.sizeMax !== undefined && f.size > c.sizeMax)) continue;
     if ((min && f.date < min) || (max && f.date > max)) continue;
+    if (tagged && !tagged.some(t => f.path.startsWith(t))) continue;
     if (text(f)) all.push({ ...f, catalog: cat.name });
   }
   if (c.duplicates) {
@@ -158,3 +162,30 @@ export function sizeText(n: number): string {
   let u = 0, v = n; while (v >= 1000 && u < units.length - 1) { v /= 1000; u++; }
   return u ? `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[u]}` : `${n} bytes`;
 }
+
+// ---- devices, and tags on folders -----------------------------------------------------------------
+/** A disc, stick or drive that catalogs lie on, as a line of Katalog's `storage.csv`. */
+export interface Storage { id: number; name: string; type: string; location: string; path: string; label: string; fileSystem: string; total: number; free: number; brandModel: string; serialNumber: string; buildDate: string; contentType: string; container: string; comment: string }
+const STORAGE: [head: string, key: keyof Storage][] = [['ID', 'id'], ['Name', 'name'], ['Type', 'type'], ['Location', 'location'], ['Path', 'path'], ['Label', 'label'], ['FileSystem', 'fileSystem'], ['Total', 'total'], ['Free', 'free'],
+  ['BrandModel', 'brandModel'], ['SerialNumber', 'serialNumber'], ['BuildDate', 'buildDate'], ['ContentType', 'contentType'], ['Container', 'container'], ['Comment', 'comment']];
+const cell = (v: unknown) => String(v ?? '').replace(/[\t\r\n]/g, ' ');
+export const emptyStorage = (id: number, name: string): Storage => ({ id, name, type: '', location: '', path: '', label: '', fileSystem: '', total: 0, free: 0, brandModel: '', serialNumber: '', buildDate: '', contentType: '', container: '', comment: '' });
+/** The text of `storage.csv`: a line of headings, then a line for every device, with tabs between the fields. */
+export const writeStorage = (list: Storage[]) => `${STORAGE.map(c => c[0]).join('\t')}\t\n${list.map(d => STORAGE.map(c => cell(d[c[1]])).join('\t') + '\n').join('')}`;
+export function readStorage(text: string): Storage[] {
+  const out: Storage[] = [];
+  for (const raw of text.split('\n').slice(1)) {
+    const f = raw.replace(/\r$/, '').split('\t');
+    if (f.length < 2 || !f[1]) continue;
+    const d = emptyStorage(Number(f[0]) || out.length + 1, f[1]);
+    STORAGE.forEach(([, key], n) => { if (n < 2 || f[n] === undefined) return; if (key === 'total' || key === 'free') d[key] = Number(f[n]) || 0; else if (key !== 'id' && key !== 'name') d[key] = f[n]; });
+    out.push(d);
+  }
+  return out;
+}
+/** The line Katalog adds to `statistics_storage.csv` when the room on a device is measured. */
+export const storageStatisticsLine = (d: Storage, when: Date, kind: 'update' | 'snapshot' = 'update') => `${stamp(when, '-')}\t${cell(d.name)}\t${d.free}\t${d.total}\t${d.id}\t${kind}\n`;
+/** A tag on a folder: every file under it carries the tag. One line of Katalog's `tags.csv`. */
+export interface Tag { folder: string; tag: string }
+export const writeTags = (tags: Tag[]) => tags.map(t => `${cell(t.folder)}\t${cell(t.tag)}\n`).join('');
+export const readTags = (text: string): Tag[] => text.split('\n').map(l => l.replace(/\r$/, '').split('\t')).filter(f => f.length === 2 && f[0] && f[1]).map(([folder, tag]) => ({ folder, tag }));

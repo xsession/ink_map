@@ -327,10 +327,17 @@ does the same for any small file.
 - **Disc to image:** a data disc copied into an `.iso` file. **Make an image:** an `.iso` file from files, without a disc.
 - **Look into an image:** the files in an `.iso`, without mounting it. **Erase:** a rewritable disc.
 
-It shows the drive, what it can write, and the disc in it. Before anything is written or erased it shows the exact commands
+It shows the drive, what it can write, and the disc in it. Before anything is written or erased it shows what will be run
 and asks; *Only try it* runs the drive with the laser off. While a task runs there is a progress bar, a *Stop* button and
-what the programs print. The work is done by the burning programs of Linux: `wodim`, `growisofs`, `genisoimage`, `cdrdao`,
-`dvd+rw-mediainfo`, `dvd+rw-format`, `isoinfo`, `dd` and `eject`; to use a drive you have to be in the group `cdrom`.
+what the programs print.
+
+- **Images** are made, read from a disc and looked into by InkMap itself (`src/iso.ts`), the same on every system. They are
+  ISO 9660 images with Joliet names, which Linux, Windows, macOS and Android read.
+- **On Linux** the writing is done by `wodim`, `growisofs` and `cdrdao`, with `dvd+rw-mediainfo`, `dvd+rw-format` and `eject`;
+  to use a drive you have to be in the group `cdrom`.
+- **On Windows** the burner that is part of Windows (IMAPI2) does the writing, driven through PowerShell. It shows no progress
+  while it writes and cannot try a burn without writing.
+- **From Android**, or any paired phone or tablet, the disc writer works the drive of the computer InkMap runs on; see below.
 
 ### Catalogs
 
@@ -338,7 +345,8 @@ what the programs print. The work is done by the burning programs of Linux: `wod
 catalog* reads the names, sizes and dates under a folder, never what is in the files. *Search* finds files by words (all, any,
 exact phrase, begins with), kind, size and date in every catalog, shows duplicates, and compares two catalogs. *Explore* walks
 through the folders of a catalog, *Statistics* counts by kind and ending and lists the largest files. *Update* lists a device
-again. This is the core of [Katalog](https://github.com/StephaneCouturier/Katalog), carried over to TypeScript; the catalog files
+again. *Devices* keeps the discs, sticks and drives with where each is kept and how much room it has; *Tags* puts a tag on a
+folder, and search can be kept to one tag. The last searches are offered again. This is the core of [Katalog](https://github.com/StephaneCouturier/Katalog), carried over to TypeScript; the catalog files
 are Katalog's own `.idx` files, so a collection folder of Katalog can be opened as it is.
 
 ### Blog
@@ -356,6 +364,18 @@ the chapters together. It shows the files as a tree, the file being written with
 it. The book is compiled a moment after each change (or with Ctrl+Enter); mistakes are listed with file and line, and a click goes
 there. *Contents* lists the headings with their pages. *PDF* saves the book or writes it beside the main file. *Commit…* and
 *Send…* work as in the blog. The compiler is part of InkMap, so Typst does not have to be installed.
+
+### Linux, Windows and Android
+
+InkMap's server runs on Linux and Windows (`start.sh`, `start.bat`). Android is served as before: a paired phone or tablet
+opens InkMap in its browser or as a web app. The blog, the book, the catalogs and the disc writer reach files outside the
+notes, so they are shut for paired devices until you turn on *Blog, book, catalogs and disc writer on paired devices* in
+Settings → Devices, on the computer itself. With it on, the phone writes posts and chapters, searches the catalogs, and
+starts a burn in the computer's drive; the *Browse…* window then shows the folders of the computer.
+
+What differs between the systems: catalogs list paths with `/` on both, so a collection can move between them; the book's
+Typst compiler comes as a ready-made part for Linux and Windows on x64 and arm64; dictation and the visual editor are as
+before.
 
 ### Choosing folders and files
 
@@ -456,13 +476,17 @@ handwriting model are in `~/.local/share/inkmap`.
   0.2 mm come out on a real disc, and how a real photograph reads, is not known. The CD track was not compared byte for byte with
   Disc Image Studio's own, since .NET is not installed here.
 - The disc writer has not written a disc yet: the computer it was built on has a drive that only reads. Tested are the commands
-  it builds, how it reads the programs' answers, making an image and looking into it, and that nothing is written without a
-  drive that can write and a clear yes. It works on Linux only, cannot mount an image as a drive, and does not copy audio CDs
-  or protected films.
+  it builds, how it reads the programs' answers, making an image and reading one back (also with the system's own program),
+  copying a disc into an image with a file standing in for the drive, and that nothing is written without a drive that can
+  write and a clear yes. It cannot mount an image as a drive, and does not copy audio CDs or protected films.
+- The Windows side of the disc writer was written without a Windows computer and has never run. Its PowerShell lines are
+  tested only for what they contain. On Windows an audio CD is written track at once, which puts two seconds of silence
+  before the track; whether the picture of *Disc copy as QR codes* still lands in place that way is not known.
+- An image holds no file of 4 GiB or more, and no names longer than 103 letters.
 - Of Disc Image Studio only the CD audio path with two tones and an even track pitch is carried over: no DVD, no Blu-ray, no
   burning, no calibration from photographs, no dithering or colour.
-- Of Katalog the catalogs, search, duplicates, differences, exploring and statistics are carried over: no storage devices with
-  their free space, no tags, no saved searches, no media metadata.
+- Of Katalog the catalogs, search, duplicates, differences, exploring, statistics, devices and tags are carried over. Its
+  history of searches is replaced by InkMap's own short list, and media metadata (length of films, size of pictures) is not read.
 - The blog and the book are written on the computer where InkMap runs, not from a paired phone. The first compile of a long book
   takes some seconds, during which InkMap answers nothing else.
 - No layers. Recordings are not turned into text. Obsidian plugins do not work.

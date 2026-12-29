@@ -6,7 +6,8 @@
 // path of Disc Image Studio (https://github.com/JiaFeiMiao-K-Cat/DiscImageStudio): CdDiscParameters,
 // CdImageSampler, CdToneMapping, CddaInterleaveTable, CddaInterleaver, CdWaveFile and the track preview of
 // CdTrackGenerator. Its delay table comes from CDImage (https://github.com/arduinocelentano/cdimage).
-// Ported for InkMap in 2026-12; of the original only the plain two-level picture with an even track pitch is here.
+// The tones (ToneProfile, ToneDither, the two palettes of CdToneMapping) are ported too. Ported for InkMap in 2026-12;
+// what is not here is the uneven track pitch that the original fits to a measured disc, and its colour modes.
 //
 // How it works: a CD is one long spiral of bytes. Where each byte lies on the disc follows from the radii of the
 // disc and its length, so the picture is asked for its grey value at that spot, and a byte that reads as dark or as
@@ -87,6 +88,36 @@ export class Interleaver {
   }
 }
 
+// ---- tones ---------------------------------------------------------------------------------------
+/** How grey values become bytes: with two or four kinds of byte, and with a scattering that makes greys of them. */
+export interface Tone { /** 0 for hard edges, up to 1 for the full scattering. */ dither: number; levels: 2 | 4; /** Lighter or darker, from -64 to 64. */ brightness: number; /** Read the picture's values as a screen shows them. */ srgb?: boolean }
+/** Hard black and white, as text and codes want it. */
+export const PLAIN: Tone = { dither: 0, levels: 2, brightness: 0 };
+/** Scattered, as photographs want it. */
+export const PHOTO: Tone = { dither: 0.75, levels: 2, brightness: 0 };
+/** The bytes that show as steps from dark to light. */
+export const PALETTE: Record<2 | 4, readonly number[]> = { 2: [DARK, LIGHT], 4: [DARK, 0x10, 0x63, LIGHT] };
+const LINEAR = Array.from({ length: 256 }, (_, g) => { const v = g / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+/** A tone with every value inside what is allowed. */
+export const normalTone = (t: Tone): Tone => ({ dither: Math.min(1, Math.max(0, Number.isFinite(t.dither) ? t.dither : 0)), levels: t.levels === 4 ? 4 : 2, brightness: Math.min(64, Math.max(-64, Number.isFinite(t.brightness) ? t.brightness : 0)), srgb: t.srgb === true });
+const isPlain = (t: Tone) => t.dither <= 0 && t.levels === 2 && t.brightness === 0 && !t.srgb;
+/** A grey value after brightness and the reading of screen values. */
+export function adjusted(t: Tone, grey: number): number { const v = Math.min(1, Math.max(0, (t.srgb ? LINEAR[grey] : grey / 255) + t.brightness / 255)); return Math.floor(v * 255 + 0.5); }
+/** A number between 0 and 1 that looks random and is always the same for the same place in the track. */
+export function phase(index: number): number {
+  let v = Math.imul(index >>> 0, 2654435761) >>> 0;
+  v ^= v >>> 16; v = Math.imul(v, 0x7feb352d) >>> 0; v ^= v >>> 15; v = Math.imul(v, 0x846ca68b) >>> 0; v ^= v >>> 16;
+  return (v >>> 0) / 4294967296;
+}
+/** The byte for a grey value at a place in the track. */
+export function toneByte(grey: number, t: Tone, index: number): number {
+  if (isPlain(t)) return grey < 128 ? DARK : LIGHT;
+  const palette = PALETTE[t.levels], last = palette.length - 1, position = Math.min(1, Math.max(0, adjusted(t, grey) / 255)) * last, at = Math.floor(position);
+  if (at >= last) return palette[last];
+  const threshold = 0.5 + (t.dither > 0 ? Math.min(1, t.dither) * (phase(index) - 0.5) : 0);
+  return palette[position - at >= threshold ? at + 1 : at];
+}
+
 // ---- from a picture to a track -------------------------------------------------------
 /** A square picture in grey values, the whole disc across; 0 is black. */
 export interface Grey { data: Uint8Array; size: number }
@@ -109,15 +140,16 @@ export const cueSheet = (waveName: string) => `\ufeffFILE "${waveName}" WAVE\r\n
  * The track for a picture, sector by sector. `little` is the order of bytes of a WAV file. Every sector is a new
  * array of 2352 bytes; there are as many as the parameters say, and their sound is the picture.
  */
-export function* track(g: Grey, p: CdParams, little = true, interleave = true): Generator<Uint8Array> {
-  checkParams(p);
+export function* track(g: Grey, p: CdParams, little = true, interleave = true, tone: Tone = PLAIN): Generator<Uint8Array> {
+  checkParams(p); tone = normalTone(tone);
+  const plainTone = isPlain(tone);
   const total = (p.usable ?? p.sectors) * SECTOR, weave = interleave ? new Interleaver(little) : null;
   // The same sums as in `polar` and `sample`, taken apart so that nothing is worked out twice for 800 million bytes.
   const inner2 = p.inner * p.inner, range = p.outer * p.outer - inner2, turn = 2 * p.velocity * (p.sectors / 75) / range, all = p.sectors * SECTOR, c = g.size / 2, scale = c / p.imageOuter, size = g.size, data = g.data;
   let plain = weave ? null : new Uint8Array(SECTOR);
   for (let b = 0; b < total; b++) {
     const r = Math.sqrt(inner2 + (b / all) * range), a = p.start + turn * (r - p.inner), pr = r * scale, x = Math.round(c + pr * Math.cos(a)), y = Math.round(c + pr * Math.sin(a));
-    const value = (x < 0 || y < 0 || x >= size || y >= size ? 255 : data[y * size + x]) < 128 ? DARK : LIGHT;
+    const grey = x < 0 || y < 0 || x >= size || y >= size ? 255 : data[y * size + x], value = plainTone ? (grey < 128 ? DARK : LIGHT) : toneByte(grey, tone, b);
     if (weave) { const s = weave.add(value); if (s) yield s; }
     else {
       // Without the interleave the bytes go out as they come, each pair turned for a WAV file.
@@ -141,7 +173,7 @@ export function preview(at: (index: number) => number, audioBytes: number, p: Cd
     const v = at((interleaved ? i + OFFSET[i % FRAME] : i) ^ (little ? 1 : 0));
     if (v < 0) continue;
     const [r, a] = polar(p, i), x = Math.round(c + r * scale * Math.cos(a)), y = Math.round(c + r * scale * Math.sin(a));
-    if (x >= 0 && y >= 0 && x < size && y < size) out[y * size + x] = v === DARK ? 0 : v === LIGHT ? 255 : v;
+    if (x >= 0 && y >= 0 && x < size && y < size) out[y * size + x] = v === DARK ? 0 : v === LIGHT ? 255 : v === 0x10 ? 85 : v === 0x63 ? 170 : v;
   }
   return { data: out, size };
 }

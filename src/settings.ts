@@ -325,6 +325,8 @@ export async function settings(k: SettingsHooks, at = '') {
     const turn = async (on: boolean) => { try { lan = await api.setLan(on); } catch (e) { toast((e as Error).message); } draw(); }, day = (n: number) => showDay(new Date(n));
     const out: Child[] = [h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: l.on, disabled: l.forced, onchange: (e: Event) => void turn((e.target as HTMLInputElement).checked) }), 'Let paired devices in this network use InkMap'),
       h('p', { cls: 'muted' }, l.on ? `The connection is encrypted. InkMap must run on this computer.${l.forced ? ' It was started with --lan.' : ''}` : 'For a tablet or phone in the same network. It stays on until you turn it off here.'), l.error && h('p', { cls: 'error' }, `${l.error}.`)];
+    out.push(h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: l.tools, onchange: async (e: Event) => { try { lan = await api.setLanTools((e.target as HTMLInputElement).checked); } catch (x) { toast((x as Error).message); } draw(); } }), 'Blog, book, catalogs and disc writer on paired devices'),
+      h('p', { cls: 'muted' }, 'With this, a paired phone or tablet can also write the blog and the book, make and search catalogs, write discs in the drive of this computer, and look through the folders of this computer to choose files. Without it, paired devices reach the notes only.'));
     if (!l.running) return out;
     if (!l.hosts.includes(host)) host = l.hosts[0];
     const at = h('select', { onchange: () => { host = at.value; draw(); root.querySelector<HTMLElement>('.lan-set select')?.focus(); } }, ...l.hosts.map(x => h('option', { value: x }, x.endsWith('.local') ? `${x} (name, keeps working when the address changes)` : x))); at.value = host;

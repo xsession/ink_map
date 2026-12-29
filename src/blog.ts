@@ -1,6 +1,6 @@
 /** The blog: its posts in a list, one of them open with its properties, its text and how it will read. */
 import { isMap, isScalar, isSeq, parseDocument, Scalar, type Document } from 'yaml';
-import { api, ApiError } from './api.ts';
+import { api } from './api.ts';
 import { ask, h, icon, iconBtn, toast } from './dom.ts';
 import { Editor } from './editor.ts';
 import { FRONT } from './links.ts';
@@ -66,7 +66,7 @@ export class BlogView {
     return [...n].sort((a, b) => b[1] - a[1]).map(x => x[0]);
   }
   async load() {
-    try { this.state = await api.blog(); } catch (e) { this.state = null; this.el.replaceChildren(h('div', { cls: 'blog-empty' }, h('h1', {}, 'Blog'), h('p', {}, e instanceof ApiError && e.status === 403 ? 'The blog is written on the computer where InkMap runs. Open InkMap there.' : (e as Error).message))); return; }
+    try { this.state = await api.blog(); } catch (e) { this.state = null; this.el.replaceChildren(h('div', { cls: 'blog-empty' }, h('h1', {}, 'Blog'), h('p', {}, (e as Error).message))); return; }
     if (this.open && !this.state.posts.some(p => p.file === this.open!.file) && !this.open.dirty) this.open = null;
     this.draw();
   }
