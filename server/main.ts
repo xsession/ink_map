@@ -315,6 +315,10 @@ const answer = (near: boolean): http.RequestListener => async (req, res) => {
       if (!book.made) throw new VaultError(404, 'The book is not compiled yet');
       res.writeHead(200, { 'content-type': 'application/pdf', 'cache-control': 'no-store' }).end(book.made); return;
     }
+    if (p === '/disc-look') {
+      if (!near && !lan.tools) throw new VaultError(403, 'A track is read back on the computer where InkMap runs');
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' }).end(await disc.look(url.searchParams.get('file'), url.searchParams.get('kind'))); return;
+    }
     if (p === '/export.zip') {
       await idle.check(); await vault.index();
       const dir = url.searchParams.get('notebook');

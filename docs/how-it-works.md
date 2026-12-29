@@ -252,6 +252,10 @@ different amounts before they reach the disc, so the bytes are shifted the other
 also scrambles the data and adds error correction, which InkMap works out backwards so that what ends up on the disc is the
 wanted pattern. These three paths are carried over from Disc Image Studio.
 
+The same steps run backwards give a check that needs no disc: the finished file is read, every byte is put where the disc
+will hold it, and the codes are looked for in that picture. If they are all there, the file is right, and only the burning
+itself is left to go wrong.
+
 Reading back is done from a photograph. A burnt picture differs from the disc around it only slightly, and the shine of the
 disc is far stronger. So every point of the photograph is compared with its surroundings: darker than them becomes black,
 lighter becomes white, and the shine, which changes slowly, drops out. Because every code is repeated around the spiral, a

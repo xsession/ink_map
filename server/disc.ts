@@ -6,6 +6,7 @@
 import { createWriteStream, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { once } from 'node:events';
+import { fork } from 'node:child_process';
 import { CD, cueSheet, SECTOR, track, waveHeader, type CdParams } from '../src/cdimage.ts';
 import { draw, plan, type Grade } from '../src/disc.ts';
 import { BD, bdImage, bdImageSectors } from '../src/bdimage/index.ts';
@@ -18,6 +19,7 @@ const PX = 6000;
 export class DiscWriter {
   private job: DiscJob = { state: 'idle', done: 0, of: 0 };
   private stop = false;
+  private looking = false;
   get state(): DiscJob { return this.job; }
   cancel() { if (this.job.state === 'working') this.stop = true; return this.job; }
   /** Begin writing `<name>.wav` and `<name>.cue` into `dir`. `sectors` is only for trying it out on a short track. */
@@ -72,6 +74,29 @@ export class DiscWriter {
       } catch (e) { out.destroy(); throw e; }
     })().catch(async e => { await fs.rm(iso, { force: true }).catch(() => {}); this.job = { ...this.job, state: 'failed', error: this.stop ? 'Stopped.' : (e as Error).message }; });
     return this.job;
+  }
+  /**
+   * The picture a finished track (.wav) or image (.iso) will show on the disc, read back from the file: grey values of
+   * a square. An image of up to 5 GB is taken for a DVD and a larger one for a Blu-ray, unless `kind` says which.
+   */
+  async look(file: unknown, kind?: unknown): Promise<Buffer> {
+    const f = String(file ?? ''), ext = path.extname(f).toLowerCase();
+    if (!path.isAbsolute(f) || f.includes('\0') || (ext !== '.wav' && ext !== '.iso')) throw new VaultError(400, 'Choose the .wav or .iso file that was written for the disc');
+    const s = await fs.stat(f).catch(() => null);
+    if (!s?.isFile()) throw new VaultError(404, 'There is no such file');
+    if (this.job.state === 'working') throw new VaultError(409, 'Wait until the track is written');
+    if (this.looking) throw new VaultError(409, 'A track is being read back already');
+    const k = ext === '.wav' ? 'cd' : kind === 'dvd' || kind === 'bd' ? kind : s.size > 5e9 ? 'bd' : 'dvd';
+    this.looking = true;
+    try {
+      return await new Promise<Buffer>((ok, no) => {
+        const c = fork(path.join(import.meta.dirname, 'disc-look.ts'), [f, k], { serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+        let got = false;
+        c.on('message', (m: { data?: Uint8Array; error?: string }) => { got = true; if (m.data) ok(Buffer.from(m.data.buffer, m.data.byteOffset, m.data.byteLength)); else no(new VaultError(422, m.error ?? 'The file could not be read back')); });
+        c.on('error', e => no(new VaultError(500, e.message)));
+        c.on('exit', () => { if (!got) no(new VaultError(500, 'Reading the file back stopped before it was done')); });
+      });
+    } finally { this.looking = false; }
   }
   private async write(grey: Uint8Array, params: CdParams, wav: string, cue: string) {
     const out = createWriteStream(wav, { flags: 'wx', highWaterMark: 4 << 20 }), fail = new Promise<never>((_, no) => out.once('error', no));

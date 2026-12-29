@@ -178,8 +178,25 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
     const view = h('canvas', { cls: 'disc-view', width: 520, height: 520, role: 'img', 'aria-label': 'The codes on the disc' }), status = h('p', { cls: 'muted' }), error = h('p', { cls: 'error' }), progress = h('progress', { max: 1, value: 0, hidden: true });
     const savePic = h('button', { type: 'button', disabled: true }, 'Save the picture'), make = h('button', { type: 'button', cls: 'primary', disabled: true }, 'Write the CD track…'), stop = h('button', { type: 'button', hidden: true, onclick: () => void api.discStop() }, 'Stop');
     const stem = name.replace(/\.[^.]+$/, '');
+    // Before a disc is used up: the written file is read back the way the disc will hold it, and its codes are counted.
+    let written = '', wanted = 0;
+    const check = h('button', { type: 'button', hidden: true, title: 'Reads the written file back the way the disc will hold it, and counts the codes in it' }, 'Check what was written');
+    check.onclick = async () => {
+      check.disabled = true; error.textContent = ''; const said = status.textContent; status.textContent = 'Reading the file back. A whole disc takes a minute or more…';
+      try {
+        const grey = await api.discLook(written, kind), px = Math.round(Math.sqrt(grey.length)), pic = { data: toRGBA(grey), width: px, height: px };
+        const tmp = h('canvas', { width: px, height: px }); tmp.getContext('2d')!.putImageData(new ImageData(pic.data, px, px), 0, 0);
+        const g = view.getContext('2d')!; g.clearRect(0, 0, 520, 520); g.imageSmoothingQuality = 'high'; g.drawImage(tmp, 0, 0, 520, 520);
+        status.textContent = 'Looking for the codes in what was read back…';
+        const found = await readDisc(pic, p => codesIn(new ImageData(p.data as Uint8ClampedArray<ArrayBuffer>, p.width, p.height)), f => f.size >= wanted && wanted > 0);
+        const mine = now ? found.filter(t => now!.codes.includes(t)).length : found.length;
+        status.textContent = wanted && mine >= wanted ? `Read back from the file: all ${wanted} ${wanted === 1 ? 'code is' : 'codes are'} there. The picture above is what was read.` : `Read back from the file: ${mine} of ${wanted || '?'} codes were found. The picture above is what was read.`;
+        if (wanted && mine < wanted) error.textContent = 'Not every code was found in the file. Write it again before burning it.';
+      } catch (e) { status.textContent = said; error.textContent = (e as Error).message; }
+      check.disabled = false;
+    };
     const show = async () => {
-      const id = ++run; error.textContent = ''; savePic.disabled = make.disabled = true;
+      const id = ++run; error.textContent = ''; savePic.disabled = make.disabled = true; check.hidden = true;
       const p = await plan(data, kind, grade); if (id !== run) return;
       now = p?.fits ? p : null;
       const g = view.getContext('2d')!, c = 260, mm = 520 / 124;
@@ -204,6 +221,7 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
       progress.hidden = false; progress.max = j.of || 1; progress.value = j.done;
       if (j.state === 'working') { status.textContent = `Writing: ${Math.round(100 * j.done / (j.of || 1))} %`; return; }
       clearInterval(watch); stop.hidden = true; make.disabled = savePic.disabled = false;
+      check.hidden = j.state !== 'done' || !j.wav; written = j.wav ?? ''; wanted = j.codes ?? 0;
       if (j.state === 'done' && !j.cue) status.textContent = `Written: ${j.wav}. Burn it as an image onto an empty ${kind === 'bd' ? 'BD-R' : 'DVD-R or DVD+R'}, in the disc writer under “Burn an image”; the codes show on the data side. It holds no files: a computer will show the disc as unreadable, which is as it should be.`;
       else if (j.state === 'done') { status.textContent = `Written: ${j.wav} and its .cue file. Burn the .cue as an audio CD, at a low speed, on a CD-R; the codes show on the data side.`; if (j.cue && burn) { const cue = j.cue; status.append(' ', h('button', { type: 'button', cls: 'txt', onclick: () => { close(); burn(cue); } }, 'Open it in the disc writer')); } }
       else { progress.hidden = true; error.textContent = j.error ?? 'The track could not be written.'; }
@@ -220,6 +238,6 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
       h('div', { cls: 'disc-pick' }, view, h('div', {},
         pick<DiscKind>('disc-kind', (Object.keys(DISCS) as DiscKind[]).map(k => [k, DISCS[k].name, `${DISCS[k].inner}–${DISCS[k].outer} mm from the middle`]), () => kind, v => { kind = v; }),
         pick<Grade>('disc-grade', (Object.keys(GRADES) as Grade[]).map(k => [k, GRADES[k].name, `Squares of ${GRADES[k].dot} mm; holds about ${kB(room(kind, k))} after packing`]), () => grade, v => { grade = v; }))),
-      status, progress, error, h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Close'), stop, savePic, make)];
+      status, progress, error, h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Close'), stop, check, savePic, make)];
   }, true).finally(() => clearInterval(watch));
 }

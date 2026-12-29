@@ -62,6 +62,12 @@ export const api = {
   katalogStatistics: (name: string) => call<Stats>('POST', '/api/katalog/statistics', { name }),
   discBegin: (data: Blob, dir: string, name: string, grade: string, kind = 'cd') => call<DiscJob>('POST', `/api/disc/track?dir=${q(dir)}&name=${q(name)}&grade=${q(grade)}&kind=${q(kind)}`, data),
   discJob: () => call<DiscJob>('GET', '/api/disc/track'),
+  /** The picture a written track or image will show on the disc, read back from the file: grey values of a square. */
+  discLook: async (file: string, kind: string): Promise<Uint8Array<ArrayBuffer>> => {
+    const res = await fetch(`/disc-look?file=${q(file)}&kind=${q(kind)}`, { headers: { 'x-inkmap': '1' }, signal: AbortSignal.timeout(15 * 60_000) }).catch(() => { throw new ApiError(0, 'InkMap’s server did not answer in time'); });
+    if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))).error ?? 'The file could not be read back');
+    return new Uint8Array(await res.arrayBuffer());
+  },
   discStop: () => call<DiscJob>('DELETE', '/api/disc/track', {}),
   book: () => call<BookState>('GET', '/api/book'),
   bookChoose: (o: { dir?: string; main?: string }) => call<BookState>('PUT', '/api/book', o),

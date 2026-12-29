@@ -324,6 +324,8 @@ does the same for any small file.
 - **For a Blu-ray**, *Write the Blu-ray image…* makes the plain data of a whole single-layer disc: a file of 25 GB, in about
   twenty minutes. It is burnt as an image onto an empty BD-R, on a drive set to use no spare areas. This part is the Blu-ray
   path of Disc Image Studio (`src/bdimage/`), carried over to TypeScript.
+- **Before a disc is used up**, *Check what was written* reads the finished file back the way the disc will hold it, shows that
+  picture and counts the codes in it. For a CD this takes some seconds, for a whole DVD or Blu-ray image a minute or more.
 - *Save the picture* gives a PNG of 4000 points, for Disc Image Studio itself or any other use.
 - **Reading back:** photograph the disc from straight above and give the photograph to *Import → Restore from QR pages…*. A burnt
   picture is faint under the shine of the disc, so InkMap compares every point with its surroundings before it looks for codes,
