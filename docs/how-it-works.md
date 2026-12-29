@@ -222,3 +222,77 @@ you compare the fingerprint once. After that the connection is encrypted, and a 
 a device off the list and its key stops working at once.
 
 More in [devices.md](devices.md).
+
+## 16. Page and canvas are one note
+
+![A page on the left; on the canvas its three numbered parts, and a frame that the page shows too](media/interlock.png)
+
+The page of a note is one text file. To let it lie on the canvas in pieces, InkMap divides it by lines that say only
+`<!-- note:id -->`; a reader of the Markdown file does not see them. Everything before the first such line is part 1, and each
+line begins the next part. The canvas keeps, for every part, only where it lies and how wide it is. So the page stays one
+readable file, and the canvas stays a list of things with places.
+
+From this follow the rules you see: the page shows the parts in the order of the file, whatever their places on the canvas;
+a number on each part tells that order; cutting a part writes one more such line; and a card that is "shown in the page"
+gives its text to the file and becomes a part. A frame is a rectangle with a name. The page holds only a pointer to it,
+`![[#^id]]`, and draws what lies inside the frame each time it is shown, so it cannot go stale.
+
+## 17. Notes on paper and on discs
+
+A note is packed (zlib), written as letters (Base64) and cut into pieces. Each piece becomes one QR code that also says
+which piece it is and how many there are, so the codes can be read in any order and a missing one can be named. This is the
+format of Repo2QR, so its tools read InkMap's sheets.
+
+![The codes drawn on a disc, and the track of a loosely wound disc with dark and light bytes where the codes are](media/disc-track.svg)
+
+A disc is one long spiral of bytes. Where each byte lies follows from the radii of the disc and the length of the track. To
+put a picture there, InkMap goes along the track and asks, for every byte, whether the picture is dark or light at that spot,
+and writes a byte that the laser burns into a darker or a lighter stretch. A CD player shifts the bytes of each frame by
+different amounts before they reach the disc, so the bytes are shifted the other way first. On a DVD and a Blu-ray the drive
+also scrambles the data and adds error correction, which InkMap works out backwards so that what ends up on the disc is the
+wanted pattern. These three paths are carried over from Disc Image Studio.
+
+Reading back is done from a photograph. A burnt picture differs from the disc around it only slightly, and the shine of the
+disc is far stronger. So every point of the photograph is compared with its surroundings: darker than them becomes black,
+lighter becomes white, and the shine, which changes slowly, drops out. Because every code is repeated around the spiral, a
+scratch or a reflection over one copy leaves another.
+
+## 18. Blog, book and catalogs
+
+These three views work on folders outside the notes, each in the way its files are meant.
+
+![A post with its properties as fields, its text and how it will read](media/blog.png)
+
+A **blog** is a folder of Markdown posts of a site generator. The properties at the top of a post are read as a list and
+written back the way the post writes them, so a change of one field changes one line. *Commit* hands only the posts and their
+pictures to Git; *Publish* pushes.
+
+![A book in Typst: files on the left, the text in the middle, the compiled pages on the right](media/book.png)
+
+A **book** is a folder of Typst files. A Typst compiler runs inside InkMap's server and keeps what it has worked out, so
+after the first run only what changed is compiled again, in a fraction of a second. Mistakes come back with file and line.
+
+![What a catalog holds, by kind and ending, with its largest files](media/catalogs.png)
+
+A **catalog** is the list of the files on a disc or stick: names, sizes and dates, in one text file. Search, duplicates and
+statistics work on these lists, so the devices can stay in a drawer. The files are Katalog's own, and its collections open as
+they are.
+
+## 19. Writing discs
+
+![The disc writer with its tasks](media/disc-writer.png)
+
+InkMap makes disc images itself: an image is a file laid out as a disc is, with two lists of names (a strict one that every
+system reads, and one with the names as they are). Writing an image onto a disc is left to the programs that know drives:
+on Linux `wodim` and `growisofs`, on Windows the burner that is part of Windows. Before anything is written or erased InkMap
+shows what it will run and asks, because a disc that can be written once is used up either way.
+
+## 20. The Android app
+
+![On a computer a server stands between the window and the notes folder; in the app a service worker does, with the same vault code](media/app.svg)
+
+On a phone there is no server to start. The app is InkMap's window in a web view, and the requests the window would send to
+a server are caught by a service worker inside the app. That worker runs the same vault code as the server. The vault only
+ever asks for a handful of things from its surroundings (read a file, write it, list a folder, a check sum), and in the app
+those are answered from the private storage of the app instead of a disk. What needs more than that, such as a language
+model or a drive, is left out of the app.

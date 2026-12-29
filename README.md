@@ -272,6 +272,8 @@ saves web pages as notes, and a daily backup into a folder you choose. A noteboo
 
 ### Page and canvas together
 
+![A page on the left; on the canvas its three numbered parts, and a frame that the page shows too](docs/media/interlock.png)
+
 A note is one page and one canvas, and the two show the same writing, as page and edgeless mode do in AFFiNE.
 
 - **Parts.** The page can be cut into parts. Each part is a note of its own on the canvas, with a number that tells its place in the
@@ -294,6 +296,8 @@ the page is the line `![[#^id]]`.
 
 ### Paper copy as QR codes
 
+![Choosing the size of the codes](docs/media/paper.png)
+
 *Paper copy as QR codes…* in the note menu packs the note and prints it as QR codes on A4 sheets, 12 dense or 6 large codes a
 sheet. *Import → Restore from QR pages…* reads them back from scans, photographs, the PDF or the camera, in any order. A note
 without a canvas comes back as Markdown, one with a canvas with its ink and cards; pictures, PDFs and sound are not put on paper.
@@ -303,6 +307,8 @@ The sheets are in the format of [Repo2QR](https://github.com/xsession/repo2qr), 
 read InkMap's sheets and InkMap reads theirs. Sheets that Repo2QR packed with zpaq are saved as a `.zpaq` file to unpack with zpaq.
 
 ### Disc copy as QR codes
+
+![The codes on a CD, with the choice of disc and size](docs/media/disc.png)
 
 *Disc copy as QR codes…* in the note menu packs the note into QR codes that lie along a spiral on the data side of a CD, DVD or
 Blu-ray disc, from the hub outwards. The codes are repeated until the spiral is full, so a scratch does not lose one. A disc holds
@@ -324,6 +330,8 @@ does the same for any small file.
   and accepts codes that show light on dark.
 
 ### Disc writer
+
+![The disc writer with its tasks](docs/media/disc-writer.png)
 
 *Disc writer* in the sidebar (under *More*) burns CDs, DVDs and Blu-ray discs, and works with disc images:
 
@@ -348,6 +356,8 @@ what the programs print.
 
 ### Catalogs
 
+![What a catalog holds, by kind and ending, with its largest files](docs/media/catalogs.png)
+
 *Catalogs* in the sidebar keeps lists of the files on discs, sticks and folders, to search them while they are in a drawer. *New
 catalog* reads the names, sizes and dates under a folder, never what is in the files. *Search* finds files by words (all, any,
 exact phrase, begins with), kind, size and date in every catalog, shows duplicates, and compares two catalogs. *Explore* walks
@@ -358,6 +368,8 @@ are Katalog's own `.idx` files, so a collection folder of Katalog can be opened 
 
 ### Blog
 
+![A post with its properties as fields, its text and how it will read](docs/media/blog.png)
+
 *Blog* in the sidebar is for the posts of a website kept as Markdown files, such as an Astro, Hugo, Jekyll or Eleventy site. Choose
 its folder with *Browse…*; InkMap finds where the posts are. The list shows drafts, published and changed posts. A post opens with
 its properties as fields (title, summary, date, category, tags, draft), its text, and how it will read. A new post gets the
@@ -365,6 +377,8 @@ properties the newest post has. Pictures added or pasted are saved where the sit
 and their pictures in Git, and nothing else in the repository; *Publish…* pushes, after asking.
 
 ### Book in Typst
+
+![A book in Typst: files, text and compiled pages](docs/media/book.png)
 
 *Book* in the sidebar is for a book written in [Typst](https://typst.app): a folder of `.typ` files with a main file that brings
 the chapters together. It shows the files as a tree, the file being written with Typst colouring, and the compiled pages beside

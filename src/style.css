@@ -497,7 +497,7 @@ textarea { font: inherit; color: inherit; background: var(--paper); border: 1px 
 .cutline { pointer-events: auto; height: 22px; padding: 0; display: grid; place-items: center; background: none; border: 0; cursor: pointer; color: var(--accent); }
 .cutline::before { content: ''; position: absolute; left: 0; right: 0; top: 10px; border-top: 2px dashed var(--accent); opacity: .45; } .cutline:hover::before, .cutline:focus-visible::before { opacity: 1; }
 .cutline svg { position: relative; width: 20px; height: 20px; padding: 2px; border-radius: 50%; background: var(--accent); color: #fff; }
-.md .embed:has(.frame-ref) { display: block; cursor: pointer; } .frame-ref { margin: 1em 0; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); text-align: center; } .frame-ref:hover { border-color: var(--accent); }
+.md .embed:has(.frame-ref) { display: block; cursor: pointer; border: 0; padding: 0; background: none; } .frame-ref { margin: 1em 0; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); text-align: center; } .frame-ref:hover { border-color: var(--accent); }
 .frame-ref canvas { display: block; margin: 0 auto; } .frame-ref figcaption { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 8px; font: 13px var(--ui); color: var(--muted); } .frame-ref figcaption svg { width: 15px; height: 15px; }
 
 /* A path with its Browse button */

@@ -6,6 +6,8 @@ import { bounds, compact, eraseStroke, outline, pathData, recognize, shapePath }
 import { groupLines } from '../../src/lines.ts';
 import { corrections } from '../../src/proof.ts';
 import { Cutter, RATE } from '../../src/spoken.ts';
+import { CD, polar, SECTOR } from '../../src/cdimage.ts';
+import { draw, plan } from '../../src/disc.ts';
 import { ink, write } from './letters.mjs';
 
 const OUT = process.env.MEDIA ?? path.join(path.dirname(new URL(import.meta.url).pathname), '../media');
@@ -135,3 +137,33 @@ save('assistant', 900, 280, 'How the assistant works with your notes', [
     `<rect x="40" y="196" width="820" height="32" rx="7" fill="${TINT.green}"/>`, text(54, 217, 'Links, code, tags, dates and signs of Markdown are fixed: a change there is thrown away, whatever the model did.', { size: 13.5, c: 'green' }),
   ].join(''));
 }
+
+{ // A picture on a disc: the track is asked, byte by byte, what the picture shows where that byte lies.
+  const p = await plan(new TextEncoder().encode('InkMap on a disc: a note kept as QR codes.'), 'cd', 'coarse'), px = 240, grey = draw(p, px), R = 150, cx = 190, cy = 190, mm = R / 60;
+  // The picture, as small squares.
+  const cells = []; for (let y = 0; y < px; y += 2) for (let x = 0; x < px; x += 2) if (grey[y * px + x] < 128) cells.push(`M${(cx - R + x * R * 2 / px).toFixed(1)} ${(cy - R + y * R * 2 / px).toFixed(1)}h${(R * 4 / px).toFixed(2)}v${(R * 4 / px).toFixed(2)}h-${(R * 4 / px).toFixed(2)}z`);
+  // A disc wound a hundred thousand times less tightly than a real one, so that its turns can be seen.
+  const loose = { ...CD, sectors: 60, imageOuter: 60 }, total = loose.sectors * SECTOR, dark = [], light = [], ox = 620;
+  for (let b = 0; b < total; b += 16) {
+    const [r, a] = polar(loose, b), x = Math.round(px / 2 + r * Math.cos(a) * px / 120), y = Math.round(px / 2 + r * Math.sin(a) * px / 120), on = grey[y * px + x] < 128;
+    (on ? dark : light).push(`M${(ox + r * mm * Math.cos(a)).toFixed(1)} ${(cy + r * mm * Math.sin(a)).toFixed(1)}h1.6`);
+  }
+  const ring = (x, r, fill = 'none') => `<circle cx="${x}" cy="${cy}" r="${r}" fill="${fill}" stroke="${C.line}" stroke-width="1.2"/>`;
+  save('disc-track', 900, 420, 'How a picture gets onto a disc', [
+    text(cx, 28, 'The picture: codes along a spiral', { mid: true, bold: true }), `<circle cx="${cx}" cy="${cy}" r="${R}" fill="#f6f7f9" stroke="${C.line}"/>`, `<path d="${cells.join('')}" fill="${C.ink}"/>`, ring(cx, 24.5 * mm), ring(cx, 7.5 * mm, '#fff'),
+    arrow([[cx + R + 12, cy], [ox - R - 14, cy]], 'asked for every byte', [(cx + ox) / 2, cy - 12]),
+    text(ox, 28, 'The track: one long line of bytes', { mid: true, bold: true }), `<circle cx="${ox}" cy="${cy}" r="${R}" fill="#fff" stroke="${C.line}"/>`,
+    `<path d="${light.join('')}" stroke="${C.line}" stroke-width="1.6" stroke-linecap="round"/>`, `<path d="${dark.join('')}" stroke="${C.ink}" stroke-width="1.8" stroke-linecap="round"/>`, ring(ox, 7.5 * mm, '#fff'),
+    text(ox + R + 14, cy - 34, 'dark byte', { size: 12.5 }), `<rect x="${ox + R + 14}" y="${cy - 26}" width="26" height="6" rx="3" fill="${C.ink}"/>`, text(ox + R + 14, cy + 6, 'light byte', { size: 12.5 }), `<rect x="${ox + R + 14}" y="${cy + 14}" width="26" height="6" rx="3" fill="${C.line}"/>`,
+    text(450, 392, 'A real CD has 22,000 turns, 1.6 thousandths of a millimetre apart; here there are a few, so that they can be seen.', { mid: true, size: 12.5, c: 'grey' }),
+  ].join(''));
+}
+
+save('app', 900, 300, 'InkMap on a computer and as an Android app', [
+  text(30, 34, 'On a computer', { c: 'grey', size: 13 }),
+  box(30, 48, 170, 84, 'Window', ['page, canvas, map'], 'blue'), arrow([[200, 90], [262, 90]], 'requests', [231, 80], { both: true }), box(262, 48, 190, 84, 'Server', ['Node.js on localhost'], 'ink'),
+  arrow([[452, 90], [514, 90]], '', null, { both: true }), box(514, 48, 170, 84, 'Vault code', ['notes, links, history'], 'green'), arrow([[684, 90], [730, 90]], '', null, { both: true }), box(730, 48, 145, 84, 'Notes folder', ['files on disk'], 'ink'),
+  text(30, 184, 'In the Android app', { c: 'grey', size: 13 }),
+  box(30, 198, 170, 84, 'Window', ['the same'], 'blue'), arrow([[200, 240], [262, 240]], 'requests', [231, 230], { both: true }), box(262, 198, 190, 84, 'Service worker', ['inside the app'], 'orange'),
+  arrow([[452, 240], [514, 240]], '', null, { both: true }), box(514, 198, 170, 84, 'Vault code', ['the same'], 'green'), arrow([[684, 240], [730, 240]], '', null, { both: true }), box(730, 198, 145, 84, 'App storage', ['private to the app'], 'orange'),
+].join(''));

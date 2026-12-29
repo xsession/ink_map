@@ -190,6 +190,8 @@ Worth a look at first:
 
 ## 13. Page and canvas as one
 
+![A page on the left; on the canvas its three numbered parts, and a frame that the page shows too](media/interlock.png)
+
 1. Open a note with some text and choose *Canvas* at the top. The page lies there as one note.
 2. Press V, click the page, then *In the page → Cut in two…*. Lines appear between its blocks; click one. Now there are two notes,
    numbered 1 and 2, and the page still reads the same.

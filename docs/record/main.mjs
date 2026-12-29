@@ -35,6 +35,8 @@ void app.whenReady().then(async () => {
     web.setFrameRate(FPS); let last = null, film = null;
     web.on('paint', (_e, _r, img) => { last = img; });
     web.on('console-message', e => { if (e.level === 'error') console.log(`[${name}] page: ${e.message.slice(0, 200)}`); });
+    web.on('did-fail-load', (_e, code, why, url) => console.log(`[${name}] could not load ${url}: ${why} (${code})`));
+    web.on('render-process-gone', (_e, d) => console.log(`[${name}] the window's process ended: ${d.reason}`));
     const js = code => web.executeJavaScript(`(async()=>{${code}})()`, true);
     const until = async (test, what = test) => { for (let i = 0; i < 100; i++) { if (await js(`return !!(${test})`).catch(() => false)) return; await wait(80); } throw new Error('never: ' + what); };
     // The pointer, and a line that says what is happening, are drawn above everything, dialogs too.
@@ -90,6 +92,7 @@ void app.whenReady().then(async () => {
         console.log(`[${name}] ${file}.gif ${Math.round(fs.statSync(out).size / 1024)} KB, ${Math.round(n / FPS)} s`);
       },
     };
-    await scene.run(t); done(0);
+    try { await scene.run(t); } catch (e) { console.log(`[${name}] the window showed: ${await js(`return location.href+' | '+document.title+' | '+document.body.innerText.slice(0,300).replace(/\\s+/g,' ')`).catch(x => 'nothing (' + x.message + ')')}`); throw e; }
+    done(0);
   } catch (e) { console.log(`[${name}] FAILED ${e.stack ?? e}`); done(1); }
 });
