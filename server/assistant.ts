@@ -59,7 +59,7 @@ export class Assistant {
     if (this.working) throw new VaultError(409, 'The assistant is still working');
     this.working = true; this.stopper = new AbortController();
     this.add('user', text);
-    this.job = this.work(text, note, this.stopper.signal).finally(() => { this.working = false; this.version++; });
+    this.job = this.work(text, note, this.stopper.signal).catch(e => { console.error('Assistant:', e); this.add('note', 'The assistant stopped with an error.'); }).finally(() => { this.working = false; this.version++; });
   }
   /** Take back what the last question changed. */
   async undo(): Promise<{ undone: number; kept: string[] }> {

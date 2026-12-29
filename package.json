@@ -29,6 +29,7 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.5",
     "@fontsource-variable/instrument-sans": "^6.0.0",
+    "@fontsource-variable/inter": "^6.0.1",
     "@fontsource-variable/literata": "^6.0.1",
     "@lezer/highlight": "^1.2.5",
     "codemirror": "^6.0.2",
@@ -47,6 +48,7 @@
   "devDependencies": {
     "@types/node": "^26.6.12",
     "electron": "^45.8.2",
+    "lucide-static": "^1.96.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   },

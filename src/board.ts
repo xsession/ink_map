@@ -52,6 +52,7 @@ const CLIP = 'inkmap-items:';
 export const sizeText = (n: number) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} kB` : `${(n / 1e6).toFixed(1)} MB`);
 const load = <T extends { shape: object },>(k: string, d: T): T => { try { const v = JSON.parse(localStorage.getItem(k) ?? '{}'); return { ...d, ...v, shape: { ...d.shape, ...v.shape } }; } catch { return d; } };
 
+const dense = () => document.documentElement.dataset.look === 'dense';
 export class BoardView {
   el = h('div', { cls: 'board', tabindex: '0', 'aria-label': 'Canvas' });
   board: Board = emptyBoard();
@@ -67,6 +68,8 @@ export class BoardView {
   private world = h('div', { cls: 'world' }); private over = h('div', { cls: 'world over' });
   private bar = h('div', { cls: 'toolbar', role: 'toolbar', 'aria-label': 'Drawing tools' });
   private sel = new Set<string>(); private selBar = h('div', { cls: 'selbar' });
+  /** How large things are drawn, with steps in and out, in a corner as on a map. */
+  private zoomBar = h('div', { cls: 'zoombar', role: 'group', 'aria-label': 'Zoom' }); private zoomText = h('button', { type: 'button', cls: 'txt', title: 'Back to 100%', onclick: () => this.zoomBy(1 / this.view.z) });
   private hint = h('p', { cls: 'hint' }, 'Write anywhere. Two fingers or Space to move around.');
   private nodes = new Map<string, { item: Item; el: HTMLElement }>();
   private undos: Item[][] = []; private redos: Item[][] = [];
@@ -86,7 +89,7 @@ export class BoardView {
 
   constructor(hooks: Hooks) {
     this.hooks = hooks;
-    this.el.append(this.back, this.world, this.front, this.live, this.over, this.bar, this.selBar, this.hint);
+    this.el.append(this.back, this.world, this.front, this.live, this.over, this.bar, this.zoomBar, this.selBar, this.hint);
     new ResizeObserver(() => this.resize()).observe(this.el);
     const on = <K extends keyof HTMLElementEventMap>(k: K, f: (e: HTMLElementEventMap[K]) => void) => this.live.addEventListener(k, f, { passive: false });
     on('pointerdown', e => this.down(e)); on('pointermove', e => this.moved(e));
@@ -212,10 +215,12 @@ export class BoardView {
     const { clientWidth: w, clientHeight: hh } = this.el, page = start && this.items.find(i => i.t === 'pdf'), b = page ? bounds(page) : contentBox(this.items);
     this.needFit = !w; this.fitted = true;
     if (!b || !w) { this.view = { x: -w / 2, y: -hh / 2, z: 1 }; this.redraw(); return; }
+    // The tools stand above the drawing in the dense style and below it otherwise; the drawing keeps clear of them.
     const z = Math.max(0.1, Math.min(1.25, (w - 80) / b.w, (hh - 170) / b.h));
-    this.view = { z, x: b.x + b.w / 2 - w / 2 / z, y: b.y + b.h / 2 - (hh + 50) / 2 / z };
+    this.view = { z, x: b.x + b.w / 2 - w / 2 / z, y: b.y + b.h / 2 - (hh + (dense() ? 50 : -70)) / 2 / z };
     this.redraw();
   }
+  private zoomBy(f: number) { const r = this.el.getBoundingClientRect(); this.zoom(f, r.left + r.width / 2, r.top + r.height / 2); }
   private zoom(f: number, cx: number, cy: number) {
     this.fitted = false;
     const r = this.el.getBoundingClientRect(), px = cx - r.left, py = cy - r.top, v = this.view;
@@ -235,6 +240,7 @@ export class BoardView {
   private paint() {
     if (!this.board || !this.el.clientWidth) return;
     const dpr = devicePixelRatio || 1, { x, y, z } = this.view, w = this.el.clientWidth, hh = this.el.clientHeight;
+    this.zoomText.textContent = `${Math.round(z * 100)}%`;
     const prep = (c: HTMLCanvasElement) => { const g = c.getContext('2d')!; g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, c.width, c.height); g.setTransform(dpr * z, 0, 0, dpr * z, -x * z * dpr, -y * z * dpr); return g; };
     const b = prep(this.back), view = { x, y, w: w / z, h: hh / z };
     let s = this.board.paper === 'lines' ? 32 : 24;
@@ -260,7 +266,7 @@ export class BoardView {
     this.overlay?.(); this.drawLaser(g, z);
     this.placeSelBar(box);
     clearTimeout(this.pdfTimer); this.pdfTimer = window.setTimeout(() => void this.paintPdf(), 90);
-    if (this.key) this.memory.setItem('inkmap.view:' + this.key, JSON.stringify(this.view));
+    if (this.key) try { this.memory.setItem('inkmap.view:' + this.key, JSON.stringify(this.view)); } catch { /* storage is full; drawing goes on */ }
   }
   /** Render the PDF pages in view at the current zoom and drop those far away. */
   private async paintPdf() {
@@ -758,7 +764,8 @@ export class BoardView {
     const { x, y, z } = this.view, W = this.el.clientWidth, w = this.selBar.offsetWidth;
     const cx = box ? (box.x + box.w / 2 - x) * z : W / 2, top = box ? (box.y - y) * z - 58 : 70, low = box ? (box.y + box.h - y) * z + 18 : 70;
     this.selBar.style.left = `${Math.max(8, Math.min(W - w - 8, cx - w / 2))}px`;
-    this.selBar.style.top = `${Math.max(64, Math.min(this.el.clientHeight - 56, top < 64 ? low : top))}px`;
+    const [least, most] = dense() ? [64, this.el.clientHeight - 56] : [10, this.el.clientHeight - 150];
+    this.selBar.style.top = `${Math.max(least, Math.min(most, top < least ? low : top))}px`;
   }
   copy(e: ClipboardEvent, cut: boolean) {
     if (!this.sel.size) return;
@@ -856,38 +863,41 @@ export class BoardView {
     const sep = () => h('span', { cls: 'sep' });
     const parts: Node[] = TOOLS.map(([id, name]) => iconBtn(id, name + this.hooks.keys.hint(id), () => this.setTool(id), { 'aria-pressed': String(t === id) }));
     parts.push(iconBtn('plus', 'Insert', e => this.insertMenu(e.currentTarget as HTMLElement)));
+    // What belongs to the chosen tool stands in a row of its own, so the tools themselves never move.
+    const opts: Node[] = [];
     if (t === 'pen' || t === 'marker') {
-      parts.push(sep(), ...p.saved.map((s, k) => {
+      opts.push(sep(), ...p.saved.map((s, k) => {
         const b = h('button', { type: 'button', cls: 'preset', title: `Saved ${s.tool} (${k + 1}). Right-click to change it.`, 'aria-label': `Saved ${s.tool} ${k + 1}: ${s.c}, width ${s.w}`, 'aria-pressed': String(s.tool === t && s.c === p[t].c && s.w === p[t].w),
           onclick: () => this.usePreset(s), oncontextmenu: (e: Event) => { e.preventDefault(); this.presetMenu(b, k); } }, h('i'));
         b.style.setProperty('--sw', inkColor(s.c)); b.style.setProperty('--pw', `${Math.max(2, Math.min(12, s.tool === 'marker' ? s.w / 2 : s.w))}px`); b.style.setProperty('--po', s.tool === 'marker' ? '.45' : '1');
         return b;
       }));
-      if (p.saved.length < 6 && !p.saved.some(s => s.tool === t && s.c === p[t].c && s.w === p[t].w)) parts.push(iconBtn('keep', 'Save this pen', () => { p.saved.push({ tool: t, ...p[t] }); this.savePrefs(); }));
+      if (p.saved.length < 6 && !p.saved.some(s => s.tool === t && s.c === p[t].c && s.w === p[t].w)) opts.push(iconBtn('keep', 'Save this pen', () => { p.saved.push({ tool: t, ...p[t] }); this.savePrefs(); }));
     }
     if (style || picked.length) {
-      parts.push(sep(), ...colors.map(c => { const b = h('button', { type: 'button', cls: 'swatch', title: c, 'aria-label': `Colour: ${c}`, 'aria-pressed': String(c === color), onclick: () => { if (style) { style.c = c; this.savePrefs(); } else this.patch({ c } as Partial<Item>); } }); b.style.setProperty('--sw', inkColor(c)); return b; }));
+      opts.push(sep(), ...colors.map(c => { const b = h('button', { type: 'button', cls: 'swatch', title: c, 'aria-label': `Colour: ${c}`, 'aria-pressed': String(c === color), onclick: () => { if (style) { style.c = c; this.savePrefs(); } else this.patch({ c } as Partial<Item>); } }); b.style.setProperty('--sw', inkColor(c)); return b; }));
     }
     if (style || picked.length) {
       const own = color && !INKS[color] ? color : '#0a8f9c', pick = h('input', { type: 'color', cls: 'swatch any', title: 'Any colour', 'aria-label': 'Any colour', onchange: () => { if (style) { style.c = pick.value; this.savePrefs(); } else this.patch({ c: pick.value } as Partial<Item>); } });
-      pick.value = own; pick.setAttribute('aria-pressed', String(color === own)); parts.push(pick);
+      pick.value = own; pick.setAttribute('aria-pressed', String(color === own)); opts.push(pick);
     }
-    if (t === 'pen') { const now = NIBS.find(n => n[0] === p.pen.nib)!; parts.push(sep(), h('button', { type: 'button', cls: 'txt', title: 'Kind of pen', onclick: (e: Event) => menu(e.currentTarget as HTMLElement, NIBS.map(([nib, label]) => ({ label, on: nib === p.pen.nib, run: () => { p.pen.nib = nib; this.savePrefs(); } }))) }, now[1])); }
-    if (style) parts.push(sep(), ...WIDTHS[t as 'pen'].map((w, k) => { const dot = h('i'); dot.style.cssText = `width:${5 + k * 4}px;height:${5 + k * 4}px`; return h('button', { type: 'button', cls: 'ib width', title: `Width ${w}`, 'aria-label': `Width ${w}`, 'aria-pressed': String(style.w === w), onclick: () => { style.w = w; this.savePrefs(); } }, dot); }));
-    if (t === 'shape') parts.push(sep(), ...SHAPES.map(([k, n]) => iconBtn(k, n, () => { p.shape.kind = k; this.savePrefs(); }, { 'aria-pressed': String(p.shape.kind === k) })));
-    if (t === 'shape') parts.push(iconBtn('fill', 'Fill', () => { p.shape.fill = !p.shape.fill; this.savePrefs(); }, { 'aria-pressed': String(p.shape.fill) }));
-    if (t === 'eraser') parts.push(sep(), ...[false, true].map(w => h('button', { type: 'button', cls: 'txt', 'aria-pressed': String(p.whole === w), onclick: () => { p.whole = w; this.savePrefs(); } }, w ? 'Whole strokes' : 'Rub out')),
+    if (t === 'pen') { const now = NIBS.find(n => n[0] === p.pen.nib)!; opts.push(sep(), h('button', { type: 'button', cls: 'txt', title: 'Kind of pen', onclick: (e: Event) => menu(e.currentTarget as HTMLElement, NIBS.map(([nib, label]) => ({ label, on: nib === p.pen.nib, run: () => { p.pen.nib = nib; this.savePrefs(); } }))) }, now[1])); }
+    if (style) opts.push(sep(), ...WIDTHS[t as 'pen'].map((w, k) => { const dot = h('i'); dot.style.cssText = `width:${5 + k * 4}px;height:${5 + k * 4}px`; return h('button', { type: 'button', cls: 'ib width', title: `Width ${w}`, 'aria-label': `Width ${w}`, 'aria-pressed': String(style.w === w), onclick: () => { style.w = w; this.savePrefs(); } }, dot); }));
+    if (t === 'shape') opts.push(sep(), ...SHAPES.map(([k, n]) => iconBtn(k, n, () => { p.shape.kind = k; this.savePrefs(); }, { 'aria-pressed': String(p.shape.kind === k) })));
+    if (t === 'shape') opts.push(iconBtn('fill', 'Fill', () => { p.shape.fill = !p.shape.fill; this.savePrefs(); }, { 'aria-pressed': String(p.shape.fill) }));
+    if (t === 'eraser') opts.push(sep(), ...[false, true].map(w => h('button', { type: 'button', cls: 'txt', 'aria-pressed': String(p.whole === w), onclick: () => { p.whole = w; this.savePrefs(); } }, w ? 'Whole strokes' : 'Rub out')),
       ...[5, 9, 20, 44].map((r, k) => { const dot = h('i'); dot.style.cssText = `width:${5 + k * 4}px;height:${5 + k * 4}px`; return h('button', { type: 'button', cls: 'ib width', title: `Eraser size ${k + 1}`, 'aria-label': `Eraser size ${k + 1}`, 'aria-pressed': String(p.rub === r), onclick: () => { p.rub = r; this.savePrefs(); } }, dot); }),
       h('button', { type: 'button', cls: 'txt', title: 'Scribble over something with the pen to delete it', 'aria-pressed': String(p.scratch), onclick: () => { p.scratch = !p.scratch; this.savePrefs(); } }, 'Scratch out'));
     parts.push(sep(),
       iconBtn('undo', 'Undo (Ctrl+Z)', () => this.undo(), { disabled: !this.undos.length }), iconBtn('redo', 'Redo (Ctrl+Shift+Z)', () => this.undo(false), { disabled: !this.redos.length }),
-      iconBtn('fit', 'Fit everything' + this.hooks.keys.hint('fit'), () => this.fit()),
       iconBtn('place', 'Remembered spots', e => this.placesMenu(e.currentTarget as HTMLElement)),
       iconBtn('paper', 'Paper', e => menu(e.currentTarget as HTMLElement, [...PAPERS.map(([k, label]) => ({ label, on: this.board?.paper === k, run: () => { this.board = { ...this.board, paper: k }; localStorage.setItem('inkmap.paper', k); this.emit(); this.redraw(); } })),
         { label: 'Page colour…', icon: 'fill', run: () => menu(this.bar, TINTS.map(([c, label]) => ({ label, on: this.board.tint === c, run: () => { this.board = { ...this.board, tint: c }; this.emit(); this.redraw(); } }))) },
         ...(this.items.some(i => i.fixed) ? [{ label: 'Release fixed backgrounds', icon: 'pin', run: () => this.commit(this.items.map(i => (i.fixed ? { ...i, fixed: undefined } : i))) }] : [])])),
       iconBtn('finger', 'Draw with finger', () => { p.finger = !p.finger; this.savePrefs(); }, { 'aria-pressed': String(p.finger) }));
-    this.bar.replaceChildren(...parts);
+    if ((opts[0] as HTMLElement | undefined)?.className === 'sep') opts.shift();
+    this.zoomBar.replaceChildren(iconBtn('minus', 'Smaller', () => this.zoomBy(1 / 1.25)), this.zoomText, iconBtn('plus', 'Larger', () => this.zoomBy(1.25)), iconBtn('fit', 'Fit everything' + this.hooks.keys.hint('fit'), () => this.fit()));
+    this.bar.replaceChildren(h('div', { cls: 'row' }, ...parts), ...(opts.length ? [h('div', { cls: 'row opts' }, ...opts)] : []));
     this.el.dataset.tool = t;
   }
   /** Draw cards again, for example when a plugin that draws their blocks starts. */

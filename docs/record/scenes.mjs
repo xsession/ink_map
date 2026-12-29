@@ -111,7 +111,7 @@ export const SCENES = {
   } },
   /** Needs a model: LLAMA is the address of a server that speaks like OpenAI's. */
   dictate: { voice: true, notes: HERBS, async run(t) {
-    await t.open('Garden/Basil', { reading: '0' }); await t.js(`document.querySelector('#doc-over p').style.bottom='90px';document.querySelector('.cm-content').focus();await fetch('/api/speech',{method:'POST',headers:{'x-inkmap':'1'},body:new Blob([])})`); await t.key('End', ['control']); await t.key('Return'); await t.key('Return'); await t.wait(300);
+    await t.open('Garden/Basil', { reading: '0' }); await t.js(`document.querySelector('.cm-content').focus();await fetch('/api/speech',{method:'POST',headers:{'x-inkmap':'1'},body:new Blob([])})`); await t.key('End', ['control']); await t.key('Return'); await t.key('Return'); await t.wait(300);
     await t.film('dictate', async () => {
       await t.say('Hold Alt+S and speak'); await t.wait(500);
       t.hold('S', ['alt'], true); await t.until(`document.querySelector('.dictate .said').textContent.startsWith('Speak')`); await t.wait(4500); t.hold('S', ['alt'], false);

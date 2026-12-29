@@ -6,12 +6,16 @@ export class ApiError extends Error { status: number; constructor(status: number
 export const presence = { away: () => false };
 /** The notes folder this window shows; see `seat` in types.ts. */
 let seat = '';
+/** Work that may rightly take minutes: whole vaults, large files, models. All else must answer within a minute. */
+const LONG = /^\/api\/(sync|encrypt|decrypt|password|recover|unlock|model|speech|asset|upload|attach|sound|print|office-html|backup|replace|import|restore|revert|empty-trash|folder|ai|assistant|plugin|lan)\b/;
 async function call<T>(method: string, url: string, body?: unknown, keepalive = false, signal?: AbortSignal): Promise<T> {
   const raw = body instanceof Blob;
+  // Without an end, a request that hangs would hold up everything that waits for it, such as leaving a note.
+  signal ??= AbortSignal.timeout(LONG.test(url) ? 15 * 60_000 : 60_000);
   const res = await fetch(url, {
     method, keepalive, signal, headers: { 'x-inkmap': '1', ...(presence.away() && { 'x-inkmap-background': '1' }), ...(seat && { 'x-inkmap-vault': seat }), 'content-type': raw ? body.type : 'application/json' },
     body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
-  }).catch(() => { throw new ApiError(0, 'InkMap’s server is not running'); });
+  }).catch(e => { if ((e as Error)?.name === 'AbortError') throw e; throw new ApiError(0, (e as Error)?.name === 'TimeoutError' ? 'InkMap’s server did not answer in time' : 'InkMap’s server is not running'); });
   const data = await res.json().catch(() => ({}));
   // This device was removed in Settings, or never paired.
   if (res.status === 401 && res.headers.get('x-inkmap-pair') && location.pathname === '/') location.assign('/pair.html');
@@ -72,9 +76,11 @@ export const api = {
   settle: (file: string, how: Settle) => call<{ path: string }>('POST', '/api/settle', { file, how }),
   speech: () => call<SpeechState>('GET', '/api/speech'),
   speechDir: (dir: string) => call('PUT', '/api/speech', { dir }),
+  speechLog: (lines: string[]) => call('POST', '/api/speech-log', { lines }),
+  speechNoted: () => call<{ text: string }>('GET', '/api/speech-log'),
   fetchSpeech: () => call('POST', '/api/speech-model', {}),
   /** 16-bit sound with 16000 values a second; an empty one gets the model ready. */
-  hear: (sound: ArrayBuffer) => call<{ text: string }>('POST', '/api/speech', new Blob([sound], { type: 'application/octet-stream' })),
+  hear: (sound: ArrayBuffer) => call<{ text: string }>('POST', '/api/speech', new Blob([sound], { type: 'application/octet-stream' }), false, AbortSignal.timeout(200_000)),
   cleanUp: (text: string, signal: AbortSignal) => call<{ text: string; changed: boolean }>('POST', '/api/speech-clean', { text }, false, signal),
   fetchModel: () => call('POST', '/api/model', {}),
   setSync: (o: { url: string; user: string; pass: string; auto: boolean }) => call('PUT', '/api/sync', o),

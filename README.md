@@ -54,7 +54,13 @@ On Windows, double-click `start.bat`. Both install and build what is missing, th
 - **Two notes beside each other.** Press Alt+B to open a second note, and again to close it. You can write and draw in both, and drag the line between them.
 - InkMap opens again as you left it, including the place on each page.
 
-### Theme and fonts
+### Layout, theme and fonts
+
+InkMap is laid out like [AFFiNE](https://affine.pro): a grey frame with the sidebar, and the note as a white sheet in it. On top of the
+sidebar are the search field and the button for a new note, below them Journal, Tasks and the rest, then your notes, the tags and the
+trash. *InkMap* in the corner opens the settings, the list of all commands, sync, and light or dark. On top of a note, three small buttons
+switch between its page, both sides, and its canvas. The text of a page is a column in the middle with the name of the note above it;
+the drawing tools float under the canvas, and the zoom is in its corner.
 
 Settings → Appearance has the theme (light, dark or like your device), the dense style, and one font for the interface and one for your
 notes. Besides the fonts in the list you can name any font installed on your device. Each browser and device keeps its own choice.
@@ -119,7 +125,7 @@ computer is off: the note waits on the device and is sent the next time you open
   notebook, or your journal days or weeks, start from one.
 - These are filled in: `{{title}}`, `{{date}}`, `{{date:D MMMM YYYY}}`, `{{time}}`, `{{weekday}}`, `{{week}}`, `{{yesterday}}`,
   `{{tomorrow}}` and `{{prompt:Your question}}`, which asks you.
-- **Today** opens the note of the day. The calendar beside it shows each day as a picture of its note, with the number of
+- **Journal** opens the note of the day. The calendar beside it shows each day as a picture of its note, with the number of
   tasks due. Click a week number for a weekly note.
 
 ### Properties and views
@@ -241,8 +247,12 @@ discards. It works on pages, in cards, in the visual editor and in text fields; 
 - “New line” and “new paragraph” between two pauses do what they say, in Hungarian “új sor” and “új bekezdés”.
 - *Clean up what I say* (off at first) has the assistant's model leave out “um”, repetitions and slips of the tongue. This works only with a
   model on this computer.
-- Expect mistakes, above all with names. While you dictate, the model takes about 1 GB of memory, until 15 minutes after the last use. Loading it takes
-  some seconds, from a slow disk up to a minute. You can speak meanwhile; nothing is lost.
+- A quiet microphone is no problem: loudness is judged against the background and quiet sound is amplified. Settings → Writing → *Dictation*
+  lets you choose the microphone and try it for five seconds, which shows whether sound arrives and what was understood.
+- If a try fails, Settings → Writing → *Dictation* → *What the last tries did* shows each step: the microphone, how loud it was, how long the
+  model took. This is kept in `dictation.log` in InkMap's data folder; neither the sound nor the words are in it.
+- Expect mistakes, above all with names. The model takes about 1 GB of memory, until half an hour after the last use. Loading it takes some
+  seconds, from a slow disk up to a minute; once you have dictated, InkMap loads it when it starts. You can speak meanwhile; nothing is lost.
 
 ### Recordings, markers and order
 
@@ -261,8 +271,8 @@ saves web pages as notes, and a daily backup into a folder you choose. A noteboo
 
 ### Dense style
 
-Settings → Appearance → *Dense, industrial* makes everything small and tight: thin lines, square corners, tools along the top.
-It works in light and dark.
+Settings → Appearance → *Dense, industrial* makes everything small and tight: thin lines, square corners, tools along the top, and the
+text of a page at the left edge. It works in light and dark.
 
 ### Assistant, skills and MCP
 
@@ -368,6 +378,9 @@ folders checks spelling and grammar; it follows the checker of Chrono. `grammar.
 The source of InkMap is under the MIT licence. The visual editor is not: vscode-markdown-wysiwyg is under GPL-3.0 and CKEditor 5 under
 GPL-2.0 or later. A built copy of InkMap that contains the visual editor may only be passed on under the terms of the GPL, version 3.
 Built without the submodule, it contains neither.
+
+The icons are from [Lucide](https://lucide.dev) (ISC licence); `scripts/icons.mjs` copies the ones InkMap uses into `src/icons.ts`.
+The font is [Inter](https://rsms.me/inter/) (SIL Open Font Licence). The layout follows AFFiNE; none of its code or pictures is used.
 
 Dictation uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0) and the model Parakeet Redux by Moondream, after NVIDIA's Parakeet TDT 0.6B
 v3 (CC-BY-4.0). The model is downloaded only when you ask for it.

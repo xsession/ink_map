@@ -14,7 +14,9 @@ function paint() {
   root.style.setProperty('--ui', s.getPropertyValue('--ui'));
   const dense = outer.dataset.look === 'dense'; root.dataset.look = outer.dataset.look;
   root.style.setProperty('--vscode-editor-font-family', s.getPropertyValue('--note') || s.getPropertyValue(dense ? '--ui' : '--read'));
-  root.style.setProperty('--vscode-editor-font-size', (dense ? 14 : 17) * (Number(s.getPropertyValue('--size')) || 1) + 'px');
+  // The width of the column of text; "none" is as wide as the window.
+  const wide = s.getPropertyValue('--measure').trim(); if (wide) root.style.setProperty('--measure', wide === 'none' ? '100000px' : wide); else root.style.removeProperty('--measure');
+  root.style.setProperty('--vscode-editor-font-size', (dense ? 14 : 16) * (Number(s.getPropertyValue('--size')) || 1) + 'px');
   for (const k of ['selectionBackground', 'inactiveSelectionBackground']) root.style.setProperty('--vscode-editor-' + k, `color-mix(in srgb, ${s.getPropertyValue('--accent')} 25%, transparent)`);
   root.style.colorScheme = s.colorScheme; root.spellcheck = outer.dataset.spell !== 'off';
 }

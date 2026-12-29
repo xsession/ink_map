@@ -1,3 +1,5 @@
+import '@fontsource-variable/inter';
+import '@fontsource-variable/inter/wght-italic.css';
 import '@fontsource-variable/instrument-sans';
 import '@fontsource-variable/literata';
 import './style.css';
@@ -173,6 +175,8 @@ async function createIn(folder: string, props: Record<string, PropValue>, tags: 
 let timer = 0, saving: Promise<void> | null = null;
 const status = h('span', { cls: 'status', role: 'status' });
 const dirty = () => !!cur && (cur.mdDirty || cur.inkDirty);
+/** What the last save failed with, so that it is said once and not every three seconds. */
+let saveFail = '';
 function touch(wait = 500) { status.textContent = 'Saving…'; clearTimeout(timer); timer = window.setTimeout(() => void flush().catch(() => {}), wait); }
 
 /** Write pending changes. Rejects if they could not be saved. */
@@ -184,20 +188,27 @@ async function flush(): Promise<void> {
   if (!n || !dirty()) return;
   const md = n.mdDirty ? n.md : undefined, ink = n.inkDirty ? n.board : undefined;
   n.mdDirty = n.inkDirty = false;
+  const before = n.rev;
   saving = (async () => {
     try {
       const r = n.secret ? await api.saveLocked(n.path, n.secret, n.rev, n.md, n.board) : await api.save(n.path, n.rev, md, ink);
       n.rev = r.rev;
-      status.textContent = dirty() ? 'Saving…' : 'Saved';
+      status.textContent = dirty() ? 'Saving…' : 'Saved'; status.classList.remove('bad');
+      if (saveFail) { saveFail = ''; toast('Your changes are saved again.'); }
       if (r.conflict) {
         const copy = r.conflict;
         toast(`“${baseName(n.path)}” was changed by another program. Your version was saved as “${baseName(copy)}”.`, { label: 'Open mine', run: () => openTarget(copy) });
-        await refresh(); show(n.secret ? await api.openNote(n.path, n.secret) : await api.read(n.path), n.secret);
+        await refresh(); const disk = n.secret ? await api.openNote(n.path, n.secret) : await api.read(n.path);
+        // What was written meanwhile is in neither version. Keep it on screen; its save will not fit the file and so gets a copy of its own.
+        if (cur !== n) { /* another note is open by now */ } else if (dirty()) n.rev = before; else show(disk, n.secret);
       } else { refreshSoon(); plugins.event('save', n.path); }
     } catch (e) {
       n.mdDirty ||= md !== undefined; n.inkDirty ||= ink !== undefined;
-      status.textContent = 'Not saved. Retrying…';
-      clearTimeout(timer); timer = window.setTimeout(() => void flush().catch(() => {}), 3000);
+      // Some refusals will be the same next time: a full disk is not one of them, another folder being open is.
+      const code = e instanceof ApiError ? e.status : -1, final = code >= 400 && code < 500 && ![408, 423, 429].includes(code), why = e instanceof ApiError ? e.message.replace(/\.$/, '') : 'something went wrong';
+      status.textContent = final ? 'Not saved' : 'Not saved. Retrying…'; status.classList.add('bad');
+      if (code !== 423 && saveFail !== why) { saveFail = why; toast(final ? `Not saved: ${why}. Copy what you wrote to a safe place.` : `Not saved yet: ${why}. InkMap keeps trying; your writing stays here meanwhile.`); }
+      clearTimeout(timer); if (!final) timer = window.setTimeout(() => void flush().catch(() => {}), 3000);
       throw e;
     }
   })();
@@ -207,9 +218,13 @@ async function flush(): Promise<void> {
 addEventListener('beforeunload', e => {
   board.finishEditing(); visual.settle();
   if (!dirty() && !saving) return;
-  if (cur?.secret && dirty()) void api.saveLocked(cur.path, cur.secret, cur.rev, cur.md, cur.board, true).then(() => {}, () => {});
-  else if (cur && dirty()) void api.save(cur.path, cur.rev, cur.mdDirty ? cur.md : undefined, cur.inkDirty ? cur.board : undefined, true).then(() => { }, () => {});
-  if (cur) { cur.mdDirty = cur.inkDirty = false; }
+  // A last try while the window goes. Browsers send at most 64 KB this way, and a save that is under way must end first:
+  // then the question whether to leave is all there is. The changes count as unsaved until the server has said otherwise.
+  const n = cur, md = n?.mdDirty ? n.md : undefined, ink = n?.inkDirty ? n.board : undefined;
+  if (n && dirty() && !saving && (md?.length ?? 0) + (ink ? JSON.stringify(ink).length : 0) + (n.secret ? n.md.length + JSON.stringify(n.board).length : 0) < 20_000) {
+    const sent = n.secret ? api.saveLocked(n.path, n.secret, n.rev, n.md, n.board, true) : api.save(n.path, n.rev, md, ink, true);
+    saving = sent.then(r => { n.rev = r.rev; if (!r.conflict) { if (n.md === (md ?? n.md) && (md !== undefined || n.secret)) n.mdDirty = false; if (ink !== undefined && n.board === ink) n.inkDirty = false; } }, () => {}).finally(() => { saving = null; });
+  }
   e.preventDefault();
 });
 
@@ -226,7 +241,7 @@ addEventListener('focus', () => void (async () => {
 /** Show the open note's name in the header, tab and address. */
 function named(path: string, push = false) {
   memory().setItem('inkmap.last' + OWN, path);
-  title.value = baseName(path); crumb.textContent = folderOf(path);
+  setTitle(baseName(path)); crumb.textContent = folderOf(path);
   // The pane beside must not add steps to the browser's history.
   if (PANE) { mainPane()?.changed(path); return; }
   // Titles and addresses end up in the browser's history, so an encrypted vault keeps them neutral.
@@ -252,7 +267,7 @@ function keepPlace() {
     if (!reading && !visualOn()) out.cursor = editor.cursor;
     else if (reading) { const y = page.getBoundingClientRect().top, kids = [...(pageBody.firstElementChild?.children ?? [])], i = kids.findIndex(k => k.getBoundingClientRect().bottom > y + 1); if (i >= 0) { out.top = page.scrollTop > 2 ? i : 0; out.off = page.scrollTop > 2 ? Math.round(y - kids[i].getBoundingClientRect().top) : 0; } }
   }
-  memory().setItem('inkmap.place:' + cur.path, JSON.stringify(out));
+  try { memory().setItem('inkmap.place:' + cur.path, JSON.stringify(out)); } catch { /* storage is full; the place is only a comfort */ }
 }
 /** How long ago a note was last open, if that is long enough to have forgotten. */
 let away = 0;
@@ -365,7 +380,7 @@ function goLine(line: number, text: string) {
   if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1800); }
 }
 /** Put the open note away, for example when its password should be asked again. */
-function putAway() { sound.close(); visual.close(); cur = null; editor.load(''); board.load('', emptyBoard(), ''); pageBody.replaceChildren(); panel.replaceChildren(); title.value = ''; crumb.textContent = ''; document.title = 'InkMap'; layout(); drawSide(); }
+function putAway() { sound.close(); visual.close(); cur = null; editor.load(''); board.load('', emptyBoard(), ''); pageBody.replaceChildren(); panel.replaceChildren(); setTitle(''); crumb.textContent = ''; document.title = 'InkMap'; layout(); drawSide(); }
 /** Open a link; a note that does not exist yet is created. */
 const openTarget = run(async (t: string) => {
   const p = resolve(t);
@@ -418,7 +433,7 @@ async function rename(to: string) {
     }
     if (cur === n) named(n.path);
     if (r.updated) toast(`Renamed. Links updated in ${r.updated} ${r.updated === 1 ? 'note' : 'notes'}.`);
-  } catch (e) { if (cur === n) title.value = baseName(from); throw e; }
+  } catch (e) { if (cur === n) setTitle(baseName(from)); throw e; }
   finally { saving = null; }
 }
 const trash = run(async () => {
@@ -544,13 +559,15 @@ function dictatePlace(): { put: Put; secret: boolean } | null {
     return true;
   } };
 }
-let canHear = false;
+let canHear = false, nearKeys = 0;
+/** A key with Alt that was not the one for dictation is noted a few times, to tell a keyboard that sends something else from a key that never arrives. */
+function nearKey(e: KeyboardEvent) { if (e.altKey && !e.repeat && [...e.key].length === 1 && nearKeys < 6 && !PANE) { nearKeys++; dictate.remark(`a key with Alt that is not the dictation key (${keys.get('dictate') || 'none'}): ${e.code}${e.getModifierState?.('AltGraph') ? ', AltGr' : ''}${e.ctrlKey ? ', Ctrl' : ''}`); } }
 const dictate = new Dictate({ place: dictatePlace, ready: async () => (canHear ||= (await api.speech()).ready), setup: () => openSettings('.dictation-set'), clean: cleanOn });
 /** Whether a key was meant for dictation. It works in every text field, so it comes before all others. */
 function dictateKey(e: KeyboardEvent): boolean {
   if (e.type === 'keyup') { dictate.release(e); return false; }
   if (locked || (e.target as Element | null)?.closest?.('.shortcuts-set')) return false;
-  if (dictate.on && e.key === 'Escape') dictate.cancel(); else if (keys.action(e) !== 'dictate') return false; else if (!e.repeat) void dictate.press(e);
+  if (dictate.busy && e.key === 'Escape') dictate.cancel(); else if (keys.action(e) !== 'dictate') { nearKey(e); return false; } else if (!e.repeat) void dictate.press(e);
   e.preventDefault(); e.stopImmediatePropagation(); return true;
 }
 addEventListener('keydown', dictateKey, true); addEventListener('keyup', dictateKey, true);
@@ -640,12 +657,13 @@ function both(face: string, name: string, plain: (() => void) | null, see: strin
 }
 const levels = h('select', { 'aria-label': 'Kind of paragraph', title: 'Kind of paragraph (Ctrl+1 to Ctrl+6)', onchange: () => { if (levels.value === 'paragraph') visual.run('paragraph'); else visual.run('heading', { value: levels.value }); } }, h('option', { value: 'paragraph' }, 'Text'), ...[1, 2, 3, 4, 5, 6].map(n => h('option', { value: `heading${n}` }, `Heading ${n}`)));
 only.add(levels);
-const plainHeads = [tool('H1', 'Heading', () => editor.prefix('# ')), tool('H2', 'Smaller heading', () => editor.prefix('## '))];
-const seenSep = sep(); only.add(seenSep);
+const face = (name: string, title: string, go: () => void) => { const el = tool('', title, go); el.className = 'ib'; el.append(icon(name)); return el; };
+const plainHeads = [face('h1', 'Heading', () => editor.prefix('# ')), face('h2', 'Smaller heading', () => editor.prefix('## '))];
+const seenSep = sep(), I = { icon: true }; only.add(seenSep);
 const pageTools = h('span', { cls: 'tools' }, both('undo', 'Undo (Ctrl+Z)', null, 'undo', { icon: true }), both('redo', 'Redo (Ctrl+Y)', null, 'redo', { icon: true }), seenSep, levels, ...plainHeads, sep(),
-  both('B', 'Bold (Ctrl+B)', () => editor.wrap('**'), 'bold'), both('I', 'Italic (Ctrl+I)', () => editor.wrap('*'), 'italic'), both('U', 'Underlined (Ctrl+U)', null, 'underline'), both('S', 'Struck out (Ctrl+Shift+X)', () => editor.wrap('~~'), 'strikethrough'), both('Mark', 'Highlight (Ctrl+Shift+H)', () => editor.wrap('=='), () => visual.wrap('==')), both('<>', 'Code in the line', () => editor.wrap('`'), 'code'), sep(),
-  both('•', 'List', () => editor.prefix('- '), 'bulletedList'), both('1.', 'Numbered list', () => editor.prefix('1. '), 'numberedList'), both('☑', 'Tasks', () => editor.prefix('- [ ] '), 'todoList'), both('❝', 'Quote', () => editor.prefix('> '), 'blockQuote'), both('{ }', 'Block of code', null, 'codeBlock'), both('table', 'Table', () => run(insertTable)(), () => visual.table(), { icon: true }), both('―', 'Line across the page', null, 'horizontalLine'), sep(),
-  both('open', 'Link to a web page', null, () => visual.link(), { icon: true }));
+  both('bold', 'Bold (Ctrl+B)', () => editor.wrap('**'), 'bold', I), both('italic', 'Italic (Ctrl+I)', () => editor.wrap('*'), 'italic', I), both('underline', 'Underlined (Ctrl+U)', null, 'underline', I), both('strike', 'Struck out (Ctrl+Shift+X)', () => editor.wrap('~~'), 'strikethrough', I), both('marker', 'Highlight (Ctrl+Shift+H)', () => editor.wrap('=='), () => visual.wrap('=='), I), both('code', 'Code in the line', () => editor.wrap('`'), 'code', I), sep(),
+  both('list', 'List', () => editor.prefix('- '), 'bulletedList', I), both('numbered', 'Numbered list', () => editor.prefix('1. '), 'numberedList', I), both('tasks', 'Tasks', () => editor.prefix('- [ ] '), 'todoList', I), both('quote', 'Quote', () => editor.prefix('> '), 'blockQuote', I), both('codeblock', 'Block of code', null, 'codeBlock', I), both('table', 'Table', () => run(insertTable)(), () => visual.table(), { icon: true }), both('rule', 'Line across the page', null, 'horizontalLine', I), sep(),
+  both('weblink', 'Link to a web page', null, () => visual.link(), { icon: true }));
 /** Show which tools apply at the cursor of the visual editor. */
 function drawTools() {
   const seen = !reading && visualOn();
@@ -661,7 +679,7 @@ function drawTools() {
 }
 const setMark = (icon: string) => (visualOn() ? visual.mark(icon) : editor.mark(icon));
 const visualBtn = h('button', { type: 'button', cls: 'txt', title: 'Write as in a word processor, without signs of Markdown', onclick: () => setVisual(!wantVisual) }, 'Visual');
-const linkBtn = tool('[[ ]]', 'Link a note', () => run(linkNote)());
+const linkBtn = face('notelink', 'Link a note', () => run(linkNote)());
 const writeBar = h('div', { cls: 'write-bar', role: 'toolbar', 'aria-label': 'Formatting' }, visualBtn, pageTools, linkBtn, iconBtn('star', 'Marker', e => menu(e.currentTarget as HTMLElement, [...marks().map(([m, name], i) => ({ label: `${m}  ${name}${i < 9 ? `  (Alt+${i + 1})` : ''}`, run: () => setMark(m) })), { label: 'No marker  (Alt+0)', run: () => setMark('') }])),
   dictateBtn, iconBtn('spell', 'Check spelling and grammar', () => proof()), iconBtn('mind', 'Mind map or state machine', e => drawingMenu(e.currentTarget as HTMLElement)), iconBtn('clip', 'Picture or any file', () => { const f = h('input', { type: 'file', multiple: true, onchange: () => run(attachToPage)([...(f.files ?? [])]) }); f.click(); }));
 /** Pick a note and put a link to it at the cursor. */
@@ -681,11 +699,19 @@ async function attachToPage(files: File[]) {
   for (const f of files) { const pic = /^image\/(png|jpeg|webp|gif|avif)$/.test(f.type), src = await (pic ? api.upload(f) : api.attach(f)); (visualOn() ? visual : editor).insert(pic ? `![](${src})\n` : `[${f.name.replace(/[[\]]/g, '')}](${src})\n`); }
 }
 const props = new PropPanel({ md: () => { visual.settle(); return cur?.md ?? ''; }, notes: () => index.notes, kinds: () => shelf.kinds, setKind: async (key, kind) => { await setShelf({ kinds: { ...shelf.kinds, [key]: kind } }); }, change: md => setMd(md), open: t => openTarget(t), exists: t => !!resolve(t), markdown: () => { if (wantVisual) setVisual(false); setReading(false); } });
-const page = h('section', { cls: 'page', 'aria-label': 'Page' }, writeBar, props.el, pageBody);
+/** The name once more, large on top of the page as a heading. Changing it renames the note like the field in the bar does. */
+const bigTitle = h('input', { cls: 'doc-title', 'aria-label': 'Note name, on the page', placeholder: 'Title', spellcheck: 'false',
+  onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') bigTitle.blur(); if (e.key === 'Escape') { bigTitle.value = baseName(cur?.path ?? ''); bigTitle.blur(); } },
+  onblur: () => { title.value = bigTitle.value; title.dispatchEvent(new Event('blur')); } });
+const setTitle = (v: string) => { title.value = v; bigTitle.value = v; };
+const page = h('section', { cls: 'page', 'aria-label': 'Page' }, writeBar, h('div', { cls: 'doc-head' }, bigTitle, props.el), pageBody);
 /** Show the properties of the note, and ask for the first one if it has none. */
 function openProps() { if (!cur) return; if (mode === 'canvas') setMode('page'); if (!reading && !visualOn()) setReading(true); props.wanted = true; props.show(cur.md); if (!props.el.querySelector('.key')) void props.add(); }
 function drawPage() {
   drawTags();
+  // A page that opens with its own name as a heading does not need the name above it once more.
+  const first = cur ? pageText(cur.md).trimStart().split('\n', 1)[0] : '';
+  bigTitle.hidden = !!cur && /^#\s/.test(first) && first.replace(/^#\s+/, '').trim().toLowerCase() === baseName(cur.path).toLowerCase();
   // While Markdown is written, the properties stand in the text itself.
   props.show(cur && screen === 'note' && mode !== 'canvas' && (reading || visualOn()) ? cur.md : null);
   writeBar.hidden = reading;
@@ -751,8 +777,8 @@ function setReading(v: boolean) { visual.settle(); if (reading && !v && cur && e
 function setMode(m: Mode) { board.finishEditing(); mode = m; localStorage.setItem('inkmap.mode' + OWN, m); screen = 'note'; layout(); drawPage(); drawSide(); }
 
 const title = h('input', { cls: 'title', 'aria-label': 'Note name', spellcheck: 'false',
-  onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') title.blur(); if (e.key === 'Escape') { title.value = baseName(cur?.path ?? ''); title.blur(); } },
-  onblur: () => { const v = title.value.trim(), f = cur ? folderOf(cur.path) : ''; if (!v && cur) title.value = baseName(cur.path); else if (cur && v !== baseName(cur.path)) run(rename)((f ? f + '/' : '') + v); } });
+  onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') title.blur(); if (e.key === 'Escape') { setTitle(baseName(cur?.path ?? '')); title.blur(); } },
+  onblur: () => { const v = title.value.trim(), f = cur ? folderOf(cur.path) : ''; if (!v && cur) setTitle(baseName(cur.path)); else if (cur && v !== baseName(cur.path)) run(rename)((f ? f + '/' : '') + v); else bigTitle.value = title.value; } });
 const crumb = h('span', { cls: 'crumb' }), tagRow = h('div', { cls: 'tag-row' }), days = h('div', { cls: 'days' });
 /** Tags of the open note, and arrows between journal notes. */
 function drawTags() {
@@ -780,7 +806,7 @@ const editTags = run(async () => {
   if (t && cur === c) setTags(has(t) ? own.filter(o => o.toLowerCase() !== t.toLowerCase()) : [...own, t]);
 });
 const readBtn = h('button', { type: 'button', cls: 'txt read', title: 'Edit or read' + keys.hint('page'), onclick: () => setReading(!reading) }, 'Edit');
-const seg = h('div', { cls: 'seg', role: 'group', 'aria-label': 'View' }, ...(['page', 'both', 'canvas'] as Mode[]).map(m => h('button', { type: 'button', 'data-m': m, onclick: () => setMode(m) }, { page: 'Page', both: 'Both', canvas: 'Canvas' }[m])));
+const seg = h('div', { cls: 'seg', role: 'group', 'aria-label': 'View' }, ...(['page', 'both', 'canvas'] as Mode[]).map(m => { const [i, short, long] = { page: ['doc', 'Page', 'Page: the text of the note'], both: ['both', 'Both', 'Page and canvas side by side'], canvas: ['shape', 'Canvas', 'Canvas: draw and arrange'] }[m]; return h('button', { type: 'button', 'data-m': m, title: long, 'aria-label': long, onclick: () => setMode(m) }, icon(i), h('span', {}, short)); }));
 const panel = h('aside', { cls: 'panel', 'aria-label': 'Links' });
 let panelOpen = localStorage.getItem('inkmap.panel') === '1';
 
@@ -1051,14 +1077,15 @@ function showLock() {
   cur = null; index = { vault: '', encrypted: true, notes: [], clashes: 0 }; hits = []; filter = {}; search.value = '';
   // Clear what was on screen, not just cover it.
   editor.load(''); board.load('', emptyBoard(), ''); pageBody.replaceChildren(); panel.replaceChildren(); tasksEl.replaceChildren(); markedEl.replaceChildren(); sound.close(); speech.stop(); visual.close(); map.show([], {}, ''); journalView.clear(); plugins.stop(); talk.forget(); drawTags(); closePdfs();
-  title.value = ''; crumb.textContent = ''; document.title = 'InkMap'; document.querySelectorAll('dialog').forEach(d => d.remove());
+  setTitle(''); crumb.textContent = ''; document.title = 'InkMap'; document.querySelectorAll('dialog').forEach(d => d.remove());
   screen = 'note'; layout(); drawSide();
   tabs.clear(); drawTabs(); nowBar.hide(); wasBar.hidden = true; wasBar.replaceChildren();
   // One password opens both panes, and the main one asks for it.
   if (PANE) { locked = h('div', { cls: 'lock' }); document.body.append(locked); mainPane()?.lock(); return; }
   // The text beside must go too, not only be covered.
   queueMicrotask(() => beside()?.lock());
-  locked = lockScreen(async () => { locked?.remove(); locked = null; await start(); await beside()?.restart(); });
+  // Once the screen is gone its own place for errors is gone too, so they are said here.
+  locked = lockScreen(async () => { locked?.remove(); locked = null; try { await start(); await beside()?.restart(); } catch (e) { if (!(e instanceof ApiError)) console.error(e); fail(e); } });
   document.body.append(locked);
 }
 /** Re-read the open note after its file may have changed. */
@@ -1147,7 +1174,7 @@ setInterval(() => void (async () => {
 
 // ---- sidebar -----------------------------------------------------------------------
 const tagCounts = () => { const m = new Map<string, number>(); for (const n of index.notes) for (const t of n.tags) m.set(t, (m.get(t) ?? 0) + 1); return [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])); };
-const closed = new Set<string>(JSON.parse(localStorage.getItem('inkmap.closed') ?? '[]'));
+const closed = new Set<string>((() => { try { const v = JSON.parse(localStorage.getItem('inkmap.closed') ?? '[]'); return Array.isArray(v) ? v.filter(x => typeof x === 'string') : []; } catch { return []; } })());
 let searchRun = 0, searchTimer = 0;
 const search = h('input', { type: 'search', placeholder: 'Search notes', 'aria-label': 'Search notes', oninput: () => {
   clearTimeout(searchTimer); const id = ++searchRun;
@@ -1162,18 +1189,28 @@ const nowBtn = h('button', { type: 'button', cls: 'nav', title: 'Choose one thin
 const moreBtn = h('button', { type: 'button', cls: 'nav less', onclick: () => setWant('calm', !want('calm')) }, icon('more'), 'More');
 const markedBtn = h('button', { type: 'button', cls: 'nav extra', onclick: () => openMarked() }, icon('star'), 'Marked');
 const clashBtn = h('button', { type: 'button', cls: 'nav clash', onclick: () => openClashes() });
+const flipTheme = () => { localStorage.setItem('inkmap.theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); rethemed(); };
+const syncSoon = run(async () => { if ((await api.status()).sync) await syncNow(hooks); else openSettings(); });
+/** What belongs to all notes together, under the name on top of the sidebar. */
+const spaceMenu = (at: HTMLElement) => menu(at, [{ label: 'Settings', icon: 'gear', run: () => openSettings() }, { label: 'All commands' + keys.hint('commands'), icon: 'command', run: () => openCommands() }, { label: 'Sync now', icon: 'sync', run: syncSoon },
+  { label: document.documentElement.dataset.theme === 'dark' ? 'Light colours' : 'Dark colours', icon: 'theme', run: flipTheme }]);
+const tagsHead = h('p', { cls: 'tree-head extra' }, 'Tags');
 const side = h('aside', { cls: 'side', 'aria-label': 'Sidebar' },
-  h('div', { cls: 'brand' }, h('img', { src: '/icon.svg', alt: '', width: '26', height: '26' }), h('b', {}, 'InkMap'), iconBtn('theme', 'Light or dark', () => { localStorage.setItem('inkmap.theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); rethemed(); })),
-  h('div', { cls: 'nav-row' }, h('button', { type: 'button', cls: 'nav new', onclick: () => newNote() }, icon('plus'), 'New note'), iconBtn('template', 'New from a template', e => newMenu(e.currentTarget as HTMLElement))),
-  nowBtn, h('div', { cls: 'nav-row' }, h('button', { type: 'button', cls: 'nav', onclick: () => journal() }, icon('journal'), 'Today'), calBtn), h('div', { cls: 'nav-row' }, tasksBtn, markedBtn), mapBtn, aiBtn, moreBtn,
-  h('div', { cls: 'search-row' }, h('div', { cls: 'search' }, icon('search'), search), iconBtn('filter', 'Filters and saved searches', e => filterMenu(e.currentTarget as HTMLElement)), iconBtn('replace', 'Find and replace in all notes', () => openReplace({ find: search.value.trim() }))), clashBtn, tree, tags,
-  h('div', { cls: 'foot' }, iconBtn('command', 'All commands' + keys.hint('commands'), () => openCommands()), iconBtn('gear', 'Settings: handwriting, encryption, sync, assistant, plugins, shortcuts', () => openSettings()), iconBtn('sync', 'Sync now', run(async () => { if ((await api.status()).sync) await syncNow(hooks); else openSettings(); })), iconBtn('trash', 'Trash', () => openTrash())));
+  h('div', { cls: 'brand' }, h('button', { type: 'button', cls: 'space', title: 'InkMap: settings, commands, sync, light or dark', onclick: (e: MouseEvent) => spaceMenu(e.currentTarget as HTMLElement) }, h('img', { src: '/icon.svg', alt: '', width: '24', height: '24' }), h('b', {}, 'InkMap'), icon('pick')), iconBtn('menu', 'Hide the sidebar', () => showSide(false))),
+  h('div', { cls: 'search-row' }, h('div', { cls: 'search' }, icon('search'), search, iconBtn('filter', 'Filters, saved searches, find and replace', e => filterMenu(e.currentTarget as HTMLElement))), iconBtn('plus', 'New note', () => newNote(), { cls: 'ib new' })),
+  h('div', { cls: 'navs' }, nowBtn, h('div', { cls: 'nav-row' }, h('button', { type: 'button', cls: 'nav', onclick: () => journal() }, icon('journal'), 'Journal'), calBtn), tasksBtn, markedBtn, mapBtn, aiBtn,
+    h('button', { type: 'button', cls: 'nav', title: 'Settings: handwriting, encryption, sync, assistant, plugins, shortcuts', onclick: () => openSettings() }, icon('gear'), 'Settings'), moreBtn),
+  h('div', { cls: 'scroll' }, clashBtn, tree, tagsHead, tags, h('p', { cls: 'tree-head' }, 'Others'),
+    h('button', { type: 'button', cls: 'nav', title: 'New from a template, or make one', onclick: (e: MouseEvent) => newMenu(e.currentTarget as HTMLElement) }, icon('template'), 'Templates'),
+    h('button', { type: 'button', cls: 'nav extra', title: 'Bring in Word, OpenDocument, HTML, Markdown, text or PDF files', onclick: () => importMenu() }, icon('import'), 'Import'),
+    h('button', { type: 'button', cls: 'nav', onclick: () => openTrash() }, icon('trash'), 'Trash')));
 function showSide(v: boolean) { if (PANE) return; document.body.classList.toggle('side-off', !v); localStorage.setItem('inkmap.side', v ? '1' : '0'); }
 
 function row(path: string, depth = 0, snippet = '') {
+  const lead = icon(journalDate(path) ? 'journal' : 'doc'); lead.classList.add('lead');
   const b = h('button', { type: 'button', cls: 'note', 'aria-current': cur?.path === path && screen === 'note' ? 'page' : undefined, draggable: 'true', title: path, onclick: () => run(openNote)(path),
     ondragstart: (e: DragEvent) => { e.dataTransfer?.setData('application/x-inkmap', path); e.dataTransfer?.setData('text/plain', `[[${baseName(path)}]]`); } },
-    h('span', {}, baseName(path)), snippet && h('small', {}, snippet));
+    lead, h('span', {}, baseName(path)), snippet && h('small', {}, snippet));
   b.style.paddingLeft = `${10 + depth * 14}px`;
   const n = info(path);
   if (n?.locked) b.append(icon('lock')); if (n?.sound && !snippet) b.append(icon('mic'));
@@ -1184,7 +1221,7 @@ function row(path: string, depth = 0, snippet = '') {
 const searchFor = (q: string) => { search.value = q; search.dispatchEvent(new Event('input')); };
 const saveSearch = run(async () => { const q = search.value.trim(), name = q && await ask({ title: 'Save this search', value: q, ok: 'Save' }); if (name) { await setShelf({ searches: [...shelf.searches.filter(s => s.name !== name), { name, q }] }); drawSide(); } });
 function filterMenu(at: HTMLElement) {
-  menu(at, [...(search.value.trim() ? [{ label: 'Save this search', icon: 'star', run: saveSearch }] : []), ...FILTERS.map(([f, about]) => ({ label: `${f} — ${about}`, run: () => { const s = search.value.trim(), v = (s ? s + ' ' : '') + f; search.focus(); searchFor(v); const i = v.lastIndexOf('words') > 0 && f.startsWith('"') ? v.length - f.length + 1 : f.startsWith('[') ? v.length - f.length + 1 : v.length; search.setSelectionRange(i, f.startsWith('"') || f.startsWith('[') ? v.length - 1 : v.length); } }))]);
+  menu(at, [{ label: 'Find and replace in all notes…', icon: 'replace', run: () => openReplace({ find: search.value.trim() }) }, ...(search.value.trim() ? [{ label: 'Save this search', icon: 'star', run: saveSearch }] : []), ...FILTERS.map(([f, about]) => ({ label: `${f} — ${about}`, run: () => { const s = search.value.trim(), v = (s ? s + ' ' : '') + f; search.focus(); searchFor(v); const i = v.lastIndexOf('words') > 0 && f.startsWith('"') ? v.length - f.length + 1 : f.startsWith('[') ? v.length - f.length + 1 : v.length; search.setSelectionRange(i, f.startsWith('"') || f.startsWith('[') ? v.length - 1 : v.length); } }))]);
 }
 function rowMenu(at: HTMLElement, p: string) {
   const note = !!info(p), folder = index.notes.some(n => n.path.startsWith(p + '/')), dir = folderOf(p);
@@ -1213,7 +1250,7 @@ function dropOn(el: HTMLElement, p: string, dir: string, sorted: (dir: string) =
 }
 function drawSide() {
   calBtn.setAttribute('aria-pressed', String(screen === 'journal')); mapBtn.setAttribute('aria-pressed', String(screen === 'map')); tasksBtn.setAttribute('aria-pressed', String(screen === 'tasks')); markedBtn.setAttribute('aria-pressed', String(screen === 'marked'));
-  const top = tree.scrollTop;
+  const list = tree.parentElement, top = list?.scrollTop ?? 0;
   clashBtn.hidden = !index.clashes; clashBtn.replaceChildren(icon('warn'), `${index.clashes} conflicting ${index.clashes === 1 ? 'copy' : 'copies'}`);
   if (filter.q) tree.replaceChildren(...(hits.length ? hits.map(x => row(x.path, 0, x.snippet || folderOf(x.path))) : [h('p', { cls: 'muted' }, hasModel ? 'No notes match.' : 'No notes match. To search handwriting, set it up in Settings.')]));
   else if (filter.tag) tree.replaceChildren(h('button', { type: 'button', cls: 'nav', onclick: () => { filter = {}; drawSide(); } }, `#${filter.tag}  ×`), h('button', { type: 'button', cls: 'nav', onclick: () => openReplace({ kind: 'tag', find: filter.tag, to: filter.tag }) }, icon('replace'), 'Rename this tag…'), ...index.notes.filter(n => n.tags.some(t => underTag(t, filter.tag!))).map(n => row(n.path)));
@@ -1249,11 +1286,12 @@ function drawSide() {
     };
     walk('', 0); tree.replaceChildren(...out);
   }
-  tree.scrollTop = top;
+  if (list) list.scrollTop = top;
   // Top-level tags, or the tags directly below the chosen one.
   const under = filter.tag ? filter.tag + '/' : '', level = new Map<string, number>();
   for (const n of index.notes) for (const t of new Set(n.tags.filter(t => t.startsWith(under)).map(t => under + t.slice(under.length).split('/')[0]))) level.set(t, (level.get(t) ?? 0) + 1);
   const chip = (t: string, label: string, n: number | null) => h('button', { type: 'button', 'aria-pressed': String(filter.tag === t), onclick: () => { filter = { tag: t }; search.value = ''; drawSide(); } }, label, n !== null && h('small', {}, ` ${n}`));
+  tagsHead.hidden = !level.size && !filter.tag;
   tags.replaceChildren(...(filter.tag?.includes('/') ? [chip(folderOf(filter.tag), `‹ #${folderOf(filter.tag)}`, null)] : []), ...[...level].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 60).map(([t, n]) => chip(t, `#${t}`, n)));
 }
 function drawPanel() {
@@ -1415,10 +1453,10 @@ const recBtn = iconBtn('mic', 'Record sound, or play it' + keys.hint('record'), 
 const linksBtn = iconBtn('links', 'Links and backlinks', () => { panelOpen = !panelOpen; localStorage.setItem('inkmap.panel', panelOpen ? '1' : '0'); layout(); drawPanel(); });
 const blank = h('div', { cls: 'blank' }, h('p', {}, 'No note is open.'), h('button', { type: 'button', cls: 'primary', onclick: () => newNote('') }, 'New note'));
 const head = h('header', { cls: 'head' }, iconBtn('menu', 'Show or hide the sidebar', () => showSide(document.body.classList.contains('side-off'))),
-  h('div', { cls: 'names' }, crumb, title, days), tagRow, status, h('span', { cls: 'break' }), recBtn, readBtn, seg, linksBtn, iconBtn('more', 'Note actions', e => noteMenu(e.currentTarget as HTMLElement)),
+  seg, h('div', { cls: 'names' }, crumb, title, days), tagRow, status, h('span', { cls: 'break' }), recBtn, readBtn, linksBtn, iconBtn('more', 'Note actions', e => noteMenu(e.currentTarget as HTMLElement)),
   PANE && iconBtn('open', 'Move into a tab', () => { if (cur) void mainPane()?.open(cur.path, 'tab').catch(fail); }), PANE && iconBtn('close', 'Close this pane', () => { void mainPane()?.close().catch(fail); }));
 const mainEl = h('main', {}, page, board.el, map.el, tasksEl, markedEl, journalView.el, blank, panel, plugins.el, talk.el);
-const work = h('div', { cls: 'work' }, nowBar.el, tabBar, head, wasBar, mainEl, sound.el);
+const work = h('div', { cls: 'work' }, tabBar, h('div', { cls: 'sheet' }, nowBar.el, head, wasBar, mainEl, sound.el));
 document.body.classList.toggle('pane', PANE);
 document.getElementById('app')!.append(side, work, split, sound.pill, dictate.el, speech.bar, h('button', { type: 'button', cls: 'txt unfocus', onclick: () => focusMode() }, 'Show everything'));
 function layout() {
@@ -1464,9 +1502,17 @@ async function start() {
   hasVisual = await Visual.there(); hasModel = st.model; hasOffice = st.office;
   if (st.state === 'locked') { showLock(); return; }
   if (unsaved) {
-    const u = unsaved, r = u.secret ? await api.saveLocked(u.path, u.secret, u.rev, u.md, u.board) : await api.save(u.path, u.rev, u.mdDirty ? u.md : undefined, u.inkDirty ? u.board : undefined);
-    unsaved = null;
-    if (r.conflict) toast(`Your last changes were saved as “${baseName(r.conflict)}”.`);
+    const u = unsaved;
+    try {
+      const r = u.secret ? await api.saveLocked(u.path, u.secret, u.rev, u.md, u.board) : await api.save(u.path, u.rev, u.mdDirty ? u.md : undefined, u.inkDirty ? u.board : undefined);
+      unsaved = null;
+      if (r.conflict) toast(`Your last changes were saved as “${baseName(r.conflict)}”.`);
+    } catch (e) {
+      // A refusal would be the same at every start. Put the writing into a note of its own, so that it is safe and the start can go on.
+      if (!(e instanceof ApiError) || e.status < 400 || e.status >= 500 || e.status === 423) throw e;
+      const kept = await api.create(`${u.path} (not saved)`, { md: u.md, board: u.board, unique: true });
+      unsaved = null; toast(`Your last changes to “${baseName(u.path)}” could not be saved there. They are in “${baseName(kept.path)}”.`);
+    }
   }
   if (PANE) {
     await refresh(); const p = memory().getItem('inkmap.last.beside');
@@ -1484,13 +1530,19 @@ async function start() {
   tabs.load(memory().getItem('inkmap.tabs')); tabs.prune(p => !!info(p)); drawTabs(); nowBar.load();
   awaitClip(async (name, md) => { await make('Clips/' + name, { md, unique: true }); setMode('page'); setReading(true); });
   const want = [history.state?.note, decodeURIComponent(location.hash.slice(1)), memory().getItem('inkmap.last') ?? '', 'Welcome'].find(p => p && info(p)) ?? index.notes[0]?.path;
-  if (want) await openNote(want, 'here');
+  // A note that cannot be opened, such as one with a damaged file, must not keep everything after it from starting.
+  if (want) try { await openNote(want, 'here'); } catch (e) {
+    toast(`“${baseName(want)}” could not be opened${e instanceof ApiError ? `: ${e.message.replace(/\.$/, '')}` : ''}.`);
+    const other = index.notes.find(n => n.path !== want)?.path;
+    if (other) await openNote(other, 'here').catch(() => {});
+  }
   const second = memory().getItem('inkmap.beside') && memory().getItem('inkmap.last.beside');
-  if (second && !frame && second !== want && info(second) && wideEnough()) await openBeside(second);
+  if (second && !frame && second !== want && info(second) && wideEnough()) await openBeside(second).catch(fail);
   await document.fonts.ready; board.remeasure(); readSoon();
-  await plugins.start();
+  await plugins.start().catch(e => { console.error(e); toast('The plugins could not be started.'); });
   talk.start();
   void sound.rescue().catch(() => {});
+  void api.speech().then(s => dictate.remark(`InkMap opened; dictation key ${keys.get('dictate') || 'none'}; model ${s.ready ? 'ready' : 'missing'}; ${navigator.mediaDevices ? 'microphone allowed here' : 'no microphone on this page'}`), () => {});
   void worker(); await sendOutbox();
 }
 /** Quick notes written on this device while the computer was out of reach. */
@@ -1502,5 +1554,8 @@ async function sendOutbox() {
 addEventListener('online', () => { if (!locked) void sendOutbox(); });
 navigator.serviceWorker?.addEventListener('message', e => { const p = e.data?.open; if (!locked && typeof p === 'string' && info(p)) run(openNote)(p); });
 /** The desktop window calls this before it closes. */
-(window as unknown as { inkmapClose(): Promise<void> }).inkmapClose = async () => { if (locked) return; await sound.stop(); await hooks.flush(); };
+(window as unknown as { inkmapClose(): Promise<void> }).inkmapClose = async () => { if (locked) { if (unsaved) throw new Error('There is writing that was not saved before the vault locked'); return; } await sound.stop(); await hooks.flush(); };
+// A failure nobody waited for would otherwise pass unseen. Only what the server said is worth words; the rest is for the console.
+let lastSaid = 0;
+addEventListener('unhandledrejection', e => { if (e.reason instanceof ApiError && Date.now() - lastSaid > 5000) { lastSaid = Date.now(); fail(e.reason); } });
 run(start)();

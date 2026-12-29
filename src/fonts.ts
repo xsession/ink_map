@@ -3,7 +3,7 @@ export type Part = 'ui' | 'read';
 const SANS = 'system-ui, sans-serif', SERIF = 'Georgia, serif', MONO = "ui-monospace, 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace";
 /** Offered by name. An empty value is the font of the chosen style. */
 export const FONTS: { id: string; name: string; css: string }[] = [
-  { id: 'instrument', name: 'Instrument Sans', css: `'Instrument Sans Variable', ${SANS}` }, { id: 'literata', name: 'Literata, with serifs', css: `'Literata Variable', ${SERIF}` },
+  { id: 'inter', name: 'Inter', css: `'Inter Variable', Inter, ${SANS}` }, { id: 'instrument', name: 'Instrument Sans', css: `'Instrument Sans Variable', ${SANS}` }, { id: 'literata', name: 'Literata, with serifs', css: `'Literata Variable', ${SERIF}` },
   { id: 'system', name: 'Font of this device', css: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif' }, { id: 'serif', name: 'Georgia or similar', css: 'Georgia, "Times New Roman", serif' }, { id: 'mono', name: 'Fixed width', css: MONO },
 ];
 const KEY = { ui: 'inkmap.font.ui', read: 'inkmap.font.read' };

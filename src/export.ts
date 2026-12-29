@@ -1,3 +1,5 @@
+import interExt from '@fontsource-variable/inter/files/inter-latin-ext-wght-normal.woff2?url';
+import inter from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url';
 import literataExt from '@fontsource-variable/literata/files/literata-latin-ext-wght-normal.woff2?url';
 import literata from '@fontsource-variable/literata/files/literata-latin-wght-normal.woff2?url';
 import { arrowHead, bounds, inkAlpha, isBox, outline, overlaps, pathData, shapePath } from './ink.ts';
@@ -22,7 +24,7 @@ async function flatten(el: HTMLElement, ox: number, oy: number): Promise<string>
     g.font = `${css.fontStyle} ${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
     const m = g.measureText('x'), mid = (r.top + r.bottom) / 2, base = mid + (m.fontBoundingBoxAscent - m.fontBoundingBoxDescent) / 2;
     const deco = [css.textDecorationLine.includes('underline') && 'underline', css.textDecorationLine.includes('line-through') && 'line-through'].filter(Boolean).join(' ');
-    const family = /^(ui-)?mono/i.test(css.fontFamily) ? 'monospace' : /^["']?instrument/i.test(css.fontFamily) ? 'sans-serif' : /^["']?literata/i.test(css.fontFamily) ? 'Literata, Georgia, serif' : css.fontFamily.replace(/["&<>]/g, c => (c === '"' ? "'" : ''));
+    const family = /^(ui-)?mono/i.test(css.fontFamily) ? 'monospace' : /^["']?instrument/i.test(css.fontFamily) ? 'sans-serif' : /^["']?literata/i.test(css.fontFamily) ? 'Literata, Georgia, serif' : /^["']?inter\b/i.test(css.fontFamily) ? 'Inter, system-ui, sans-serif' : css.fontFamily.replace(/["&<>]/g, c => (c === '"' ? "'" : ''));
     out.push(`<text x="${X(r.left)}" y="${Y(base)}" font-family="${family}" font-size="${n(size)}" font-weight="${css.fontWeight}"${css.fontStyle === 'italic' ? ' font-style="italic"' : ''}${deco ? ` text-decoration="${deco}"` : ''} fill="${css.color}"${fit && s.length > 1 ? ` textLength="${n(r.width)}" lengthAdjust="spacingAndGlyphs"` : ''} xml:space="preserve">${esc(s)}</text>`);
   };
   const walk = async (node: Node): Promise<void> => {
@@ -96,7 +98,7 @@ async function boxes(board: Board, live: Map<string, HTMLElement>, dark: boolean
   const host = document.createElement('div'), out: string[] = [];
   host.style.cssText = 'position:fixed;left:-30000px;top:0;visibility:visible';
   if (!dark) {
-    for (const [k, v] of Object.entries({ text: '#17203a', muted: '#5a647c', faint: '#8b94a8', line: '#d3d9e0', hover: '#dde3e9', raised: '#ffffff', paper: '#fbfcfa' })) host.style.setProperty(`--${k}`, v);
+    for (const [k, v] of Object.entries({ text: '#141414', muted: '#6f6f76', faint: '#a3a3a8', line: '#e3e2e4', hover: '#f0f0f1', raised: '#ffffff', paper: '#ffffff' })) host.style.setProperty(`--${k}`, v);
     for (const [k, v] of Object.entries(INKS)) host.style.setProperty(`--c-${k}`, v[0]);
     host.style.color = '#17203a';
   }
@@ -124,8 +126,7 @@ const tint = (i: BoxItem) => (i.t === 'card' ? i.c : 'ink');
 
 export async function exportSVG(board: Board, live: Map<string, HTMLElement>, o: { bare?: boolean } = {}): Promise<string> {
   const box = contentBox(board.items) ?? { x: 0, y: 0, w: 100, h: 100 }, pad = o.bare ? 0 : 24, dark = !o.bare && isDark();
-  const [latin, ext] = await Promise.all([dataURL(literata), dataURL(literataExt)]);
-  const face = (src: string, range: string) => `@font-face{font-family:Literata;font-weight:200 900;src:url(${src}) format('woff2');unicode-range:${range}}`;
+  const face = (family: string, src: string, range: string) => `@font-face{font-family:${family};font-weight:100 900;src:url(${src}) format('woff2');unicode-range:${range}}`;
   const out = [await boxes(board, live, dark)], at = themeAt(board.items, dark);
   for (const marker of [true, false]) for (const i of board.items) {
     if (i.t === 'stroke' && (i.tool === 'marker') === marker) out.push(`<path d="${pathData(outline(i))}" fill="${inkColor(i.c, at(bounds(i)))}"${inkAlpha(i) < 1 ? ` fill-opacity="${inkAlpha(i)}"` : ''}/>`);
@@ -134,7 +135,10 @@ export async function exportSVG(board: Board, live: Map<string, HTMLElement>, o:
   }
   for (const { e, d, end, angle } of edgesOf(board.items)) out.push(`<path d="${d}${arrowHead(end[0], end[1], angle, 11)}" fill="none" stroke="${inkColor(e.c, dark)}" stroke-width="2" stroke-linecap="round"/>`);
   const [x, y, w, h] = [box.x - pad, box.y - pad, box.w + pad * 2, box.h + pad * 2].map(Math.round);
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="${x} ${y} ${w} ${h}"><style>${face(latin, 'U+0-FF,U+2000-206F')}${face(ext, 'U+100-2AF')}</style>${o.bare ? '' : `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${dark ? '#121722' : '#fbfcfa'}"/>`}${out.join('')}</svg>`;
+  // The picture carries the fonts its text is written in, so that it looks the same where they are not installed.
+  const body = out.join(''), faces: string[] = [];
+  for (const [family, a, b] of [['Inter', inter, interExt], ['Literata', literata, literataExt]]) if (body.includes(`font-family="${family},`)) { const [latin, ext] = await Promise.all([dataURL(a), dataURL(b)]); faces.push(face(family, latin, 'U+0-FF,U+2000-206F'), face(family, ext, 'U+100-2AF')); }
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="${x} ${y} ${w} ${h}"><style>${faces.join('')}</style>${o.bare ? '' : `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${dark ? '#141414' : '#ffffff'}"/>`}${body}</svg>`;
 }
 
 export async function svgToPNG(svg: string, scale = 2): Promise<Blob> {

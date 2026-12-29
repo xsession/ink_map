@@ -374,8 +374,9 @@ export class Vault {
     this.checkPath(id);
     const raw = await this.text(`${HISTORY}/${id}/${Number(at)}.json`);
     if (!raw) throw new VaultError(404, 'That version is gone');
-    const v = JSON.parse(raw);
-    return { md: v.md ?? '', board: this.parseBoard(v.ink, id) };
+    let v: { md?: string; ink?: unknown };
+    try { v = JSON.parse(raw); } catch { throw new VaultError(422, 'That version is damaged and cannot be shown'); }
+    return { md: v.md ?? '', board: this.parseBoard(v.ink as string, id) };
   }
   async revert(id: string, at: number): Promise<NoteData> {
     const v = await this.version(id, at);

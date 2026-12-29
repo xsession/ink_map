@@ -24,8 +24,8 @@ On Windows, double-click `start.bat`. The first start takes a while, since it bu
 
 ![A note in InkMap: sidebar on the left, the page on the right](media/page.png)
 
-- **Left:** your notes in notebooks, which are folders, and the search field.
-- **Top right:** *Page*, *Canvas* or *Both* sides of the note.
+- **Left:** the search field, the button for a new note, and your notes in notebooks, which are folders.
+- **Top left of the note:** three small buttons show its *page*, *both* sides, or its *canvas*.
 - Notes are files in `~/InkMap`. To use another folder, open Settings → Notes → *Notes folder*.
 
 **Try it:** press **Alt+N** and give your first note a name. A name such as `Garden/Basil` puts it into the notebook *Garden*.
@@ -56,7 +56,7 @@ A click on a marked place, or **Ctrl+.** there, fixes it. This recording was mad
 
 ![The key is held, a sentence is spoken, and it appears on the page](media/dictate.gif)
 
-Set it up once in Settings → Writing → *Dictation* (671 MB). Your voice stays on your computer. For a longer text press the key only briefly, speak, and press
+Set it up once in Settings → Writing → *Dictation* (671 MB). The same place lets you choose the microphone and try it. Your voice stays on your computer. For a longer text press the key only briefly, speak, and press
 it again at the end. The recording plays a sample of a real voice that comes with the model.
 
 ## 3. Draw

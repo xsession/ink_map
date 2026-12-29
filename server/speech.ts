@@ -23,7 +23,7 @@ const FILES: Record<string, { size: number; sha256: string }> = {
   'encoder.int8.weights': { size: 609820416, sha256: '4e47237aef46d5a50fa09417b004f3bd1daffc5ead2687d4b7664ac9b9edb332' },
 };
 export const RATE = 16000, LONGEST = 60 * RATE * 2;
-const TOTAL = Object.values(FILES).reduce((n, f) => n + f.size, 0), REST = 15 * 60_000;
+const TOTAL = Object.values(FILES).reduce((n, f) => n + f.size, 0), REST = 30 * 60_000;
 const complete = async (dir: string) => { for (const [n, f] of Object.entries(FILES)) if ((await fs.stat(path.join(dir, n)).catch(() => null))?.size !== f.size) return false; return true; };
 /** The folder with the whole model: the one given, or one up to three levels inside it, since programs keep models by their maker's name. */
 async function locate(dir: string): Promise<string | null> {
@@ -57,6 +57,19 @@ export class Speech {
   private worker: string;
   constructor(worker = path.join(import.meta.dirname, 'speech-worker.ts')) { this.worker = worker; process.on('exit', () => this.child?.kill()); }
   private get own() { return path.join(dataDir(), 'models', 'parakeet-redux'); }
+  private get notes() { return path.join(dataDir(), 'dictation.log'); }
+  private noting: Promise<void> = Promise.resolve();
+  /** Keeps what a try at dictating did, step by step, so that a failure can be understood afterwards. Neither sound nor words are in it. */
+  note(lines: unknown) {
+    if (!Array.isArray(lines)) return;
+    const text = lines.slice(0, 80).map(l => '  ' + String(l).replace(/[\x00-\x1f]+/g, ' ').slice(0, 300)).join('\n');
+    this.noting = this.noting.then(async () => {
+      const was = await fs.readFile(this.notes, 'utf8').catch(() => ''), all = `${was}${new Date().toISOString()}\n${text}\n`;
+      await fs.mkdir(dataDir(), { recursive: true }); await writeAtomic(this.notes, all.length > 200_000 ? all.slice(all.indexOf('\n20', all.length - 100_000) + 1) : all);
+    }).catch(() => {});
+  }
+  /** The last tries, newest at the end. */
+  async noted(): Promise<string> { await this.noting; return (await fs.readFile(this.notes, 'utf8').catch(() => '')).slice(-6000).replace(/^[^\n]*\n(?=20)/, ''); }
   async load() { try { const d = JSON.parse(await fs.readFile(path.join(dataDir(), 'speech.json'), 'utf8')).dir; if (typeof d === 'string') this.dir = d; } catch { /* the usual folder */ } }
   async state(): Promise<SpeechState> { return { able, ready: able && await complete(this.dir || this.own), dir: this.dir, size: TOTAL, busy: this.busy, error: this.error }; }
   /** Use a model that is already on this computer. An empty path goes back to InkMap's own folder. */
@@ -93,13 +106,15 @@ export class Speech {
     for (const [name, f] of Object.entries(FILES)) {
       const to = path.join(dir, name), part = to + '.part';
       if ((await fs.stat(to).catch(() => null))?.size === f.size) { this.busy!.done += f.size; continue; }
-      const res = await fetch(FROM + name), sum = createHash('sha256');
-      if (!res.ok || !res.body) throw new VaultError(502, 'The speech model could not be downloaded');
-      const count = new Transform({ transform: (c: Buffer, _, next) => { sum.update(c); this.busy!.done += c.length; next(null, c); } });
+      // A connection that falls silent would otherwise leave the download "running" until InkMap is started again.
+      const stop = new AbortController(); let quiet = setTimeout(() => stop.abort(), 60_000);
+      const res = await fetch(FROM + name, { signal: stop.signal }).catch(() => null), sum = createHash('sha256');
+      if (!res?.ok || !res.body) { clearTimeout(quiet); throw new VaultError(502, 'The speech model could not be downloaded'); }
+      const count = new Transform({ transform: (c: Buffer, _, next) => { clearTimeout(quiet); quiet = setTimeout(() => stop.abort(), 60_000); sum.update(c); this.busy!.done += c.length; next(null, c); } });
       try {
         await pipeline(Readable.fromWeb(res.body as import('node:stream/web').ReadableStream), count, createWriteStream(part));
         if (sum.digest('hex') !== f.sha256) throw new VaultError(502, 'The downloaded model failed its integrity check');
-      } catch (e) { await fs.rm(part, { force: true }); throw e; }
+      } catch (e) { await fs.rm(part, { force: true }); throw e; } finally { clearTimeout(quiet); }
       await fs.rename(part, to);
     }
   }
@@ -111,8 +126,10 @@ export class Speech {
     if (!this.child && !(await complete(dir))) throw new VaultError(409, 'The speech model is missing. Set it up in Settings');
     const child = this.child ??= this.start(dir), id = ++this.n;
     clearTimeout(this.timer);
+    // A recogniser that hangs is ended, so that the next try starts a fresh one. Loading alone can take a minute from a slow disk.
+    const late = setTimeout(() => { if (this.child === child) this.stop(); }, 180_000);
     try { return await new Promise<string>((ok, no) => { this.waiting.set(id, { ok, no }); child.send({ id, pcm: new Uint8Array(pcm) }, e => { if (e) no(new VaultError(500, 'Speech recognition stopped')); }); }); }
-    finally { this.waiting.delete(id); if (!this.waiting.size) { clearTimeout(this.timer); this.timer = setTimeout(() => this.stop(), REST); this.timer.unref(); } }
+    finally { clearTimeout(late); this.waiting.delete(id); if (!this.waiting.size) { clearTimeout(this.timer); this.timer = setTimeout(() => this.stop(), REST); this.timer.unref(); } }
   }
   private start(dir: string): ChildProcess {
     const c = fork(this.worker, [dir], { serialization: 'advanced', stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });

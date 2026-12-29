@@ -5,6 +5,7 @@ import { DAYS_AS, sayDay, showDay, showMoment } from './dates.ts';
 import { cleanName, FONTS, hasFont, SIZES, WIDTHS, type Part } from './fonts.ts';
 import { readPrefs, writePrefs } from './prefs.ts';
 import { reader } from './proof.ts';
+import { micError, micOf, mics, setMic, tryMic } from './dictate.ts';
 import { languageName, languagePicker, languages, windowSpelling, type Spelling } from './spell.ts';
 import { saveFile } from './stage.ts';
 import { ACTIONS, combo, type Keys } from './keys.ts';
@@ -352,7 +353,31 @@ export async function settings(k: SettingsHooks, at = '') {
       box.replaceChildren(h('p', {}, `Hold ${key}, speak, and let go. A short press keeps listening until you press again; Escape discards. The text goes where the cursor is, or on a new card on the canvas. Sound is recognised on this computer and not kept.`),
         h('label', { cls: 'check' }, clean, 'Clean up what I say'),
         h('p', { cls: 'muted' }, `The assistant’s model leaves out “um”, repeated words and slips of the tongue, and makes lists of what you count off. It takes a few seconds more. ${v.local ? 'It runs on this computer, so nothing is sent out.' : 'This needs a model that runs on this computer: see Add-ons, Assistant.'} Notes with their own password are left out.`),
-        ...(choose ? [choose] : []));
+        mic(), ...(choose ? [choose] : []), happened());
+    };
+    /** What the last tries did, for finding out why one failed. */
+    const happened = (): HTMLElement => {
+      const out = h('pre', { cls: 'happened' }), d = h('details', { ontoggle: async () => { if (d.open) out.textContent = (await api.speechNoted().catch(() => ({ text: '' }))).text || 'Nothing yet.'; } },
+        h('summary', {}, 'What the last tries did'), h('p', { cls: 'muted' }, 'Each try is noted step by step in a file on this computer: the microphone, how loud it was, how long the model took. Neither the sound nor the words are kept.'), out);
+      return d;
+    };
+    /** Which microphone listens, and a way to find out whether it hears. */
+    const mic = (): HTMLElement => {
+      const pick = h('select', { 'aria-label': 'Microphone', onchange: () => setMic(pick.value) }, h('option', { value: '' }, 'The one of the system')), bar = h('progress', { max: '1', value: '0', hidden: true, 'aria-label': 'Loudness' }), out = h('p', { cls: 'muted', role: 'status' });
+      void mics().then(list => { pick.append(...list.map(m => h('option', { value: m.id, selected: m.id === micOf() }, m.name))); if (micOf() && !list.some(m => m.id === micOf())) pick.append(h('option', { value: micOf(), selected: true }, 'A microphone that is not connected now')); });
+      const go = h('button', { type: 'button', cls: 'txt', onclick: async () => {
+        go.disabled = true; bar.hidden = false; out.className = 'muted'; out.textContent = 'Say a sentence now…';
+        try {
+          const r = await tryMic(5000, m => { bar.value = m; });
+          bar.hidden = true; out.textContent = 'Writing it down…';
+          out.className = r.text ? '' : 'error';
+          out.textContent = r.text ? `Understood: “${r.text}”` : r.alive ? 'Sound came in, but no words. Speak closer, or choose another microphone.' : 'No sound came from this microphone. It may be muted in the system’s sound settings, or it is the wrong one.';
+          // Names of microphones are only told after the first use.
+          if (pick.options.length < 2) void mics().then(list => pick.append(...list.map(m => h('option', { value: m.id }, m.name))));
+        } catch (e) { bar.hidden = true; out.className = 'error'; out.textContent = e instanceof ApiError ? e.message : micError(e); }
+        finally { go.disabled = false; }
+      } }, 'Try it for five seconds');
+      return h('div', { cls: 'mic' }, h('label', { cls: 'field' }, h('span', {}, 'Microphone'), pick), h('div', { cls: 'row-left' }, go, bar), out);
     };
     const load = async () => { try { hear = await api.speech(); show(); } catch (e) { box.replaceChildren(h('p', { cls: 'error' }, (e as Error).message)); } };
     if (hear) show(); void load();

@@ -46,7 +46,7 @@ function open(url) {
   const home = new URL(url).origin;
   // Before the window: otherwise Chromium would fetch a dictionary nobody asked for.
   spelling(frame => !!frame && frame === win?.webContents.mainFrame && frame.origin === home);
-  win = new BrowserWindow({ width: 1320, height: 880, minWidth: 420, minHeight: 420, title: 'InkMap', backgroundColor: '#e9edf0', icon: path.join(root, 'public', 'icon.png'), autoHideMenuBar: true,
+  win = new BrowserWindow({ width: 1320, height: 880, minWidth: 420, minHeight: 420, title: 'InkMap', backgroundColor: '#f4f4f5', icon: path.join(root, 'public', 'icon.png'), autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true, preload: path.join(root, 'electron', 'preload.cjs') } });
   const page = win.webContents, outside = to => { if (/^(https?|mailto):/i.test(to)) void shell.openExternal(to); };
   textMenu(page);

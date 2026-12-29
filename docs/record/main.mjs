@@ -46,7 +46,8 @@ void app.whenReady().then(async () => {
     const point = (x, y) => { at = [x, y]; if (shown) void js(`const c=document.querySelector('#doc-over svg');if(c){c.style.display='block';c.style.transform='translate(${x - 2}px,${y - 2}px)'}`).catch(() => {}); };
     const t = {
       js, until, wait, W, H, vault: path.join(TMP, 'vault'),
-      say: text => js(`const p=document.querySelector('#doc-over p');if(p)p.textContent=${JSON.stringify(text)}`),
+      // The words stand above the drawing tools where those are shown.
+      say: text => js(`const p=document.querySelector('#doc-over p'),b=[...document.querySelectorAll('.toolbar')].find(x=>x.offsetParent);if(p){p.textContent=${JSON.stringify(text)};p.style.bottom=b&&b.getBoundingClientRect().top>innerHeight/2?innerHeight-b.getBoundingClientRect().top+12+'px':''}`),
       /** Start the page again, with these settings of the device. */
       async open(note, set = {}) {
         if (web.getURL().startsWith('http')) { await wait(700); await js('localStorage.clear();sessionStorage.clear()'); } else { await w.loadURL(URL_ + '/icon.svg'); }

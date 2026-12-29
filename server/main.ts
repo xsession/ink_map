@@ -59,6 +59,9 @@ async function moveTo(p: unknown, make: boolean) {
     await old.lan.close(); lan = newLan(); await lan.load();
   } finally { moving = false; }
 }
+// One failure nobody caught must not take the notes of everybody else down with it. Files are written whole or not at all, so going on is safe.
+process.on('uncaughtException', e => { console.error('InkMap went on after an error:', e); });
+process.on('unhandledRejection', e => { console.error('InkMap went on after an error:', e); });
 // Leave through 'exit', which also ends a model server that InkMap started.
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, () => process.exit(0));
 const pdfjs = path.join(path.dirname(fileURLToPath(import.meta.resolve('pdfjs-dist/package.json'))));
@@ -155,6 +158,8 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
       try { return await cleanUp(ai, b.text, AbortSignal.any([gone.signal, AbortSignal.timeout(60_000)])); } finally { req.socket.off('close', off); }
     }
     case 'GET /api/speech': return { ...await speech.state(), local: await ai.near() };
+    case 'POST /api/speech-log': speech.note(b.lines); return {};
+    case 'GET /api/speech-log': here(); return { text: await speech.noted() };
     case 'PUT /api/speech': here(); await speech.use(b.dir); return {};
     case 'POST /api/speech-model': here(); await speech.fetch(); return {};
     case 'GET /api/ai/models': return ai.listed();

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { cleanUp, faithful, Speech } from '../server/speech.ts';
-import { Cutter, fit, pcm16, plain, RATE, resample } from '../src/spoken.ts';
+import { Cutter, fit, louder, pcm16, plain, RATE, resample } from '../src/spoken.ts';
 
 const tmp = await fs.mkdtemp(path.join(tmpdir(), 'inkmap-speech-'));
 process.env.XDG_DATA_HOME = tmp;
@@ -20,13 +20,20 @@ test('speech is cut at pauses, and nothing of it is lost', () => {
   assert.equal(feed(c, tone(3)).length, 0);
   const [a, ...more] = feed(c, tone(.6, .0005)), rest = c.end();
   assert.equal(more.length, 0); assert.ok(secs(a) > 8.1 && secs(a) < 8.5, `cut inside the pause: ${secs(a)}`);
-  assert.equal(rest, null, 'only silence is left');
+  assert.ok(rest === null, 'only silence is left');
 });
 test('speech without a pause is cut before it gets too long', () => {
   const c = new Cutter(), out = feed(c, tone(45)), rest = c.end();
   assert.ok(out.length >= 2 && out.every(p => secs(p) <= 20.1));
   assert.ok(Math.abs(out.reduce((n, p) => n + secs(p), secs(rest)) - 45) < .05);
-  const quiet = new Cutter(); feed(quiet, tone(3, .0005)); assert.equal(quiet.end(), null, 'silence is not sent');
+  const quiet = new Cutter(); feed(quiet, tone(3, .0005)); assert.ok(quiet.end() === null, 'silence is not sent');
+});
+test('a quiet microphone is heard, and background noise alone is not', () => {
+  // Words of a third of a second with short gaps, over a steady hiss: at full level and 40 dB lower.
+  const talk = (gain: number, noise: number) => Float32Array.from({ length: 5 * RATE }, (_, i) => { const t = i / RATE; return (t > .5 && t < 4 && t % .45 < .33 ? Math.sin(i / 8) * .15 * gain : 0) + (Math.sin(i * 12.9898) * 43758.5453 % 1) * noise; });
+  for (const [gain, noise] of [[1, .001], [.01, .00001], [.003, .00003]]) { const c = new Cutter(); feed(c, talk(gain, noise)); const p = c.end(); assert.ok(p, `gain ${gain}`); assert.ok(c.alive); const top = Math.max(...louder(p).map(Math.abs)); assert.ok(top > .04 && top <= .51, `made louder: ${top}`); }
+  for (const noise of [.004, .0005, 0]) { const c = new Cutter(); feed(c, talk(0, noise)); assert.ok(c.end() === null, `noise ${noise}`); assert.equal(c.alive, noise > 0); }
+  const loud = Float32Array.of(.9, -.8); assert.equal(louder(loud), loud); assert.equal(Math.max(...louder(Float32Array.of(0, 0))), 0);
 });
 test('sound is brought to the rate and form of the model', () => {
   assert.equal(resample(tone(3), 48000).length, RATE); const x = tone(.1); assert.equal(resample(x, RATE), x);

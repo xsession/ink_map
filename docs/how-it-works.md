@@ -74,6 +74,9 @@ the version you started from. The server compares it with the file:
 - **Changed meanwhile** by another program, device or sync: InkMap does not guess. It leaves the file alone and saves yours as a second note with
   “conflict” in its name.
 
+If a save fails, InkMap says so once, keeps your writing in the window and tries again every three seconds. If the server refuses for a reason that will not
+change, it stops trying and tells you to copy your text.
+
 New text is written to a second file, which takes the place of the old one only when it is complete. A power cut leaves you the old version or
 the new one, not half of each.
 
@@ -163,11 +166,12 @@ Checking while you write reads only the paragraphs you change, two seconds after
 
 ![Sound is cut at pauses, a model on this computer writes each piece down, and the text is put at the cursor](media/dictation.svg)
 
-While you hold the key, the window listens for pauses. After one it sends the piece before it to InkMap's server on your computer, so most of a long
+While you hold the key, the window listens for pauses. What counts as a pause is measured against the background noise of the last minutes, not against a fixed
+loudness, so a microphone that is set very quiet works as well; such sound is made louder before it is recognised. After one it sends the piece before it to InkMap's server on your computer, so most of a long
 text is written down before you have finished. If you do not pause for twenty seconds, it cuts at the quietest moment, which may be inside a word.
 
 The model runs in a process of its own. It is large, so it is loaded when you press the key, while you speak your first sentence, and dropped
-15 minutes after the last. From a slow disk loading can take up to a minute; what you say meanwhile is kept. The sound is only held in memory.
+half an hour after the last. From a slow disk loading can take up to a minute; what you say meanwhile is kept. The sound is only held in memory.
 
 Cleaning up is a second step with a language model, and language models like to answer, shorten or translate. So InkMap compares the result with what you
 said: with too many new words, or too few of yours, it is thrown away and you get your own words.
