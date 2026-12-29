@@ -269,6 +269,59 @@ Import Word, ODT, RTF, HTML, MHT, Markdown, text and PDF files. From OneNote, ex
 cannot be read directly. Office files can also be printed onto the canvas, which needs LibreOffice. Settings has a bookmark that
 saves web pages as notes, and a daily backup into a folder you choose. A notebook exports as a zip file.
 
+### Page and canvas together
+
+A note is one page and one canvas, and the two show the same writing, as page and edgeless mode do in AFFiNE.
+
+- **Parts.** The page can be cut into parts. Each part is a note of its own on the canvas, with a number that tells its place in the
+  page; the page shows them one after the other. Select the page on the canvas, choose *In the page → Cut in two…* and click one of
+  the lines between its blocks. In the text, *Begin a new part of the page here* (All commands) does the same at the cursor.
+- **From the canvas into the page.** A text card is on the canvas only. *Canvas only → Show in the page too* moves its text to the
+  end of the page; the card stays where it is. *Keep on the canvas only* takes a part out of the page again.
+- **Order and joining.** *Earlier in the page*, *Later in the page* and *Join with the part before it* are in the same menu.
+  Deleting a part from the canvas keeps it in the page; *This note's page* in the canvas's add menu brings hidden parts back.
+- **Writing in place.** Double-click a part on the canvas to write it there as Markdown. What you write goes into the page.
+- **Frames.** Select drawings, cards or pictures and choose *Show this in the page, as a frame*. A frame with a name is drawn around
+  them, and the page shows what is inside it, following the canvas. A click on it there opens the canvas at the frame. A frame takes
+  along what lies in it when it is moved.
+- **Links.** *Copy a link to it* gives `[[Note#^id]]` for a card, part or frame; following it opens the canvas there.
+- **How a note opens.** *Open this note as…* in the note menu sets Page, Page and canvas, or Canvas for that note. Alt+E switches
+  between page and canvas.
+
+In the file the parts are divided by lines such as `<!-- note:ab12cd34 -->`, which other Markdown programs do not show. A frame in
+the page is the line `![[#^id]]`.
+
+### Paper copy as QR codes
+
+*Paper copy as QR codes…* in the note menu packs the note and prints it as QR codes on A4 sheets, 12 dense or 6 large codes a
+sheet. *Import → Restore from QR pages…* reads them back from scans, photographs, the PDF or the camera, in any order. A note
+without a canvas comes back as Markdown, one with a canvas with its ink and cards; pictures, PDFs and sound are not put on paper.
+*Import → Any file as QR codes for paper…* does the same for any file.
+
+The sheets are in the format of [Repo2QR](https://github.com/xsession/repo2qr), packed with zlib, so Repo2QR and its Android app
+read InkMap's sheets and InkMap reads theirs. Sheets that Repo2QR packed with zpaq are saved as a `.zpaq` file to unpack with zpaq.
+
+### Blog
+
+*Blog* in the sidebar is for the posts of a website kept as Markdown files, such as an Astro, Hugo, Jekyll or Eleventy site. Choose
+its folder with *Browse…*; InkMap finds where the posts are. The list shows drafts, published and changed posts. A post opens with
+its properties as fields (title, summary, date, category, tags, draft), its text, and how it will read. A new post gets the
+properties the newest post has. Pictures added or pasted are saved where the site serves them. *Commit…* records the changed posts
+and their pictures in Git, and nothing else in the repository; *Publish…* pushes, after asking.
+
+### Book in Typst
+
+*Book* in the sidebar is for a book written in [Typst](https://typst.app): a folder of `.typ` files with a main file that brings
+the chapters together. It shows the files as a tree, the file being written with Typst colouring, and the compiled pages beside
+it. The book is compiled a moment after each change (or with Ctrl+Enter); mistakes are listed with file and line, and a click goes
+there. *Contents* lists the headings with their pages. *PDF* saves the book or writes it beside the main file. *Commit…* and
+*Send…* work as in the blog. The compiler is part of InkMap, so Typst does not have to be installed.
+
+### Choosing folders and files
+
+Wherever a folder or a file has to be given (notes folder, backups, the speech model, llama.cpp and its models, the blog, the
+book) a *Browse…* button opens a window to walk through the folders of the computer InkMap runs on. The path can still be typed.
+
 ### Dense style
 
 Settings → Appearance → *Dense, industrial* makes everything small and tight: thin lines, square corners, tools along the top, and the
@@ -353,6 +406,13 @@ handwriting model are in `~/.local/share/inkmap`.
 - Ticking a repeating task in the visual editor does not add the next one. Tick it on the page or in the task list.
 - State machines have no history states and no states side by side, since CHSM has none. Drawings can be edited in the page, not in cards on
   the canvas, and stand as text inside the visual editor.
+- A part of the page written on the canvas is written as Markdown text, not in the visual editor, and the visual editor shows the
+  lines that divide the parts as small blocks marked "Kept as written". Turning a card into a part, or back, empties the canvas's undo list.
+- A frame in the page is a picture of the canvas, drawn simply: cards as their text, without tables or formulas laid out.
+- Dense QR sheets need a sharp print and scan; the camera reads the large codes more easily. Reading a sheet from a PDF takes about ten seconds.
+- Books that import packages from Typst Universe have not been tried; the compiler would have to fetch them from the internet.
+- The blog and the book are written on the computer where InkMap runs, not from a paired phone. The first compile of a long book
+  takes some seconds, during which InkMap answers nothing else.
 - No layers. Recordings are not turned into text. Obsidian plugins do not work.
 
 ## Develop
@@ -378,6 +438,9 @@ folders checks spelling and grammar; it follows the checker of Chrono. `grammar.
 The source of InkMap is under the MIT licence. The visual editor is not: vscode-markdown-wysiwyg is under GPL-3.0 and CKEditor 5 under
 GPL-2.0 or later. A built copy of InkMap that contains the visual editor may only be passed on under the terms of the GPL, version 3.
 Built without the submodule, it contains neither.
+
+QR codes are read with [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) (MIT; ZXing-C++ is Apache-2.0) and drawn with uqr (MIT). Books are compiled with
+[typst.ts](https://github.com/Myriad-Dreamin/typst.ts) (Apache-2.0), which contains Typst (Apache-2.0).
 
 The icons are from [Lucide](https://lucide.dev) (ISC licence); `scripts/icons.mjs` copies the ones InkMap uses into `src/icons.ts`.
 The font is [Inter](https://rsms.me/inter/) (SIL Open Font Licence). The layout follows AFFiNE; none of its code or pictures is used.

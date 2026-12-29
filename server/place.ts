@@ -41,13 +41,16 @@ const whole = (p: unknown): string => {
   return path.resolve(s);
 };
 /** What is in a folder, for choosing one. */
-export async function listFolder(p: unknown): Promise<FolderList> {
+export async function listFolder(p: unknown, files = false): Promise<FolderList> {
   const at = whole(p || '~'), all = await fs.readdir(at, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => { throw new VaultError(e.code === 'ENOENT' ? 404 : 400, e.code === 'ENOENT' ? 'There is no such folder' : 'This folder cannot be read'); });
   const names: string[] = [];
   for (const d of all) if (!d.name.startsWith('.') && (d.isDirectory() || (d.isSymbolicLink() && (await fs.stat(path.join(at, d.name)).catch(() => null))?.isDirectory()))) names.push(d.name);
   names.sort(new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare);
   const dirs = await Promise.all(names.slice(0, 500).map(async name => ({ name, git: !!(await fs.stat(path.join(at, name, '.git')).catch(() => null)) })));
-  return { path: at, up: path.dirname(at) === at ? '' : path.dirname(at), git: await gitOf(at), notes: all.filter(d => d.isFile() && /\.md$/i.test(d.name)).length, dirs };
+  const sort = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
+  // Files are listed only where one is to be chosen, such as a program.
+  const found = files ? await Promise.all(all.filter(d => !d.name.startsWith('.') && !d.isDirectory()).map(d => d.name).sort(sort).slice(0, 500).map(async name => { const s = await fs.stat(path.join(at, name)).catch(() => null); return s?.isFile() ? { name, size: s.size } : null; })) : [];
+  return { path: at, up: path.dirname(at) === at ? '' : path.dirname(at), git: await gitOf(at), notes: all.filter(d => d.isFile() && /\.md$/i.test(d.name)).length, dirs, ...(files && { files: found.filter(f => f !== null) }) };
 }
 /** Check a folder before notes are kept in it. With `make` it is created if it is missing. */
 export async function usable(p: unknown, make = false): Promise<string> {

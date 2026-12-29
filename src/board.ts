@@ -1,18 +1,22 @@
-import { h, icon, iconBtn, menu } from './dom.ts';
+import { h, icon, iconBtn, menu, toast } from './dom.ts';
 import { bounds, compact, contains, eraseStroke, hit, inkAlpha, isBox, lassoed, nearCurve, outline, pathData, recognize, scale, scratched, translate, union } from './ink.ts';
-import { pageText } from './links.ts';
+import { baseName } from './links.ts';
+import { lex } from './markdown.ts';
+import { addPart, blockStarts, cutAt, joinPart, movePart, partsOf, setPart, takePart, type Part } from './parts.ts';
 import type { ActionId, Keys } from './keys.ts';
 import type { Imported } from './pdf.ts';
 import { contentBox, drawInk, edgesOf, INKS, inkColor, isDark, linkGroups, themeAt } from './render.ts';
 import { answer } from './calc.ts';
 import { momentOf } from './sound.ts';
-import { emptyBoard, uid, type Board, type Box, type BoxItem, type Item, type Nib, type Paper, type Recording, type PdfPage, type Place, type Shape, type ShapeKind, type Stroke } from './types.ts';
+import { emptyBoard, uid, type Board, type Box, type BoxItem, type Card, type Doc, type Item, type Nib, type Paper, type Recording, type PdfPage, type Place, type Shape, type ShapeKind, type Stroke } from './types.ts';
 
 export type Tool = 'select' | 'pen' | 'marker' | 'eraser' | 'shape' | 'card' | 'connect' | 'pan' | 'room' | 'laser';
 export interface Hooks {
   changed(b: Board): void;
   open(target: string): void;
   openPage(): void;
+  /** The canvas changed the text of the page: a part was written, cut, joined, moved, added or taken out. */
+  page(md: string): void;
   /** Ask for a note to link to; null if cancelled. */
   pick(title: string): Promise<string | null>;
   caption(current: string): Promise<string | null>;
@@ -58,7 +62,10 @@ export class BoardView {
   board: Board = emptyBoard();
   private hooks: Hooks;
   private key = '';
-  private docText = '';
+  /** The page as it is in the file, and its parts. */
+  private md = ''; private parts: Part[] = [{ text: '', from: 0 }];
+  /** What each part on the canvas shows now, to redraw only those that changed. */
+  private shown = new Map<string, string>(); private endCut: (() => void) | null = null;
   /** Set while the canvas has no size yet, so the fit has to wait. */
   private needFit = false;
   /** True until the user moves around, so a resized pane fits again. */
@@ -110,7 +117,7 @@ export class BoardView {
   load(key: string, board: Board, md: string) {
     this.commitEdit?.(); this.action?.cancel(); this.action = null;
     this.stopShow(); this.fade = undefined; this.laser = [];
-    md = pageText(md); this.key = key; this.docText = md; this.sel.clear(); this.undos = []; this.redos = [];
+    this.endCut?.(); this.key = key; this.md = md; this.parts = partsOf(md); this.shown.clear(); this.sel.clear(); this.undos = []; this.redos = [];
     for (const n of this.nodes.values()) n.el.remove();
     this.nodes.clear();
     this.board = board;
@@ -122,25 +129,37 @@ export class BoardView {
     this.drawBar(); this.redraw();
   }
   setDoc(md: string) {
-    md = pageText(md);
-    if (md === this.docText) return;
-    this.docText = md;
-    const d = this.board.items.find(i => i.t === 'doc');
-    if (d) { this.nodes.get(d.id)?.el.remove(); this.nodes.delete(d.id); }
+    if (md === this.md) return;
+    this.endCut?.(); this.md = md; this.parts = partsOf(md);
     this.addDoc(); this.sync(); this.redraw();
   }
   /** The typed page sits on the canvas as an item, so ink can go on top of it. */
   private addDoc(force = false) {
-    if (!this.docText.trim() || this.board.items.some(i => i.t === 'doc') || (this.board.docHidden && !force)) return;
-    const box = contentBox(this.board.items);
-    this.board = { ...this.board, docHidden: false, items: [{ id: uid(), t: 'doc', x: box ? box.x - 700 : 0, y: box?.y ?? 0, w: 640, h: 100 }, ...this.board.items] };
+    const live = new Set(this.parts.map(p => p.id)), off = new Set(force ? [] : this.board.partsOff ?? []);
+    // A part that is gone from the page leaves the canvas too.
+    let items = this.items.filter(i => i.t !== 'doc' || !i.part || live.has(i.part)), hidden = this.board.docHidden;
+    const docOf = (id?: string) => items.find((i): i is Doc => i.t === 'doc' && i.part === id);
+    if (this.parts[0].text.trim() && !docOf() && (!hidden || force)) {
+      const box = contentBox(items);
+      items = [{ id: uid(), t: 'doc', x: box ? box.x - 700 : 0, y: box?.y ?? 0, w: 640, h: 100 }, ...items]; hidden = false;
+    }
+    this.parts.forEach((p, n) => {
+      if (!p.id || docOf(p.id) || off.has(p.id)) return;
+      // Under the part before it, as in the page.
+      let prev: Doc | undefined; for (let k = n - 1; k >= 0 && !prev; k--) prev = docOf(this.parts[k].id);
+      const box = prev ?? contentBox(items), at = prev ? items.indexOf(prev) + 1 : 0;
+      const doc: Doc = { id: uid(), t: 'doc', part: p.id, x: prev ? prev.x : box ? box.x - 700 : 0, y: box ? box.y + (prev ? box.h + 24 : 0) : 0, w: prev?.w ?? 640, h: 100 };
+      items = [...items.slice(0, at), doc, ...items.slice(at)];
+    });
+    if (items.length !== this.items.length || hidden !== this.board.docHidden) this.board = { ...this.board, docHidden: hidden, items };
   }
+  private textOf(i: Doc) { return this.parts.find(p => p.id === i.part)?.text ?? ''; }
   renamed(key: string) { this.key = key; }
   private get items() { return this.board.items; }
   private set items(v: Item[]) { this.board = { ...this.board, items: v }; }
   private emit() {
-    const hasDoc = this.items.some(i => i.t === 'doc');
-    this.board = { ...this.board, docHidden: !!this.docText.trim() && !hasDoc };
+    const on = new Set(this.items.flatMap(i => (i.t === 'doc' ? [i.part] : []))), off = this.parts.flatMap(p => (p.id && !on.has(p.id) ? [p.id] : []));
+    this.board = { ...this.board, docHidden: !!this.parts[0].text.trim() && !on.has(undefined), partsOff: off.length ? off : undefined };
     this.hooks.changed(this.board);
   }
   private commit(next: Item[], before = this.items) {
@@ -161,6 +180,7 @@ export class BoardView {
     const s = from.pop();
     if (!s) return;
     to.push(this.items); this.items = s; this.sel.clear();
+    this.addDoc();
     this.sync(); this.emit(); this.drawBar(); this.redraw();
   }
 
@@ -172,22 +192,23 @@ export class BoardView {
       if (!isBox(i)) continue;
       seen.add(i.id);
       let n = this.nodes.get(i.id);
-      const fresh = !n || (i.t === 'card' && n.item.t === 'card' && (n.item.text !== i.text || n.item.c !== i.c)) || (i.t === 'note' && n.item.t === 'note' && n.item.note !== i.note);
+      const fresh = !n || n.item.t !== i.t || (i.t === 'doc' && this.shown.get(i.id) !== this.textOf(i) + '\n' + (i.c ?? '')) || (i.t === 'card' && n.item.t === 'card' && (n.item.text !== i.text || n.item.c !== i.c)) || (i.t === 'note' && n.item.t === 'note' && n.item.note !== i.note);
       if (fresh) { const el = this.build(i); n?.el.replaceWith(el); n = { item: i, el }; }
       n = { item: i, el: n!.el };
       this.nodes.set(i.id, n);
+      if (i.t === 'doc') { const at = this.parts.findIndex(p => p.id === i.part); if (this.parts.length > 1 && at >= 0) n.el.dataset.n = String(at + 1); else delete n.el.dataset.n; }
       n.el.style.cssText += `;left:${i.x}px;top:${i.y}px;width:${i.w}px;height:${i.t === 'card' || i.t === 'doc' ? 'auto' : i.h + 'px'}`;
       const want: Element | null = prev ? prev.nextElementSibling : this.world.firstElementChild;
       if (n.el !== want) this.world.insertBefore(n.el, want);
       prev = n.el;
     }
-    for (const [id, n] of this.nodes) if (!seen.has(id)) { n.el.remove(); this.nodes.delete(id); }
+    for (const [id, n] of this.nodes) if (!seen.has(id)) { n.el.remove(); this.nodes.delete(id); this.shown.delete(id); }
     for (const { item, el } of this.nodes.values()) if ((item.t === 'card' || item.t === 'doc') && el.offsetHeight) item.h = el.offsetHeight;
     this.hint.hidden = this.items.length > 0;
   }
   private build(i: BoxItem): HTMLElement {
     if (i.t === 'card') { const el = h('div', { cls: 'card' }, this.hooks.render(i.text)); el.style.setProperty('--tint', `var(--c-${INKS[i.c] ? i.c : 'ink'})`); return el; }
-    if (i.t === 'doc') return h('div', { cls: 'card doc' }, this.hooks.render(this.docText));
+    if (i.t === 'doc') { const text = this.textOf(i), el = h('div', { cls: 'card doc' }, this.hooks.render(text)); this.shown.set(i.id, text + '\n' + (i.c ?? '')); if (i.c && INKS[i.c]) el.style.setProperty('--tint', `var(--c-${i.c})`); return el; }
     if (i.t === 'image') return h('img', { cls: 'pic', src: '/vault/' + i.src, alt: i.label ?? '', draggable: 'false' });
     if (i.t === 'pdf') return h('div', { cls: 'pdf' });
     if (i.t === 'file') return h('div', { cls: 'file' }, icon('clip'), h('span', {}, i.name, h('small', {}, sizeText(i.size))));
@@ -295,7 +316,7 @@ export class BoardView {
 
   // ---- input ---------------------------------------------------------------
   private down(e: PointerEvent) {
-    e.preventDefault(); this.fitted = false; this.stopShow(); this.commitEdit?.(); this.el.focus({ preventScroll: true });
+    e.preventDefault(); this.fitted = false; this.stopShow(); this.commitEdit?.(); this.endCut?.(); this.el.focus({ preventScroll: true });
     if (e.pointerType === 'pen') { this.lastPen = performance.now(); this.touches.clear(); if (this.action) this.action.cancel(); this.action = null; }
     if (e.pointerType === 'touch') {
       // A hand resting on the screen while the pen is in use is not input.
@@ -354,7 +375,7 @@ export class BoardView {
     }
     if (mod || e.altKey) return false;
     if (e.key === 'Delete' || e.key === 'Backspace') { this.remove(); return true; }
-    if (e.key === 'Escape') { this.sel.clear(); this.redraw(); return true; }
+    if (e.key === 'Escape') { this.endCut?.(); this.sel.clear(); this.redraw(); return true; }
     const nudge = ({ arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] } as Record<string, number[]>)[k];
     if (nudge && this.sel.size) { const s = e.shiftKey ? 24 : 2; this.commit(this.items.map(i => (this.sel.has(i.id) ? translate(i, nudge[0] * s, nudge[1] * s) : i))); return true; }
     const slot = this.prefs.saved[Number(k) - 1];
@@ -564,7 +585,7 @@ export class BoardView {
     // A PDF page is background: dragging on it circles ink, a click picks the page.
     const target = page ? null : hitAt, inside = box && contains(box, x, y, r) && !e.shiftKey;
     if (target || inside) {
-      let moved = false;
+      let moved = false, carry: Set<string> | undefined;
       if (target && !this.sel.has(target.id) && !inside) {
         if (!e.shiftKey) this.sel.clear();
         for (const i of this.items) if (i.id === target.id || (target.lg && i.lg === target.lg)) this.sel.add(i.id);
@@ -574,7 +595,8 @@ export class BoardView {
         move: (e, px, py) => {
           if (!moved && !far(e)) return;
           moved = true;
-          this.items = before.map(i => (this.sel.has(i.id) ? translate(i, px - x, py - y) : i)); this.sync(); this.redraw();
+          carry ??= this.carried(before);
+          this.items = before.map(i => (carry!.has(i.id) ? translate(i, px - x, py - y) : i)); this.sync(); this.redraw();
         },
         up: () => {
           if (moved) return this.commit(this.items, before);
@@ -609,7 +631,7 @@ export class BoardView {
   }
   private activate(i: Item, e: PointerEvent) {
     if (i.t === 'card') this.edit(i.id);
-    else if (i.t === 'doc') this.hooks.openPage();
+    else if (i.t === 'doc') this.edit(i.id);
     else if (i.t === 'note') this.hooks.open(i.note);
     else if (i.t === 'file') this.saveFile(i);
     else if (i.link) this.hooks.open(i.link);
@@ -630,9 +652,10 @@ export class BoardView {
   }
   private edit(id: string, before = this.items, asText = false) {
     const i = this.items.find(i => i.id === id);
-    if (i?.t !== 'card') return;
-    this.commitEdit?.();
-    const key = this.key, grid = asText || !i.text ? undefined : this.hooks.table(i.text);
+    if (i?.t !== 'card' && i?.t !== 'doc') return;
+    this.commitEdit?.(); this.endCut?.();
+    const was = i.t === 'card' ? i.text : this.textOf(i);
+    const key = this.key, grid = i.t !== 'card' || asText || !i.text ? undefined : this.hooks.table(i.text);
     if (grid) {
       void grid.then(text => {
         if (key !== this.key) return;
@@ -643,7 +666,7 @@ export class BoardView {
     }
     this.sel.clear();
     const ta = h('textarea', { cls: 'card-edit', 'aria-label': 'Card text', placeholder: 'Markdown and [[links]] work here' });
-    ta.value = i.text;
+    ta.value = was;
     ta.style.cssText = `left:${i.x}px;top:${i.y}px;width:${i.w}px`;
     const grow = () => { ta.style.height = '0'; ta.style.height = Math.max(48, ta.scrollHeight) + 'px'; };
     const node = this.nodes.get(id)?.el;
@@ -654,7 +677,9 @@ export class BoardView {
       const text = ta.value.trim();
       ta.remove();
       if (node) node.style.visibility = '';
-      if (text === i.text && text) return;
+      if (text === was && text) return;
+      // A part of the page is written into the page; the canvas only shows it.
+      if (i.t === 'doc') { if (text !== was) { this.hooks.page(setPart(this.md, i.part, text)); this.emit(); } this.redraw(); return; }
       const next = text ? this.items.map(x => (x.id === id ? { ...i, text } : x)) : this.items.filter(x => x.id !== id);
       if (!text && !before.some(x => x.id === id)) { const ids = new Set(before.map(x => x.id)); this.items = this.items.filter(x => ids.has(x.id)); this.sync(); this.redraw(); return; }
       this.commit(next, before);
@@ -669,7 +694,84 @@ export class BoardView {
     ta.focus({ preventScroll: true });
     this.redraw();
   }
-  finishEditing() { this.commitEdit?.(); }
+  finishEditing() { this.commitEdit?.(); this.endCut?.(); }
+
+  // ---- the page on the canvas ----------------------------------------------
+  /** What moves with the selection: a frame takes along what lies inside it. */
+  private carried(items: Item[]): Set<string> {
+    const out = new Set(this.sel), frames = items.filter(i => this.sel.has(i.id) && i.t === 'shape' && i.frame).map(bounds);
+    if (frames.length) for (const i of items) { if (i.t === 'edge' || i.fixed) continue; const b = bounds(i); if (frames.some(f => contains(f, b.x + b.w / 2, b.y + b.h / 2))) out.add(i.id); }
+    return out;
+  }
+  private pageMenu(at: HTMLElement, i: Card | Doc) {
+    const link = { label: 'Copy a link to it', icon: 'links', run: () => this.copyLink(i.id) };
+    if (i.t === 'card') { menu(at, [{ label: 'Show in the page too', icon: 'doc', run: () => this.toPage(i) }, link]); return; }
+    const n = this.parts.findIndex(p => p.id === i.part), move = (by: -1 | 1) => () => { this.hooks.page(movePart(this.md, i.part!, by)); this.drawBar(); this.redraw(); };
+    menu(at, [{ label: 'Open in the page', icon: 'open', run: () => this.hooks.openPage() }, { label: 'Cut in two…', icon: 'minus', run: () => this.cut(i) },
+      ...(i.part && n > 1 ? [{ label: 'Earlier in the page', icon: 'prev', run: move(-1) }] : []), ...(i.part && n < this.parts.length - 1 ? [{ label: 'Later in the page', icon: 'next', run: move(1) }] : []),
+      ...(i.part ? [{ label: 'Join with the part before it', icon: 'both', run: () => { this.hooks.page(joinPart(this.md, i.part!)); this.emit(); this.drawBar(); this.redraw(); } }, { label: 'Keep on the canvas only', icon: 'card', run: () => this.offPage(i) }] : []), link]);
+  }
+  private copyLink(id: string) { void navigator.clipboard.writeText(`[[${baseName(this.key)}#^${id}]]`).then(() => toast('A link to it is in the clipboard. Paste it into any note.'), () => toast('The clipboard is not available here.')); }
+  /** A card becomes a part of the page: its text moves into the page, and it stays where it is on the canvas. */
+  private toPage(card: Card) {
+    const part = uid().slice(0, 8), md = addPart(this.md, part, card.text);
+    if (md === this.md) { toast('Write something on the card first.'); return; }
+    const { text: _text, c, t: _t, ...rest } = card;
+    this.items = this.items.map(x => (x.id === card.id ? { ...rest, t: 'doc', part, ...(c !== 'ink' && { c }) } : x));
+    this.undos = []; this.redos = [];
+    this.hooks.page(md); this.sync(); this.emit(); this.selBar.dataset.k = ''; this.drawBar(); this.redraw();
+    toast('It is at the end of the page now.', { label: 'Open the page', run: () => this.hooks.openPage() });
+  }
+  /** A part leaves the page and stays as a card. */
+  private offPage(doc: Doc) {
+    const r = doc.part ? takePart(this.md, doc.part) : null;
+    if (!r) return;
+    const { part: _part, c, t: _t, ...rest } = doc;
+    this.items = this.items.map(x => (x.id === doc.id ? { ...rest, t: 'card', text: r.text, c: c ?? 'ink' } : x));
+    this.undos = []; this.redos = [];
+    this.hooks.page(r.md); this.sync(); this.emit(); this.selBar.dataset.k = ''; this.drawBar(); this.redraw();
+  }
+  /** Lines between the blocks of a part; a click on one begins a new part there. */
+  private cut(i: Doc) {
+    const part = this.parts.find(p => p.id === i.part), text = part?.text ?? '', starts = blockStarts(text, lex), lines = text.split('\n');
+    if (!part || starts.length < 2) { toast('It holds one block only, so there is nothing to cut.'); return; }
+    const cutAtBlock = (k: number) => {
+      this.endCut?.();
+      const id = uid().slice(0, 8), md = cutAt(this.md, part.from + starts[k], id);
+      if (!md) { toast('It cannot be cut there.'); return; }
+      this.hooks.page(md);
+      // The new part goes right under what is left of this one.
+      const top = this.items.find(x => x.id === i.id), low = this.items.find(x => x.t === 'doc' && x.part === id);
+      if (top?.t === 'doc' && low?.t === 'doc') { this.items = this.items.map(x => (x === low ? { ...low, x: top.x, y: top.y + top.h + 16, w: top.w } : x)); this.sync(); }
+      this.sel = new Set(low ? [low.id] : []); this.emit(); this.drawBar(); this.redraw();
+    };
+    const kids = [...(this.nodes.get(i.id)?.el.firstElementChild?.children ?? [])] as HTMLElement[];
+    if (kids.length !== starts.length) { menu(this.selBar, starts.slice(1).map((s, k) => ({ label: `Before “${lines[s].replace(/^[#>\-*+\s]+/, '').slice(0, 44)}”`, run: () => cutAtBlock(k + 1) }))); return; }
+    this.sel.clear();
+    const marks = kids.slice(1).map((kid, k) => {
+      const b = h('button', { type: 'button', cls: 'cutline', title: 'Cut here', 'aria-label': `Cut before “${kid.textContent!.trim().slice(0, 40)}”`, onclick: () => cutAtBlock(k + 1) }, icon('minus'));
+      b.style.cssText = `left:${i.x}px;top:${i.y + (kids[k].offsetTop + kids[k].offsetHeight + kid.offsetTop) / 2 - 11}px;width:${i.w}px`;
+      return b;
+    });
+    this.over.append(...marks);
+    this.endCut = () => { for (const m of marks) m.remove(); this.endCut = null; };
+    this.redraw(); toast('Click a line to cut the part there. Escape leaves it whole.');
+  }
+  /** A frame around the selection, shown in the page where its link stands. */
+  private frameSel() {
+    const s = this.selected(), box = this.selBox();
+    if (!box) return;
+    let id = s.length === 1 && s[0].t === 'shape' && s[0].frame ? s[0].id : '';
+    if (!id) {
+      id = uid();
+      const n = this.items.filter(i => i.t === 'shape' && i.frame).length + 1, f: Shape = { id, t: 'shape', kind: 'rect', frame: true, label: `Frame ${n}`, x: box.x - 24, y: box.y - 36, w: box.w + 48, h: box.h + 60, c: 'ink', sw: 1.5 };
+      this.commit([f, ...this.items]); this.sel = new Set([id]);
+    }
+    if (this.md.includes(`#^${id}]]`)) { toast('This frame is in the page already.', { label: 'Open the page', run: () => this.hooks.openPage() }); return; }
+    const md = this.md.trimEnd();
+    this.hooks.page(`${md}${md ? '\n\n' : ''}![[#^${id}]]\n`); this.selBar.dataset.k = ''; this.redraw();
+    toast('The frame is shown at the end of the page. Move its line there to where you want it.', { label: 'Open the page', run: () => this.hooks.openPage() });
+  }
 
   // ---- selection commands --------------------------------------------------
   private remove() { if (this.sel.size) this.commit(this.items.filter(i => !this.sel.has(i.id))); }
@@ -751,7 +853,9 @@ export class BoardView {
         pic?.t === 'file' && h('button', { type: 'button', onclick: () => this.saveFile(pic) }, icon('keep'), 'Save file'),
         link && h('button', { type: 'button', onclick: () => this.hooks.open(link) }, icon('open'), `Open ${link.split('/').pop()}`),
         !edge && (linked ? h('button', { type: 'button', onclick: () => this.patch({ link: undefined, lg: undefined }) }, 'Unlink') : h('button', { type: 'button', onclick: () => this.linkSel() }, icon('links'), 'Link')),
-        !edge && iconBtn('label', 'Add a caption so search can find it', () => this.captionSel()),
+        pic && (pic.t === 'card' || pic.t === 'doc') && h('button', { type: 'button', title: pic.t === 'card' ? 'This card is on the canvas only' : 'This is a part of the page', onclick: (e: MouseEvent) => this.pageMenu(e.currentTarget as HTMLElement, pic) }, icon('doc'), pic.t === 'card' ? 'Canvas only' : 'In the page'),
+        !edge && !(pic && (pic.t === 'card' || pic.t === 'doc')) && iconBtn('doc', 'Show this in the page, as a frame', () => this.frameSel()),
+        !edge && iconBtn('label', pic?.t === 'shape' && pic.frame ? 'Name the frame' : 'Add a caption so search can find it', () => this.captionSel()),
         !edge && iconBtn('star', 'Marker', e => this.markSel(e.currentTarget as HTMLElement)),
         pic?.t === 'image' && iconBtn('crop', 'Crop', () => this.cropSel()),
         s.every(i => i.t === 'image' || i.t === 'pdf' || i.t === 'shape') && iconBtn('pin', 'Fix in place as background', () => { this.patch({ fixed: true }); this.sel.clear(); this.redraw(); }),

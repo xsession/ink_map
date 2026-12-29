@@ -188,4 +188,20 @@ Worth a look at first:
   recovery key nobody can open the notes, not even you.**
 - **More than one computer:** Settings → Notes → *Sync* with a WebDAV folder such as Nextcloud.
 
+## 13. Page and canvas as one
+
+1. Open a note with some text and choose *Canvas* at the top. The page lies there as one note.
+2. Press V, click the page, then *In the page → Cut in two…*. Lines appear between its blocks; click one. Now there are two notes,
+   numbered 1 and 2, and the page still reads the same.
+3. Press T, click an empty spot, write a card, and choose *Canvas only → Show in the page too*. Switch to *Page*: the card's text is
+   at the end.
+4. Select a drawing and choose *Show this in the page, as a frame*. The page shows the drawing; change it on the canvas and the page
+   follows.
+
+## 14. Paper, blog and book
+
+- **On paper:** note menu → *Paper copy as QR codes…* gives a PDF to print. *Import → Restore from QR pages…* reads it back.
+- **Blog:** *Blog* in the sidebar, *Browse…* to the folder of your site, then write. *Commit…* and *Publish…* hand it to Git.
+- **Book:** *Book* in the sidebar, *Browse…* to the folder with `main.typ`. Write on the left, the pages follow on the right.
+
 What next? [How InkMap works](how-it-works.md) explains what happens behind all this, and the [README](../README.md) lists everything InkMap can do.

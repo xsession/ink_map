@@ -1,4 +1,4 @@
-import type { AiShown, Board, Change, Clash, Hit, Index, LanState, MapLayout, Marked, ModelRow, NoteData, PluginInfo, Replace, Rev, Settle, Shelf, Skill, SpeechState, Status, SyncResult, Talk, Task, Trashed, Unfinished, Version, FolderList } from './types.ts';
+import type { AiShown, Board, Change, Clash, Hit, Index, LanState, MapLayout, Marked, ModelRow, NoteData, PluginInfo, Replace, Rev, Settle, Shelf, Skill, SpeechState, Status, SyncResult, Talk, Task, Trashed, Unfinished, Version, FolderList, BlogState, BookState, BookResult } from './types.ts';
 
 export class ApiError extends Error { status: number; constructor(status: number, m: string) { super(m); this.status = status; } }
 
@@ -7,7 +7,7 @@ export const presence = { away: () => false };
 /** The notes folder this window shows; see `seat` in types.ts. */
 let seat = '';
 /** Work that may rightly take minutes: whole vaults, large files, models. All else must answer within a minute. */
-const LONG = /^\/api\/(sync|encrypt|decrypt|password|recover|unlock|model|speech|asset|upload|attach|sound|print|office-html|backup|replace|import|restore|revert|empty-trash|folder|ai|assistant|plugin|lan)\b/;
+const LONG = /^\/api\/(sync|encrypt|decrypt|password|recover|unlock|model|speech|asset|upload|attach|sound|print|office-html|backup|replace|import|restore|revert|empty-trash|folder|ai|assistant|plugin|lan|book|blog\/push)\b/;
 async function call<T>(method: string, url: string, body?: unknown, keepalive = false, signal?: AbortSignal): Promise<T> {
   const raw = body instanceof Blob;
   // Without an end, a request that hangs would hold up everything that waits for it, such as leaving a note.
@@ -42,7 +42,23 @@ export const api = {
   restore: (t: Trashed) => call<{ path: string }>('POST', '/api/restore', t),
   emptyTrash: () => call<{ count: number }>('POST', '/api/empty-trash', {}),
   status: async () => { const s = await call<Status>('GET', '/api/status'); seat ||= s.seat; if (seat !== s.seat) throw new ApiError(409, 'InkMap has another notes folder open now. Reload this window.'); return s; },
-  folders: (path: string) => call<FolderList>('GET', `/api/folders?path=${q(path)}`),
+  book: () => call<BookState>('GET', '/api/book'),
+  bookChoose: (o: { dir?: string; main?: string }) => call<BookState>('PUT', '/api/book', o),
+  bookFile: (path: string) => call<{ text: string; mtime: number }>('GET', `/api/book/file?path=${q(path)}`),
+  bookSave: (path: string, text: string, mtime?: number, fresh = false) => call<{ mtime: number }>('PUT', '/api/book/file', { path, text, mtime, fresh }),
+  bookCompile: () => call<BookResult>('POST', '/api/book/compile', {}),
+  bookKeepPdf: () => call<{ file: string }>('POST', '/api/book/pdf', {}),
+  bookCommit: (message: string) => call<BookState>('POST', '/api/book/commit', { message }),
+  bookPush: () => call<BookState>('POST', '/api/book/push', {}),
+  blog: () => call<BlogState>('GET', '/api/blog'),
+  blogDir: (dir: string) => call<BlogState>('PUT', '/api/blog', { dir }),
+  blogPost: (file: string) => call<{ md: string; mtime: number }>('GET', `/api/blog/post?file=${q(file)}`),
+  blogSave: (file: string, md: string, mtime?: number, fresh = false) => call<{ mtime: number }>('PUT', '/api/blog/post', { file, md, mtime, fresh }),
+  blogPicture: (src: string) => call<{ type?: string; data?: string }>('GET', `/api/blog/picture?src=${q(src)}`),
+  blogAddPicture: (f: File) => call<{ src: string }>('POST', `/api/blog/picture?name=${q(f.name)}`, f),
+  blogCommit: (message: string) => call<BlogState>('POST', '/api/blog/commit', { message }),
+  blogPush: () => call<BlogState>('POST', '/api/blog/push', {}),
+  folders: (path: string, files = false) => call<FolderList>('GET', `/api/folders?path=${q(path)}${files ? '&files=1' : ''}`),
   openFolder: (path: string, make = false) => call<object>('PUT', '/api/folder', { path, make }),
   unlock: (password: string) => call('POST', '/api/unlock', { password }),
   lock: () => call('POST', '/api/lock', {}),

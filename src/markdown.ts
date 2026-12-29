@@ -39,10 +39,10 @@ md.use({
     start: (s: string) => { const i = s.search(/!?\[\[/); return i < 0 ? undefined : i; },
     tokenizer(s: string) {
       const m = /^(!?)\[\[([^[\]|#\n]*)(#[^[\]|\n]*)?(?:\|([^[\]\n]*))?\]\]/.exec(s);
-      return m && (m[2].trim() || (m[3] && !m[1])) ? { type: 'wiki', raw: m[0], embed: !!m[1], target: m[2].trim(), head: m[3]?.slice(1).trim() ?? '', text: m[4] || (m[2].trim() ? m[2].trim() + (m[3]?.startsWith('#^') ? '' : m[3] ?? '') : m[3].slice(1)) } : undefined;
+      return m && (m[2].trim() || (m[3] && (!m[1] || m[3].startsWith('#^')))) ? { type: 'wiki', raw: m[0], embed: !!m[1], target: m[2].trim(), head: m[3]?.slice(1).trim() ?? '', text: m[4] || (m[2].trim() ? m[2].trim() + (m[3]?.startsWith('#^') ? '' : m[3] ?? '') : m[3].slice(1)) } : undefined;
     },
     renderer: (t: Tokens.Generic) => t.embed && isImage(t.target) ? `<img src="${esc(t.target)}" alt="">`
-      : t.embed ? `<span class="embed" data-embed="${esc(t.target)}"></span>` : `<a href="#" class="wiki" data-note="${esc(t.target)}" data-head="${esc(t.head)}">${esc(t.text)}</a>`,
+      : t.embed ? `<span class="embed" data-embed="${esc(t.target)}" data-head="${esc(t.head)}"></span>` : `<a href="#" class="wiki" data-note="${esc(t.target)}" data-head="${esc(t.head)}">${esc(t.text)}</a>`,
   }, {
     name: 'tag', level: 'inline',
     start: (s: string) => { const m = /(^|\s)#[\p{L}\p{N}_]/u.exec(s); return m ? m.index + m[1].length : undefined; },
@@ -85,7 +85,8 @@ export interface RenderHooks {
   /** With an empty target the heading is on the same page. */
   open(target: string, heading?: string): void;
   tag(tag: string): void;
-  embed(target: string): Promise<HTMLElement | null>;
+  /** `head` is what follows `#`, such as `^id` for a frame on the canvas. */
+  embed(target: string, head: string): Promise<HTMLElement | null>;
   /** Called with the position of the clicked checkbox among all checkboxes. */
   check?(n: number): void;
   resized?(): void;
@@ -162,9 +163,9 @@ export function renderMarkdown(src: string, k: RenderHooks): HTMLElement {
     im.addEventListener('load', () => k.resized?.());
   }
   for (const e of el.querySelectorAll<HTMLElement>('[data-embed]')) {
-    const to = e.dataset.embed!;
-    void k.embed(to).then(x => { e.replaceChildren(x ?? `Missing note: ${to}`); k.resized?.(); });
-    e.onclick = () => k.open(to);
+    const to = e.dataset.embed!, head = e.dataset.head ?? '';
+    void k.embed(to, head).then(x => { e.replaceChildren(x ?? (head.startsWith('^') ? 'This frame is no longer on the canvas.' : `Missing note: ${to}`)); k.resized?.(); });
+    e.onclick = () => k.open(to, head || undefined);
   }
   footnotes(el);
   if (k.base) [...el.querySelectorAll<HTMLElement>('pre > code.language-base')].forEach((c, n) => c.parentElement!.replaceWith(k.base!((c.textContent ?? '').replace(/\n$/, ''), n)));

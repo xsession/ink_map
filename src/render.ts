@@ -1,3 +1,4 @@
+import { partText } from './parts.ts';
 import { usedFont } from './fonts.ts';
 import { pageText } from './links.ts';
 import { arrowHead, bounds, contains, edgeCurve, inkAlpha, isBox, outline, overlaps, pathData, shapePath, union } from './ink.ts';
@@ -61,7 +62,7 @@ export function drawInk(ctx: CanvasRenderingContext2D, items: Item[], view?: Box
     if (!ctx.globalAlpha) continue;
     const color = inkColor(i.c, at(bounds(i)));
     if (i.t === 'stroke') { ctx.fillStyle = color; ctx.fill(p); }
-    else { ctx.strokeStyle = color; ctx.lineWidth = i.sw; if (i.fill) { const a = ctx.globalAlpha; ctx.fillStyle = ctx.strokeStyle; ctx.globalAlpha = a * 0.18; ctx.fill(p); ctx.globalAlpha = a; } ctx.stroke(p); }
+    else { ctx.strokeStyle = color; ctx.lineWidth = i.sw; if (i.fill) { const a = ctx.globalAlpha; ctx.fillStyle = ctx.strokeStyle; ctx.globalAlpha = a * 0.18; ctx.fill(p); ctx.globalAlpha = a; } ctx.stroke(p); if (i.frame && i.label) { const b = bounds(i); ctx.fillStyle = color; ctx.font = '600 13px sans-serif'; ctx.fillText(i.label, b.x + 2, b.y - 7); } }
   }
   ctx.globalAlpha = 1;
   ctx.lineWidth = 2;
@@ -126,7 +127,7 @@ export function thumbnail(board: Board, text: string, w: number, h: number, pics
     ctx.beginPath(); ctx.roundRect(i.x, i.y, i.w, i.h, 8); ctx.fill();
     ctx.globalAlpha = 0.85; ctx.fillStyle = ink;
     ctx.font = `15px ${usedFont('read')}`;
-    const t = i.t === 'card' ? i.text : i.t === 'doc' ? text : i.t === 'note' ? i.note : i.t === 'file' ? i.name : '';
+    const t = i.t === 'card' ? i.text : i.t === 'doc' ? partText(text, i.part) : i.t === 'note' ? i.note : i.t === 'file' ? i.name : '';
     lines(ctx, t, i.x + 14, i.y + 10, i.w - 28, i.h - 24, 15);
   }
   ctx.globalAlpha = 1;

@@ -40,6 +40,11 @@ import { parseMap } from './mindmap.ts';
 import { diagram } from './diagram.ts';
 import { propsOf, setProp, showValue } from './props.ts';
 import { PropPanel } from './propui.ts';
+import { noteFile } from './paper.ts';
+import { BlogView } from './blog.ts';
+import { BookView } from './book.ts';
+import { cutAt } from './parts.ts';
+import { bounds } from './ink.ts';
 import { FILTERS } from './query.ts';
 import { Reminders } from './remind.ts';
 import { flushOutbox, worker } from './outbox.ts';
@@ -47,7 +52,7 @@ import { NowBar } from './now.ts';
 import { applyFonts, fontOf, setFont, setSize, setWidth, SIZES, sizeOf, usedFont, widthOf } from './fonts.ts';
 import { Tabs, howOf, type How } from './tabs.ts';
 import { baseView, newBase, redrawViews } from './views.ts';
-import { emptyBoard, type Board, type Index, type Item, type Marked, type NoteData, type NoteInfo, type PropValue, type Recording, type Replace, type Rev, type Shelf, type Task } from './types.ts';
+import { emptyBoard, uid, type Board, type Index, type Item, type Marked, type NoteData, type NoteInfo, type PropValue, type Recording, type Replace, type Rev, type Shelf, type Task } from './types.ts';
 
 type Mode = 'page' | 'both' | 'canvas';
 interface Current { path: string; md: string; board: Board; rev: Rev; mdDirty: boolean; inkDirty: boolean;
@@ -65,7 +70,7 @@ const PANE = new URLSearchParams(location.search).has('beside') && parent !== wi
 const mainPane = (): Main | undefined => (PANE ? (parent as Linked).inkmapMain : undefined);
 let mode: Mode = (localStorage.getItem('inkmap.mode' + OWN) as Mode) || (PANE ? 'page' : 'canvas');
 let reading = localStorage.getItem('inkmap.reading' + OWN) !== '0';
-let screen: 'note' | 'map' | 'tasks' | 'journal' | 'marked' = 'note';
+let screen: 'note' | 'map' | 'tasks' | 'journal' | 'marked' | 'blog' | 'book' = 'note';
 let hasOffice = false;
 let shelf: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [], searches: [], kinds: {} };
 const marks = (): [string, string][] => [...MARKS, ...shelf.marks];
@@ -112,7 +117,7 @@ async function thumb(target: string, w = 236, hh = 130): Promise<HTMLCanvasEleme
 }
 const render = (md: string, check?: (n: number) => void, resized?: () => void, table?: (n: number) => void) => renderMarkdown(md, {
   exists: t => !!resolve(t), open: (t, head) => openAt(t, head), folded: check ? folds : undefined, tag: t => showTag(t),
-  embed: t => thumb(t, 560, 300).catch(() => null), check, resized, table, block: (l, c) => plugins.block(l, c) ?? (l === 'mermaid' ? diagram(c) : null),
+  embed: (t, head) => (head.startsWith('^') ? frameView(t, head.slice(1)) : thumb(t, 560, 300)).catch(() => null), check, resized, table, block: (l, c) => plugins.block(l, c) ?? (l === 'mermaid' ? diagram(c) : null),
   drawing: (lang, code, n) => drawingView(lang, code, n, md, !!check),
   base: (code, n) => baseView(code, { notes: () => index.notes, kinds: () => shelf.kinds, here: cur?.path ?? '', id: `${check ? cur?.path : 'card'}\n${n}${check ? '' : code}`, open: p => run(openNote)(p), edit: editNote, create: createIn, fail, thumb: p => thumb(p, 220, 110),
     ...(check && cur?.md === md && { save: next => { visual.settle(); const out = cur && swapBlock(cur.md, 'base', n, code, next); if (out) setMd(out); else toast('Change this view in the text of the page.'); } }) }) });
@@ -315,6 +320,7 @@ function show(n: { path: string; md: string; board: Board; rev: Rev }, secret?: 
   if (cur?.path !== n.path) props.wanted = false;
   cur = { path: n.path, md: n.md, board: n.board, rev: n.rev, mdDirty: false, inkDirty: false, ...(secret && { secret }) };
   named(n.path, true);
+  if (moved) mode = ownMode(n.md) ?? ((localStorage.getItem('inkmap.mode' + OWN) as Mode) || mode);
   screen = 'note'; layout();
   editor.load(n.md);
   // load() may place the page on the canvas; that alone is not an edit.
@@ -346,7 +352,11 @@ const openAt = run(async (t: string, head?: string) => {
 /** Show the paragraph with this id. */
 function goBlock(id: string) {
   const lines = cur?.md.split('\n') ?? [], at = lines.findIndex(l => l.trimEnd().endsWith('^' + id));
-  if (at < 0) { toast('That paragraph is no longer there.'); return; }
+  if (at < 0) {
+    // The link may point at something on the canvas: a card, a frame, a drawing.
+    if (cur?.board.items.some(i => i.id === id)) { if (mode === 'page') setMode('canvas'); setTimeout(() => board.reveal(id), 60); } else toast('What this link points at is no longer there.');
+    return;
+  }
   if (mode === 'canvas') setMode('both');
   if (!reading) { goLine(at, lines[at].replace(/\s*\^\S+\s*$/, '')); return; }
   folds.clear(); drawPage();
@@ -577,7 +587,10 @@ function hearText(r: Recording | null, ms: number) {
   const line = r?.typed?.findLast(t => t[0] <= ms)?.[1], flat = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, ' ').trim(), want = line && flat(line);
   for (const el of pageBody.querySelectorAll<HTMLElement>('p,li,h1,h2,h3,h4')) el.classList.toggle('now', !!want && flat(el.textContent ?? '').includes(want));
 }
+/** Frames shown in the page follow the canvas a moment after it changes. */
+let frameTimer = 0;
 const board = new BoardView({
+  page: md => { visual.settle(); setMd(md); },
   attach: f => api.attach(f).catch(e => { fail(e); throw e; }), crop: src => cropPicture(src).catch(e => { fail(e); return null; }), marks, playing: () => sound.playing, hear: (r, ms) => run(() => sound.play(r, ms))(),
   print: async f => {
     if (!hasOffice || !/\.(docx?|pptx?|xlsx?|od[tps]|rtf|csv)$/i.test(f.name)) return null;
@@ -585,7 +598,7 @@ const board = new BoardView({
     toast('Printing the file…');
     try { const src = await api.print(f); return new File([await (await fetch('/vault/' + src)).blob()], f.name + '.pdf', { type: 'application/pdf' }); } catch (e) { fail(e); return null; }
   },
-  changed: b => { if (cur) { cur.board = b; cur.inkDirty = true; touch(); readSoon(); } },
+  changed: b => { if (cur) { cur.board = b; cur.inkDirty = true; touch(); readSoon(); if (mode === 'both' && reading && cur.md.includes('![[#^')) { clearTimeout(frameTimer); frameTimer = window.setTimeout(drawPage, 700); } } },
   open: t => openTarget(t), openPage: () => { setMode('both'); }, pick: t => pick(t).catch(e => { fail(e); return null; }),
   caption: v => ask({ title: 'Caption for search', value: v, placeholder: 'What does this say?' }),
   extract: async items => {
@@ -774,7 +787,36 @@ async function insertTable() {
   if (out && cur === c) addText(out);
 }
 function setReading(v: boolean) { visual.settle(); if (reading && !v && cur && editor.text !== cur.md) editor.load(cur.md); reading = v; localStorage.setItem('inkmap.reading' + OWN, v ? '1' : '0'); drawPage(); if (!v) focusPage(); }
-function setMode(m: Mode) { board.finishEditing(); mode = m; localStorage.setItem('inkmap.mode' + OWN, m); screen = 'note'; layout(); drawPage(); drawSide(); }
+/** The view a note asks for with its `view` property; without one it opens as the last note was shown. */
+const ownMode = (md: string): Mode | null => { const v = propsOf(md).view; return v === 'page' || v === 'both' || v === 'canvas' ? v : null; };
+function openAs(at: HTMLElement) {
+  const c = cur; if (!c) return;
+  const own = ownMode(c.md), set = (v: Mode | undefined) => run(async () => { visual.settle(); setMd(setProp(c.md, 'view', v)); if (v) setMode(v); });
+  menu(at, [...([['page', 'Page'], ['both', 'Page and canvas'], ['canvas', 'Canvas']] as [Mode, string][]).map(([v, label]) => ({ label, on: own === v, run: set(v) })), { label: 'As the note before it', on: !own, run: set(undefined) }]);
+}
+/** A new part of the page begins at the line with the cursor. */
+function cutHere() {
+  const c = cur; if (!c || mode === 'canvas' || reading || visualOn()) { toast('Edit the page as Markdown and put the cursor where the new part should begin.'); return; }
+  const v = editor.view, md = cutAt(c.md, v.state.doc.lineAt(v.state.selection.main.head).number - 1, uid().slice(0, 8));
+  if (!md) { toast('A part cannot begin here: it needs text before and after it, outside a code block.'); return; }
+  setMd(md); toast('A new part begins here. On the canvas it is a note of its own.');
+}
+/** What lies in a frame of a canvas, drawn for the page. Any other item is shown by itself. */
+async function frameView(target: string, id: string): Promise<HTMLElement | null> {
+  const p = target ? resolve(target) : cur?.path;
+  if (!p || info(p)?.locked) return null;
+  const n = cur?.path === p ? cur : await api.read(p), f = n.board.items.find(i => i.id === id);
+  if (!f || f.t === 'edge') return null;
+  const b = bounds(f), frame = f.t === 'shape' && f.frame, inside = new Set(n.board.items.filter(i => { if (i === f || i.t === 'edge') return false; const c = bounds(i); return c.x + c.w / 2 >= b.x && c.x + c.w / 2 <= b.x + b.w && c.y + c.h / 2 >= b.y && c.y + c.h / 2 <= b.y + b.h; }).map(i => i.id));
+  const items = frame ? n.board.items.filter(i => inside.has(i.id) || (i.t === 'edge' && inside.has(i.from) && inside.has(i.to))) : [f];
+  await document.fonts.ready;
+  const pics = new Map<string, CanvasImageSource>();
+  await Promise.all(items.filter(i => i.t === 'image').slice(0, 12).map(async i => { const im = new Image(); im.src = '/vault/' + (i as { src: string }).src; await im.decode().then(() => pics.set(i.id, im)).catch(() => {}); }));
+  const w = Math.round(Math.min(720, Math.max(260, b.w))), cv = thumbnail({ ...n.board, items }, n.md, w, Math.round(Math.min(900, Math.max(80, w * b.h / b.w))), pics);
+  cv.style.cssText = `width:${w}px;max-width:100%;height:auto`;
+  return h('figure', { cls: 'frame-ref', title: 'Open on the canvas' }, items.length ? cv : h('p', { cls: 'muted' }, 'Nothing is inside this frame yet.'), h('figcaption', {}, icon('shape'), `${f.label ?? 'From the canvas'}${target ? ` · ${baseName(p)}` : ''}`));
+}
+function setMode(m: Mode) { board.finishEditing(); mode = m; if (!cur || !ownMode(cur.md)) localStorage.setItem('inkmap.mode' + OWN, m); screen = 'note'; layout(); drawPage(); drawSide(); }
 
 const title = h('input', { cls: 'title', 'aria-label': 'Note name', spellcheck: 'false',
   onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') title.blur(); if (e.key === 'Escape') { setTitle(baseName(cur?.path ?? '')); title.blur(); } },
@@ -820,6 +862,7 @@ function noteMenu(at: HTMLElement) {
     { label: 'Version history…', icon: 'history', run: run(versions) },
     { label: 'Tags…', icon: 'tag', run: () => editTags() },
     { label: 'Properties…', icon: 'props', run: openProps },
+    { label: 'Open this note as…', icon: 'both', run: () => openAs(at) },
     { label: 'Insert a table, board or calendar of notes…', icon: 'views', run: () => viewMenu(at, true) },
     { label: 'Mind map or state machine…', icon: 'mind', run: () => drawingMenu(at) },
     { label: 'Dictate', icon: 'dictate', run: () => void dictate.press() },
@@ -832,6 +875,7 @@ function noteMenu(at: HTMLElement) {
     ...(cur.path.startsWith(FOLDER) ? [{ label: 'New note from this template', icon: 'template', run: run(() => fromTemplate(cur!.path)) }, { label: 'Use for new notes in…', icon: 'template', run: run(assignTemplate) }] : []),
     { label: 'Export canvas as PDF…', icon: 'doc', run: () => menu(at, [...Object.entries(SHEETS).map(([k, s]) => ({ label: `${s[0]} pages`, icon: 'doc', run: run(() => exportCanvas('pdf', k)) })), { label: 'One large page', icon: 'fit', run: run(() => exportCanvas('pdf')) }]) }, { label: 'Export canvas as PNG', icon: 'image', run: run(() => exportCanvas('png')) }, { label: 'Export canvas as SVG', icon: 'shape', run: run(() => exportCanvas('svg')) },
     { label: 'Print page or save as PDF', icon: 'doc', run: () => { setMode('page'); setReading(true); setTimeout(print, 100); } },
+    { label: 'Paper copy as QR codes…', icon: 'qr', run: run(paperCopy) },
     { label: 'Move to trash', icon: 'trash', run: trash },
   ]);
 }
@@ -888,6 +932,26 @@ async function importFiles(files: File[]) {
   if (left.length) await modal('Not imported', () => [h('p', {}, left.join(', ')), h('p', {}, 'InkMap reads .docx, .odt, .rtf, .mht, .html, .md, .txt and .pdf. In OneNote for Windows, choose File, Export, and save a page or section as Word (.docx) to keep the text, or as PDF to keep handwriting as it looks.')]);
 }
 const importMenu = () => { const f = h('input', { type: 'file', multiple: true, onchange: () => run(importFiles)([...(f.files ?? [])]) }); f.click(); };
+/** The open note as sheets of QR codes, in Repo2QR's format. */
+async function paperCopy() {
+  if (!cur) return;
+  board.finishEditing(); await flush();
+  const f = noteFile(cur.path, cur.md, cur.board), left = cur.board.items.some(i => i.t === 'image' || i.t === 'pdf' || i.t === 'file') || cur.board.audio?.length || /!\[[^\]]*\]\(/.test(cur.md);
+  await (await import('./paperui.ts')).paperDialog(f.name, f.data, download, left ? 'Pictures, PDFs, attached files and sound are not put on paper, only the text, the ink and where things are.' : '');
+}
+/** Any file as sheets of QR codes. */
+function paperFile() {
+  const f = h('input', { type: 'file', onchange: run(async () => { const file = f.files?.[0]; if (file) await (await import('./paperui.ts')).paperDialog(file.name, new Uint8Array(await file.arrayBuffer()), download); }) });
+  f.click();
+}
+const paperRestore = run(async () => (await import('./paperui.ts')).restoreDialog({
+  save: download,
+  note: async r => {
+    const name = r.kind === 'note' ? baseName(r.path) : (/^#\s+(.+)$/m.exec(r.md)?.[1].replace(/[\\:*?"<>|#^[\]/\x00-\x1f]+/g, ' ').trim().slice(0, 100).replace(/[. ]+$/, '') || 'Restored');
+    await make('Restored/' + name, { md: r.md, board: r.kind === 'note' ? { ...newBoard(), ...r.board, version: 1 } : newBoard(), unique: true });
+    toast(`Restored as “${cur ? cur.path : name}”`);
+  },
+}));
 function download(blob: Blob, name: string) {
   const a = h('a', { href: URL.createObjectURL(blob), download: name });
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
@@ -1041,6 +1105,7 @@ const talk = new AssistantPanel({
 const goes: Partial<Record<ActionId, () => void>> = {
   switcher: () => switcher(), commands: () => openCommands(), map: () => openMap(), new: () => newNote(), tasks: () => openTasks(), today: () => journal(), journal: () => openJournal(), tag: () => editTags(), assistant: () => talk.toggle(),
   dictate: () => { void dictate.press(); }, record: () => { if (sound.recording) void sound.stop(); else if (cur && screen === 'note') void sound.start(); }, marked: () => openMarked(), stamp, focus: focusMode,
+  flip: () => { if (cur) setMode(mode === 'canvas' ? 'page' : 'canvas'); },
   replace: () => openReplace(), table: run(insertTable), lock: () => { if (index.encrypted) run(hooks.lock)(); }, page: () => { if (mode === 'canvas') setMode('page'); setReading(!reading); },
   now: run(() => nowBar.choose()), thought: () => thought(), next: () => leaveNext(), beside: () => chooseBeside(), tabnew: run(async () => { const p = await ask({ title: 'Open in a new tab', placeholder: 'Find or create a note', choices }); if (p) await (info(p) ? openNote(p, 'tab') : make(p)); }), tabnext: () => stepTab(1), tabprev: () => stepTab(-1), tabclose: () => { if (cur) closeTab(cur.path); }, tabback: () => { const p = tabs.away[0]; if (p) run(openNote)(p, 'tab'); else toast('Nothing was put away.'); },
   other: () => { if (PANE) window.parent.focus(); else if (beside()) beside()!.focus(); },
@@ -1053,16 +1118,22 @@ const openCommands = run(async () => {
     ...templates().map(t => ({ label: `New note from “${baseName(t.path)}”`, hint: 'Template', run: run(() => fromTemplate(t.path)) })),
     { label: 'Quick note', run: run(async () => { await flush(); location.assign('/capture.html'); }) },
     { label: 'New table, board or calendar of notes', run: () => viewMenu(head, false) },
-    ...(cur ? [{ label: 'Check spelling and grammar', run: () => proof() }, { label: 'New mind map', run: () => newDrawing('mindmap') }, { label: 'New state machine', run: () => newDrawing('statemachine') }, { label: 'Properties of this note', run: openProps }, { label: 'Copy a link to this paragraph', run: run(copyBlockLink) }, { label: 'Insert a table, board or calendar of notes', run: () => viewMenu(head, true) }, { label: 'Insert a template', run: run(insertTemplate) }, { label: 'Save this note as a template', run: run(saveTemplate) }, { label: 'Version history', run: run(versions) }, { label: 'Read aloud, or stop', run: readAloud }, { label: 'Replay the drawing', run: () => { if (mode === 'page') setMode('canvas'); setTimeout(() => board.replay(), 60); } }] : []),
+    ...(cur ? [{ label: 'Check spelling and grammar', run: () => proof() }, { label: 'New mind map', run: () => newDrawing('mindmap') }, { label: 'New state machine', run: () => newDrawing('statemachine') }, { label: 'Properties of this note', run: openProps }, { label: 'Copy a link to this paragraph', run: run(copyBlockLink) }, { label: 'Begin a new part of the page here', hint: 'A note of its own on the canvas', run: cutHere }, { label: 'Insert a table, board or calendar of notes', run: () => viewMenu(head, true) }, { label: 'Insert a template', run: run(insertTemplate) }, { label: 'Save this note as a template', run: run(saveTemplate) }, { label: 'Version history', run: run(versions) }, { label: 'Read aloud, or stop', run: readAloud }, { label: 'Replay the drawing', run: () => { if (mode === 'page') setMode('canvas'); setTimeout(() => board.replay(), 60); } }] : []),
     { label: 'Switch between the plain and the dense style', run: () => { localStorage.setItem('inkmap.look', document.documentElement.dataset.look === 'dense' ? 'plain' : 'dense'); rethemed(); layout(); } },
     ...([['Larger text', 1], ['Smaller text', -1]] as const).map(([label, n]) => ({ label, hint: `${sizeOf()} %`, run: () => { hooks.size(SIZES[Math.max(0, Math.min(SIZES.length - 1, SIZES.indexOf(sizeOf()) + n))]); toast(`Text size ${sizeOf()} %`); } })),
+    { label: 'Blog: write and publish posts', run: () => openBlog() }, { label: 'Book: write in Typst and see the pages', run: () => openBook() },
     { label: 'Import from OneNote, Word or the web', run: importMenu },
+    ...(cur ? [{ label: 'Paper copy of this note as QR codes', run: run(paperCopy) }] : []), { label: 'Paper copy of any file as QR codes', run: paperFile }, { label: 'Restore from QR pages', run: () => paperRestore() },
     ...(cur?.path.startsWith(FOLDER) ? [{ label: 'Use this template for new notes in…', run: run(assignTemplate) }] : []),
     { label: 'Settings', run: () => openSettings() }, { label: 'Sync now', run: run(async () => { if ((await api.status()).sync) await syncNow(hooks); else openSettings(); }) }, { label: 'Trash', run: () => openTrash() },
   ];
   const v = await ask({ title: 'All commands', placeholder: 'Find a command', choices: q => (q ? all.map((a, i) => ({ a, i, s: fuzzy(q, a.label) })).filter(x => x.s > 0).sort((x, y) => y.s - x.s) : all.map((a, i) => ({ a, i }))).map(({ a, i }) => ({ label: a.label, hint: a.hint, value: String(i) })) });
   if (v) all[Number(v)].run();
 });
+const blogView = new BlogView({ render: md => render(md), rich: html => toMarkdown(html, async () => null), fail: e => fail(e) });
+const openBlog = run(async () => { board.finishEditing(); await flush(); screen = 'blog'; layout(); drawSide(); await blogView.load(); });
+const bookView = new BookView({ fail: e => fail(e), save: (f, name) => download(f, name) });
+const openBook = run(async () => { board.finishEditing(); await flush(); screen = 'book'; layout(); drawSide(); await bookView.load(); });
 const openTasks = run(async () => { board.finishEditing(); await flush(); await drawTasks(); screen = 'tasks'; layout(); drawSide(); });
 
 // ---- settings and locking ---------------------------------------------------------------
@@ -1187,6 +1258,8 @@ const calBtn = iconBtn('calendar', 'Journal calendar', () => openJournal());
 const aiBtn = h('button', { type: 'button', cls: 'nav extra', title: 'Ask about your notes' + keys.hint('assistant'), onclick: () => talk.toggle() }, icon('ai'), 'Assistant');
 const nowBtn = h('button', { type: 'button', cls: 'nav', title: 'Choose one thing to do now' + keys.hint('now'), onclick: () => goes.now!() }, icon('target'), 'Now');
 const moreBtn = h('button', { type: 'button', cls: 'nav less', onclick: () => setWant('calm', !want('calm')) }, icon('more'), 'More');
+const blogBtn = h('button', { type: 'button', cls: 'nav', title: 'Write and publish the posts of your blog', onclick: () => openBlog() }, icon('blog'), 'Blog');
+const bookBtn = h('button', { type: 'button', cls: 'nav', title: 'Write a book in Typst and see its pages', onclick: () => openBook() }, icon('book'), 'Book');
 const markedBtn = h('button', { type: 'button', cls: 'nav extra', onclick: () => openMarked() }, icon('star'), 'Marked');
 const clashBtn = h('button', { type: 'button', cls: 'nav clash', onclick: () => openClashes() });
 const flipTheme = () => { localStorage.setItem('inkmap.theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); rethemed(); };
@@ -1198,11 +1271,11 @@ const tagsHead = h('p', { cls: 'tree-head extra' }, 'Tags');
 const side = h('aside', { cls: 'side', 'aria-label': 'Sidebar' },
   h('div', { cls: 'brand' }, h('button', { type: 'button', cls: 'space', title: 'InkMap: settings, commands, sync, light or dark', onclick: (e: MouseEvent) => spaceMenu(e.currentTarget as HTMLElement) }, h('img', { src: '/icon.svg', alt: '', width: '24', height: '24' }), h('b', {}, 'InkMap'), icon('pick')), iconBtn('menu', 'Hide the sidebar', () => showSide(false))),
   h('div', { cls: 'search-row' }, h('div', { cls: 'search' }, icon('search'), search, iconBtn('filter', 'Filters, saved searches, find and replace', e => filterMenu(e.currentTarget as HTMLElement))), iconBtn('plus', 'New note', () => newNote(), { cls: 'ib new' })),
-  h('div', { cls: 'navs' }, nowBtn, h('div', { cls: 'nav-row' }, h('button', { type: 'button', cls: 'nav', onclick: () => journal() }, icon('journal'), 'Journal'), calBtn), tasksBtn, markedBtn, mapBtn, aiBtn,
+  h('div', { cls: 'navs' }, nowBtn, h('div', { cls: 'nav-row' }, h('button', { type: 'button', cls: 'nav', onclick: () => journal() }, icon('journal'), 'Journal'), calBtn), tasksBtn, blogBtn, bookBtn, markedBtn, mapBtn, aiBtn,
     h('button', { type: 'button', cls: 'nav', title: 'Settings: handwriting, encryption, sync, assistant, plugins, shortcuts', onclick: () => openSettings() }, icon('gear'), 'Settings'), moreBtn),
   h('div', { cls: 'scroll' }, clashBtn, tree, tagsHead, tags, h('p', { cls: 'tree-head' }, 'Others'),
     h('button', { type: 'button', cls: 'nav', title: 'New from a template, or make one', onclick: (e: MouseEvent) => newMenu(e.currentTarget as HTMLElement) }, icon('template'), 'Templates'),
-    h('button', { type: 'button', cls: 'nav extra', title: 'Bring in Word, OpenDocument, HTML, Markdown, text or PDF files', onclick: () => importMenu() }, icon('import'), 'Import'),
+    h('button', { type: 'button', cls: 'nav extra', title: 'Bring in files from other programs, or notes from QR pages', onclick: (e: MouseEvent) => menu(e.currentTarget as HTMLElement, [{ label: 'Word, OpenDocument, HTML, Markdown, text or PDF files…', icon: 'import', run: importMenu }, { label: 'Restore from QR pages…', icon: 'scan', run: () => paperRestore() }, { label: 'Any file as QR codes for paper…', icon: 'qr', run: paperFile }]) }, icon('import'), 'Import'),
     h('button', { type: 'button', cls: 'nav', onclick: () => openTrash() }, icon('trash'), 'Trash')));
 function showSide(v: boolean) { if (PANE) return; document.body.classList.toggle('side-off', !v); localStorage.setItem('inkmap.side', v ? '1' : '0'); }
 
@@ -1249,7 +1322,7 @@ function dropOn(el: HTMLElement, p: string, dir: string, sorted: (dir: string) =
   }));
 }
 function drawSide() {
-  calBtn.setAttribute('aria-pressed', String(screen === 'journal')); mapBtn.setAttribute('aria-pressed', String(screen === 'map')); tasksBtn.setAttribute('aria-pressed', String(screen === 'tasks')); markedBtn.setAttribute('aria-pressed', String(screen === 'marked'));
+  calBtn.setAttribute('aria-pressed', String(screen === 'journal')); mapBtn.setAttribute('aria-pressed', String(screen === 'map')); tasksBtn.setAttribute('aria-pressed', String(screen === 'tasks')); blogBtn.setAttribute('aria-pressed', String(screen === 'blog')); bookBtn.setAttribute('aria-pressed', String(screen === 'book')); markedBtn.setAttribute('aria-pressed', String(screen === 'marked'));
   const list = tree.parentElement, top = list?.scrollTop ?? 0;
   clashBtn.hidden = !index.clashes; clashBtn.replaceChildren(icon('warn'), `${index.clashes} conflicting ${index.clashes === 1 ? 'copy' : 'copies'}`);
   if (filter.q) tree.replaceChildren(...(hits.length ? hits.map(x => row(x.path, 0, x.snippet || folderOf(x.path))) : [h('p', { cls: 'muted' }, hasModel ? 'No notes match.' : 'No notes match. To search handwriting, set it up in Settings.')]));
@@ -1455,14 +1528,14 @@ const blank = h('div', { cls: 'blank' }, h('p', {}, 'No note is open.'), h('butt
 const head = h('header', { cls: 'head' }, iconBtn('menu', 'Show or hide the sidebar', () => showSide(document.body.classList.contains('side-off'))),
   seg, h('div', { cls: 'names' }, crumb, title, days), tagRow, status, h('span', { cls: 'break' }), recBtn, readBtn, linksBtn, iconBtn('more', 'Note actions', e => noteMenu(e.currentTarget as HTMLElement)),
   PANE && iconBtn('open', 'Move into a tab', () => { if (cur) void mainPane()?.open(cur.path, 'tab').catch(fail); }), PANE && iconBtn('close', 'Close this pane', () => { void mainPane()?.close().catch(fail); }));
-const mainEl = h('main', {}, page, board.el, map.el, tasksEl, markedEl, journalView.el, blank, panel, plugins.el, talk.el);
+const mainEl = h('main', {}, page, board.el, map.el, tasksEl, markedEl, journalView.el, blogView.el, bookView.el, blank, panel, plugins.el, talk.el);
 const work = h('div', { cls: 'work' }, tabBar, h('div', { cls: 'sheet' }, nowBar.el, head, wasBar, mainEl, sound.el));
 document.body.classList.toggle('pane', PANE);
 document.getElementById('app')!.append(side, work, split, sound.pill, dictate.el, speech.bar, h('button', { type: 'button', cls: 'txt unfocus', onclick: () => focusMode() }, 'Show everything'));
 function layout() {
   const note = screen === 'note' && !!cur;
   page.hidden = !note || mode === 'canvas'; board.el.hidden = !note || mode === 'page';
-  map.el.hidden = screen !== 'map'; tasksEl.hidden = screen !== 'tasks'; markedEl.hidden = screen !== 'marked'; recBtn.hidden = !note || PANE; recBtn.classList.toggle('has', !!cur?.board.audio?.length); if (!note) sound.close(); journalView.el.hidden = screen !== 'journal'; blank.hidden = screen !== 'note' || !!cur; panel.hidden = !note || !panelOpen;
+  map.el.hidden = screen !== 'map'; tasksEl.hidden = screen !== 'tasks'; markedEl.hidden = screen !== 'marked'; recBtn.hidden = !note || PANE; recBtn.classList.toggle('has', !!cur?.board.audio?.length); if (!note) sound.close(); journalView.el.hidden = screen !== 'journal'; if (screen !== 'blog' && !blogView.el.hidden) void blogView.leave(); blogView.el.hidden = screen !== 'blog'; if (screen !== 'book' && !bookView.el.hidden) void bookView.leave(); bookView.el.hidden = screen !== 'book'; blank.hidden = screen !== 'note' || !!cur; panel.hidden = !note || !panelOpen;
   head.classList.toggle('bare', !note); readBtn.hidden = !note || mode === 'canvas';
   linksBtn.setAttribute('aria-pressed', String(panelOpen));
   for (const b of seg.children) b.setAttribute('aria-pressed', String((b as HTMLElement).dataset.m === mode));

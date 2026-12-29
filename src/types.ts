@@ -21,10 +21,13 @@ export type Nib = 'ball' | 'brush' | 'pencil';
 export interface Stroke extends Base { t: 'stroke'; tool: 'pen' | 'marker'; nib?: Nib; c: string; w: number; p: number[]; sim?: boolean }
 export type ShapeKind = 'rect' | 'ellipse' | 'line' | 'arrow';
 /** For line and arrow, w/h are the signed vector to the end point. */
-export interface Shape extends Base { t: 'shape'; kind: ShapeKind; x: number; y: number; w: number; h: number; c: string; sw: number; fill?: boolean }
+export interface Shape extends Base { t: 'shape'; kind: ShapeKind; x: number; y: number; w: number; h: number; c: string; sw: number; fill?: boolean;
+  /** A frame: what lies inside it can be shown in the page. Its `label` is its name. */
+  frame?: true }
 /** Card and doc heights are measured from their content. */
 export interface Card extends Base { t: 'card'; x: number; y: number; w: number; h: number; text: string; c: string }
-export interface Doc extends Base { t: 'doc'; x: number; y: number; w: number; h: number }
+/** A part of the page on the canvas. Without `part` it is the first one; otherwise the part that begins at the mark with this id. */
+export interface Doc extends Base { t: 'doc'; x: number; y: number; w: number; h: number; part?: string; c?: string }
 export interface Picture extends Base { t: 'image'; x: number; y: number; w: number; h: number; src: string }
 export interface Portal extends Base { t: 'note'; x: number; y: number; w: number; h: number; note: string }
 /** One page of a PDF kept in assets/. Page numbers start at 1. */
@@ -45,7 +48,9 @@ export interface Recording { id: string; src: string; at: number; ms: number; na
   gaps?: [ms: number, len: number][];
   /** Lines typed meanwhile: how far into the sound, and their text. */
   typed?: [ms: number, line: string][] }
-export interface Board { version: 1; paper: Paper; items: Item[]; docHidden?: boolean; ocr?: InkLine[]; places?: Place[]; audio?: Recording[];
+export interface Board { version: 1; paper: Paper; items: Item[]; docHidden?: boolean;
+  /** Parts of the page that are not shown on the canvas. */
+  partsOff?: string[]; ocr?: InkLine[]; places?: Place[]; audio?: Recording[];
   /** Ink name that tints the page. */
   tint?: string }
 export interface Box { x: number; y: number; w: number; h: number }
@@ -97,7 +102,9 @@ export interface Version { at: number }
 export interface Trashed { at: number; path: string }
 export interface SyncState { url: string; user: string; auto: boolean; last?: number; error?: string; running: boolean }
 export interface GitState { root: string; /** Empty while no branch is checked out. */ branch: string }
-export interface FolderList { path: string; up: string; git: GitState | null; /** Text files directly in it. */ notes: number; dirs: { name: string; git: boolean }[] }
+export interface FolderList { path: string; up: string; git: GitState | null; /** Text files directly in it. */ notes: number; dirs: { name: string; git: boolean }[];
+  /** Files directly in it, where they were asked for. */
+  files?: { name: string; size: number }[] }
 export interface Status { vault: string;
   /** Names the open folder, so that a page of another one cannot write into it. */
   seat: string;
@@ -137,3 +144,23 @@ export interface Skill { name: string; about: string; own: boolean }
 /** One line of the conversation as the page shows it. */
 export interface Entry { id: number; version: number; kind: 'user' | 'assistant' | 'tool' | 'note' | 'problem'; text: string; thinking?: string; name?: string; args?: string; result?: string; state?: 'running' | 'done' | 'failed' }
 export interface Talk { version: number; fresh: boolean; working: boolean; entries: Entry[]; changes: number; undo: boolean; on: boolean }
+
+/** A post of the blog, as its list shows it. `file` is its path inside the folder of the posts. */
+export interface BlogPost { file: string; title: string; description: string; /** Day it is published, as 2026-07-26; empty if it has none. */ date: string; category: string; tags: string[]; draft: boolean; featured: boolean; words: number; mtime: number;
+  /** Its properties could not be read. */
+  bad?: true }
+export interface BlogState {
+  /** The folder chosen for the blog; empty until one is. */
+  dir: string;
+  /** Where in it the posts are. */
+  at: string; posts: BlogPost[];
+  /** Address under which the built site serves pictures; empty where they are kept beside the posts. */
+  pictures: string;
+  git: { root: string; branch: string; /** Every file with changes that are not committed. */ changed: string[]; /** The posts among them. */ posts: string[]; /** Commits not sent yet. */ ahead: number; remote: boolean; error?: string } | null }
+
+/** A book written in Typst. `main` is the file it begins with; `files` are named from its folder. */
+export interface BookState { dir: string; main: string; title: string; files: { path: string; /** It can be opened and written here. */ text: boolean }[]; git: BlogState['git'];
+  /** The Typst compiler is there. */
+  able: boolean }
+export interface BookProblem { file: string; line: number; col: number; message: string; /** False for a warning. */ error: boolean }
+export interface BookResult { ok: boolean; pages: number; ms: number; problems: BookProblem[]; /** When the PDF was made; 0 if there is none from this compile. */ made: number }

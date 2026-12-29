@@ -3,7 +3,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { api } from './api.ts';
 
 let lib: Promise<typeof import('pdfjs-dist')> | undefined;
-const pdfjs = () => (lib ??= import('pdfjs-dist').then(m => { m.GlobalWorkerOptions.workerSrc = workerUrl; return m; }));
+export const pdfjs = () => (lib ??= import('pdfjs-dist').then(m => { m.GlobalWorkerOptions.workerSrc = workerUrl; return m; }));
 const docs = new Map<string, Promise<PDFDocumentProxy>>();
 
 function open(src: string): Promise<PDFDocumentProxy> {

@@ -30,6 +30,42 @@ export function confirmBox(title: string, text: string, ok: string, danger = tru
   let yes = false;
   return modal(title, close => [h('p', {}, text), h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { type: 'button', cls: danger ? 'danger' : 'primary', onclick: () => { yes = true; close(); } }, ok))]).then(() => yes);
 }
+/** A window to walk through the folders of the computer InkMap runs on, and choose a folder or a file. Null when it is closed without a choice. */
+export function browse(o: { title: string; start?: string; file?: boolean; about?: string }): Promise<string | null> {
+  let picked: string | null = null;
+  return modal(o.title, close => {
+    const at = h('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', 'aria-label': o.file ? 'File or folder' : 'Folder' }), list = h('div', { cls: 'folders' }), err = h('p', { cls: 'error', role: 'alert' }), use = h('button', { type: 'button', cls: 'primary' }, o.file ? 'Use this file' : 'Use this folder');
+    let run = 0, folder = '';
+    const size = (n: number) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} kB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(1)} GB`);
+    const take = (p = at.value.trim()) => { if (!p || (o.file && p === folder)) { err.textContent = o.file ? 'Choose a file in the list, or type its path.' : 'Choose a folder first.'; return; } picked = p; close(); };
+    const go = async (p: string, fallBack = false): Promise<void> => {
+      const id = ++run; err.textContent = '';
+      let f: FolderList;
+      try { f = await api.folders(p, !!o.file); } catch (e) {
+        if (id !== run) return;
+        // What is set may be a file, or gone: begin in the folder above it, or at home.
+        const up = p.replace(/[\\/]+[^\\/]*[\\/]*$/, '');
+        if (fallBack && p) return go(up && up !== p ? up : '', true);
+        err.textContent = (e as Error).message; return;
+      }
+      if (id !== run) return;
+      folder = at.value = f.path; list.scrollTop = 0;
+      const into = (name: string) => f.path.replace(/[\\/]$/, '') + (f.path.includes('\\') ? '\\' : '/') + name;
+      const files = (f.files ?? []).map(x => { const b = h('button', { type: 'button', 'aria-pressed': 'false', onclick: () => { for (const y of list.querySelectorAll('[aria-pressed]')) y.setAttribute('aria-pressed', String(y === b)); at.value = into(x.name); }, ondblclick: () => take(into(x.name)) }, icon('note'), x.name, h('small', {}, size(x.size))); return b; });
+      list.replaceChildren(...(f.up ? [h('button', { type: 'button', onclick: () => void go(f.up) }, icon('prev'), 'One folder up')] : []), ...f.dirs.map(d => h('button', { type: 'button', onclick: () => void go(into(d.name)) }, icon('folder'), d.name, d.git && h('small', {}, 'Git repository'))), ...files,
+        ...(f.dirs.length + files.length ? [] : [h('p', { cls: 'muted' }, o.file ? 'Nothing in here.' : 'No folders in here.')]));
+    };
+    use.onclick = () => take();
+    void go(o.start?.trim() ?? '', true);
+    return [h('p', { cls: 'muted' }, o.about ?? (o.file ? 'Open folders with a click, then choose the file.' : 'Open folders with a click until you are in the one you want.')),
+      h('form', { cls: 'row-left go', onsubmit: (e: Event) => { e.preventDefault(); void go(at.value); } }, at, h('button', { cls: 'txt' }, 'Go')), list, err, h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Cancel'), use)];
+  }).then(() => picked);
+}
+/** A path field with a Browse button beside it. The button is left out where InkMap runs on another computer, whose folders must not be shown. */
+function withBrowse(f: { input: HTMLInputElement; el: HTMLElement }, o: { title: string; file?: boolean; about?: string }, near = true): HTMLElement {
+  if (!near) return f.el;
+  return h('div', { cls: 'with-browse' }, f.el, h('button', { type: 'button', cls: 'txt browse', onclick: async () => { const p = await browse({ ...o, start: f.input.value }); if (p !== null) { f.input.value = p; f.input.dispatchEvent(new Event('input', { bubbles: true })); } } }, icon('folder'), 'Browse…'));
+}
 const field = (label: string, type: string, props: Record<string, unknown> = {}) => { const input = h('input', { type, ...props }); return { input, el: h('label', { cls: 'field' }, h('span', {}, label), input) }; };
 
 /** Form whose button shows progress and whose error appears next to it. */
@@ -216,7 +252,7 @@ export async function settings(k: SettingsHooks, at = '') {
     if (!s.near) return [h('p', { cls: 'path' }, s.vault), h('p', { cls: 'muted' }, 'Choose another folder on the computer where InkMap runs.')];
     const { git, recent, given } = s.folder, open = async (p: string) => { try { await k.openFolder(p, false); } catch (e) { toast((e as Error).message); } };
     return [h('p', { cls: 'path' }, h('b', {}, s.vault)), git && h('p', { cls: 'muted path' }, `${git.root === s.vault ? 'A Git repository' : `Inside the Git repository ${git.root}`}${git.branch ? `, branch ${git.branch}` : ''}. InkMap saves the files; you commit them.`),
-      h('div', { cls: 'row-left' }, h('button', { type: 'button', cls: 'primary', onclick: () => void pickFolder() }, 'Choose another folder…')),
+      h('div', { cls: 'row-left' }, h('button', { type: 'button', cls: 'primary', onclick: () => void pickFolder() }, icon('folder'), 'Browse…')),
       recent.length > 0 && h('div', { cls: 'recent' }, h('p', { cls: 'muted' }, 'Used before:'), ...recent.map(p => h('button', { type: 'button', cls: 'txt', onclick: () => void open(p) }, p))),
       h('p', { cls: 'muted' }, `Notes stay in the folder they are in; nothing is moved. Devices, sync and backups are set for each folder.${given ? ' InkMap was started with a folder of its own, so that one opens again next time.' : ''}`)];
   };
@@ -330,7 +366,7 @@ export async function settings(k: SettingsHooks, at = '') {
     const b = s.backup, dir = field('Folder for a copy each day', 'text', { value: b.dir, placeholder: 'Off. For example ~/Backups/notes', spellcheck: 'false', autocomplete: 'off' }), keep = field('Copies to keep', 'number', { value: String(b.keep), min: '1', max: '365' });
     return [h('p', { cls: b.error ? 'error' : 'muted' }, b.error ?? (b.last ? `Last copy: ${b.last}` : 'A backup is a zip file with the whole vault. Unpack it to get everything back. An encrypted vault stays encrypted in it.')),
       h('button', { type: 'button', cls: 'txt', onclick: async () => { await k.flush(); h('a', { href: '/export.zip', download: 'inkmap-backup.zip' }).click(); } }, 'Download a backup now'),
-      form('Save', [dir.el, keep.el], async () => { await k.flush(); try { await api.backup(dir.input.value, Number(keep.input.value)); } finally { await redraw(); } })];
+      form('Save', [withBrowse(dir, { title: 'Folder for the daily copies' }, s.near), keep.el], async () => { await k.flush(); try { await api.backup(dir.input.value, Number(keep.input.value)); } finally { await redraw(); } })];
   };
   let hear: SpeechState | null = null;
   const dictation = (): HTMLElement[] => {
@@ -343,7 +379,7 @@ export async function settings(k: SettingsHooks, at = '') {
         setTimeout(() => { if (box.isConnected) void load(); }, 1000); return;
       }
       const dir = field('Folder of the model', 'text', { value: v.dir, placeholder: 'For example ~/models', spellcheck: 'false', autocomplete: 'off' });
-      const choose = s.near ? h('details', {}, h('summary', {}, 'Use a model that is already here'), form('Use this folder', [dir.el], async () => { if (!dir.input.value.trim()) throw new Error('Give the folder first'); await api.speechDir(dir.input.value); await load(); }), h('p', { cls: 'muted' }, 'A folder above it will do; InkMap looks three levels deep.'), ...(v.dir ? [h('button', { type: 'button', cls: 'txt', onclick: async () => { await api.speechDir(''); await load(); } }, 'Go back to InkMap’s own folder')] : [])) : null;
+      const choose = s.near ? h('details', {}, h('summary', {}, 'Use a model that is already here'), form('Use this folder', [withBrowse(dir, { title: 'Folder of the speech model', about: 'Choose the folder that holds the model, or one above it.' })], async () => { if (!dir.input.value.trim()) throw new Error('Give the folder first'); await api.speechDir(dir.input.value); await load(); }), h('p', { cls: 'muted' }, 'A folder above it will do; InkMap looks three levels deep.'), ...(v.dir ? [h('button', { type: 'button', cls: 'txt', onclick: async () => { await api.speechDir(''); await load(); } }, 'Go back to InkMap’s own folder')] : [])) : null;
       if (!v.ready) {
         box.replaceChildren(h('p', {}, `Hold ${key}, speak, and the text appears at the cursor. Your voice is recognised on this computer and never sent anywhere. It needs the speech model Parakeet Redux from Hugging Face (${mb(v.size)} MB, one time). It knows 25 European languages, English, Hungarian and German among them, and finds out by itself which one you speak.`),
           ...(v.error ? [h('p', { cls: 'error' }, `${v.error}.`)] : []), ...(s.near ? [form('Download the model', [], async () => { await api.fetchSpeech(); await load(); }), choose!] : [h('p', { cls: 'muted' }, 'Set it up on the computer where InkMap runs.')]));
@@ -414,7 +450,7 @@ export async function settings(k: SettingsHooks, at = '') {
       if (away(ai.netUrl)) out.push(h('p', {}, h('b', {}, 'This server is not on this computer.'), ' Your questions and the notes it reads are sent there.'));
     }
     if (p === 'ollama') { out.push(text('ollamaUrl', 'Address').el, model('ollamaModel', 'Model', 'The first one that can use tools')); if (away(ai.ollamaUrl)) out.push(h('p', {}, h('b', {}, 'This server is not on this computer.'), ' Your questions and the notes it reads are sent there.')); }
-    if (p === 'llamacpp') out.push(text('llamaBinary', 'llama-server program', { placeholder: 'llama-server from the PATH' }).el, text('modelsDir', 'Folder with .gguf models', { placeholder: '/home/you/.lmstudio/models' }).el, model('llamaModel', 'Model file', 'Save the folder first, then choose'), number('gpuLayers', 'Layers on the graphics card', { placeholder: 'Automatic', min: '0', max: '999' }),
+    if (p === 'llamacpp') out.push(withBrowse(text('llamaBinary', 'llama-server program', { placeholder: 'llama-server from the PATH' }), { title: 'The llama-server program', file: true }, s.near), withBrowse(text('modelsDir', 'Folder with .gguf models', { placeholder: '/home/you/.lmstudio/models' }), { title: 'Folder with .gguf models' }, s.near), model('llamaModel', 'Model file', 'Save the folder first, then choose'), number('gpuLayers', 'Layers on the graphics card', { placeholder: 'Automatic', min: '0', max: '999' }),
       ...(ai.log.length ? [h('details', {}, h('summary', {}, 'Log of llama.cpp'), h('pre', {}, ai.log.join('\n')))] : []));
     if (p === 'claude') {
       const pick = h('select', {}, ...ai.claudeModels.map(m => h('option', { value: m }, m))); pick.value = ai.claudeModel; save.claudeModel = () => pick.value;

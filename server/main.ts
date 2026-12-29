@@ -12,6 +12,8 @@ import { Ai } from './ai.ts';
 import { Assistant } from './assistant.ts';
 import { proofread } from './proof.ts';
 import { Backups, zip } from './backup.ts';
+import { Blog } from './blog.ts';
+import { Book } from './book.ts';
 import { Idle } from './idle.ts';
 import { Lan } from './lan.ts';
 import { officeReady, officeToPdf } from './office.ts';
@@ -32,6 +34,8 @@ const port = Number(opt.port);
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 const place = startFolder(opt.vault), ai = new Ai(), plugins = new Plugins(), speech = new Speech();
 await speech.load();
+const blog = new Blog(); await blog.load();
+const book = new Book(); await book.load();
 // A chosen folder may be on a disk that is not connected. An empty one made in its place would look like lost notes.
 if (place.from === 'saved') { if (!(await fs.stat(place.root).catch(() => null))?.isDirectory()) { console.error(`The notes folder ${place.root} is not there. Connect its disk, or start InkMap with --vault and another folder.`); process.exit(1); } }
 else await fs.mkdir(place.root, { recursive: true });
@@ -106,6 +110,7 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
   // Asking whether the vault is open must not keep it open, nor must work done while nobody is there.
   if (route !== 'GET /api/status' && !req.headers['x-inkmap-background']) idle.touch();
   if (route === 'POST /api/pdftext') { await vault.addPdfText(q('src'), (await body(req)).toString('utf8')); return {}; }
+  if (route === 'POST /api/blog/picture') { here(); return blog.addPicture(q('name'), await body(req)); }
   if (route === 'POST /api/asset') return { src: await vault.addAsset(req.headers['content-type'] ?? '', await body(req), q('name')) };
   if (route === 'POST /api/sound') { await vault.addSound(q('id'), Number(q('n')), await body(req), { path: q('path'), at: Number(q('at')), type: req.headers['content-type'] ?? '' }); return {}; }
   if (route === 'POST /api/print') { await vault.index(); return { src: await vault.addAsset('application/pdf', await officeToPdf(q('name'), await body(req))) }; }
@@ -197,7 +202,22 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
     case 'PUT /api/lan': here(); await lan.set(b.on === true); return lan.state();
     case 'POST /api/lan/code': here(); return lan.newCode();
     case 'POST /api/lan/remove': here(); await lan.remove(String(b.id)); return lan.state();
-    case 'GET /api/folders': here(); return listFolder(q('path'));
+    case 'GET /api/book': here(); return book.state();
+    case 'PUT /api/book': here(); return book.choose(b.dir, b.main);
+    case 'GET /api/book/file': here(); return book.read(q('path'));
+    case 'PUT /api/book/file': here(); return book.write(b.path, b.text, b.mtime, b.fresh === true);
+    case 'POST /api/book/compile': here(); return book.compile();
+    case 'POST /api/book/pdf': here(); return book.savePdf();
+    case 'POST /api/book/commit': here(); return book.commit(b.message);
+    case 'POST /api/book/push': here(); return book.push();
+    case 'GET /api/blog': here(); return blog.state();
+    case 'PUT /api/blog': here(); return blog.choose(b.dir);
+    case 'GET /api/blog/post': here(); return blog.read(q('file'));
+    case 'PUT /api/blog/post': here(); return blog.write(b.file, b.md, b.mtime, b.fresh === true);
+    case 'GET /api/blog/picture': here(); return (await blog.picture(q('src'))) ?? {};
+    case 'POST /api/blog/commit': here(); return blog.commit(b.message);
+    case 'POST /api/blog/push': here(); return blog.push();
+    case 'GET /api/folders': here(); return listFolder(q('path'), q('files') === '1');
     case 'PUT /api/folder': here(); await moveTo(b.path, b.make === true); return {};
     case 'GET /api/status': return { near, vault: vault.root, seat, folder: { git: near ? await gitOf(vault.root) : null, recent: near ? recentFolders(vault.root) : [], given: place.from === 'given' }, state: await vault.state(), model: await modelReady(), office: await officeReady(), backup: backups.state, sync: sync.state(), recovery: !!(await vault.keyFile())?.recovery, autoLock: idle.minutes };
     case 'POST /api/unlock': await vault.unlock(String(b.password)); return {};
@@ -262,6 +282,11 @@ const answer = (near: boolean): http.RequestListener => async (req, res) => {
       // Decrypted files must not end up in the browser's disk cache.
       res.writeHead(200, { 'content-type': MIME[ext!] ?? 'application/octet-stream', 'cache-control': vault.secret ? 'no-store' : 'private, max-age=3600' }).end(data);
       return;
+    }
+    if (p === '/book.pdf') {
+      if (!near) throw new VaultError(403, 'The book is read on the computer where InkMap runs');
+      if (!book.made) throw new VaultError(404, 'The book is not compiled yet');
+      res.writeHead(200, { 'content-type': 'application/pdf', 'cache-control': 'no-store' }).end(book.made); return;
     }
     if (p === '/export.zip') {
       await idle.check(); await vault.index();
