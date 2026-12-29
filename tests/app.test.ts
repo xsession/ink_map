@@ -9,6 +9,7 @@ import { promises as fs, setRoot } from '../app/fs.ts';
 import path from '../app/path.ts';
 import { handle, NOT_HERE, type Ask } from '../app/router.ts';
 import { Vault } from '../server/vault.ts';
+import { notesIn, unzip } from '../src/zipfile.ts';
 
 const tmp = await nodeFs.mkdtemp(nodePath.join(tmpdir(), 'inkmap-app-'));
 after(() => nodeFs.rm(tmp, { recursive: true, force: true }));
@@ -64,5 +65,10 @@ test('the app answers the window as the server does, and says what it does not h
   assert.equal((await ask('GET', '/api/note?path=nincs')).status, 404); assert.equal((await ask('POST', '/api/note', { path: 'x', md: 5 })).status, 400); assert.deepEqual((await handle(vault, { method: 'POST', path: '/api/note', query: new URLSearchParams(), type: 'application/json', body: new TextEncoder().encode('{nope') })).status, 400);
   for (const p of ['/api/blog', '/api/book', '/api/katalog', '/api/burn', '/api/folders', '/api/sync-now']) { const r = await ask('GET', p); assert.equal(r.status, 501, p); assert.equal(r.json.error, NOT_HERE); }
   assert.equal((await ask('GET', '/api/ai')).json.provider, 'off'); assert.equal((await ask('GET', '/api/speech')).json.able, false); assert.deepEqual((await ask('GET', '/api/plugins')).json.list, []); assert.equal((await ask('GET', '/api/lan')).json.on, false);
+  // All notes leave the app as a zip, with their pictures, and come back from it as notes.
+  const out = await ask('GET', '/export.zip'); assert.equal(out.status, 200); assert.equal(out.type, 'application/zip');
+  const files = await unzip(out.body as Uint8Array), found = notesIn(files);
+  assert.deepEqual(found.notes.map(n => n.path), ['Mappa/Más']); assert.match(found.notes[0].md, /több$/); assert.deepEqual(found.assets.map(f => f.name), [up.json.src]); assert.deepEqual(new Uint8Array(found.assets[0].data), png);
+  assert.deepEqual(notesIn(await unzip((await ask('GET', '/export.zip?notebook=Mappa')).body as Uint8Array)).notes.map(n => n.path), ['Mappa/Más']);
   assert.equal((await ask('GET', '/elsewhere')).status, 404);
 });

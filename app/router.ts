@@ -5,6 +5,7 @@
  */
 import { Buffer } from 'buffer';
 import type { Vault } from '../server/vault.ts';
+import { zipBytes } from '../src/zipfile.ts';
 
 export interface Ask { method: string; path: string; query: URLSearchParams; type: string; body: Uint8Array }
 export interface Answer { status: number; type: string; body: Uint8Array | string; headers?: Record<string, string> }
@@ -37,6 +38,8 @@ async function route(vault: Vault, a: Ask): Promise<Answer> {
     return { status: 200, type: MIME[ok!] ?? 'application/octet-stream', body: data, headers: { 'cache-control': 'private, max-age=3600', ...(ok === 'svg' && { 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }), ...(!shown && { 'content-disposition': 'attachment' }) } };
   }
   if (p.startsWith('/sound/')) return { status: 200, type: 'application/octet-stream', body: await vault.sound(decodeURIComponent(p.slice(7))), headers: { 'cache-control': 'no-store' } };
+  // All notes, or one notebook, as a zip: the way notes leave the app.
+  if (key === 'GET /export.zip') { await vault.index(); const dir = a.query.get('notebook'); return { status: 200, type: 'application/zip', body: await zipBytes(dir === null ? vault.files() : vault.notebook(dir)), headers: { 'cache-control': 'no-store', 'content-disposition': 'attachment' } }; }
   if (!p.startsWith('/api/')) return json({ error: 'Not found' }, 404);
   if (key === 'POST /api/pdftext') { await vault.addPdfText(q('src'), raw.toString('utf8')); return json({}); }
   if (key === 'POST /api/asset') return json({ src: await vault.addAsset(a.type, raw, q('name')) });

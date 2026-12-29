@@ -22,7 +22,7 @@ sw.addEventListener('install', e => e.waitUntil(sw.skipWaiting()));
 sw.addEventListener('activate', e => e.waitUntil(sw.clients.claim()));
 sw.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
-  if (url.origin !== sw.location.origin || !/^\/(api|vault|sound)\//.test(url.pathname)) return;
+  if (url.origin !== sw.location.origin || !/^\/((api|vault|sound)\/|export\.zip$)/.test(url.pathname)) return;
   e.respondWith((async () => {
     try {
       const req = e.request as Request, body = req.method === 'GET' || req.method === 'HEAD' ? new Uint8Array(0) : new Uint8Array(await req.arrayBuffer());

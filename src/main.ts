@@ -42,6 +42,8 @@ import { propsOf, setProp, showValue } from './props.ts';
 import { PropPanel } from './propui.ts';
 import { noteFile } from './paper.ts';
 import { appReady } from './appready.ts';
+import { catchDownloads, saveBlob, saveUrl } from './savefile.ts';
+import { notesIn, unzip } from './zipfile.ts';
 import { BlogView } from './blog.ts';
 import { BookView } from './book.ts';
 import { KatalogView } from './katalogui.ts';
@@ -59,7 +61,7 @@ import { emptyBoard, uid, type Board, type Index, type Item, type Marked, type N
 
 declare const __APP__: boolean;
 // In the Android app the vault runs inside the app; it has to be in place before the first request.
-if (__APP__) { document.documentElement.classList.add('in-app'); await appReady(); }
+if (__APP__) { document.documentElement.classList.add('in-app'); await appReady(); catchDownloads(e => toast(`It could not be saved: ${(e as Error)?.message ?? e}`)); }
 
 type Mode = 'page' | 'both' | 'canvas';
 interface Current { path: string; md: string; board: Board; rev: Rev; mdDirty: boolean; inkDirty: boolean;
@@ -923,12 +925,29 @@ function focusMode() {
 // Where full screen is not allowed, Escape has to be handled here.
 addEventListener('keydown', e => { if (e.key === 'Escape' && !e.defaultPrevented && document.body.classList.contains('focus') && !document.querySelector('dialog[open]')) focusMode(); });
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) document.body.classList.remove('focus'); });
+/**
+ * Bring in the notes of a zip file: one made with “Export as a zip file” or a backup of InkMap, or any zip of
+ * Markdown files. Each note comes in under its own path; where a note of that name is there, the new one gets a number.
+ */
+async function importZip(f: File): Promise<string | null> {
+  const { notes, assets } = notesIn(await unzip(new Uint8Array(await f.arrayBuffer())));
+  if (!notes.length) { toast(`${f.name} holds no notes.`); return null; }
+  // Pictures and files first. They are named by what is in them, so they keep their names; where one does not, the notes are pointed at its new name.
+  const TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', pdf: 'application/pdf' }, moved = new Map<string, string>();
+  for (const a of assets) { const name = a.name.split('/').pop()!, type = TYPES[name.split('.').pop()!.toLowerCase()], blob = new Blob([new Uint8Array(a.data)], { type: type ?? 'application/octet-stream' }); const src = type ? await api.upload(blob) : await api.attach(new File([blob], name)); if (src !== a.name) moved.set(a.name, src); }
+  const fix = (s: string) => { for (const [from, to] of moved) s = s.split(from).join(to); return s; };
+  let last = '';
+  for (const n of notes) last = (await api.create(n.path, { md: fix(n.md), board: n.board ? JSON.parse(fix(JSON.stringify(n.board))) as Board : newBoard(), unique: true })).path;
+  toast(`${notes.length} ${notes.length === 1 ? 'note' : 'notes'} brought in from ${f.name}.`);
+  return last;
+}
 /** Add files from OneNote, Word or other programs, one note each. */
 async function importFiles(files: File[]) {
   board.finishEditing(); await flush();
   let last = '', left: string[] = [];
   for (const f of files) {
     const name = f.name.replace(/\.[^.]+$/, '').replace(/[\\:*?"<>|#^[\]/\x00-\x1f]+/g, ' ').trim().slice(0, 100).replace(/[. ]+$/, '') || 'Imported';
+    if (/\.zip$/i.test(f.name)) { last = (await importZip(f)) ?? last; continue; }
     if (/\.(one|onepkg|onetoc2)$/i.test(f.name)) { left.push(f.name); continue; }
     if (/\.pdf$/i.test(f.name)) { await make('Imported/' + name, { unique: true }); if (mode === 'page') setMode('canvas'); await board.addFiles([f], 0, 0); await hooks.flush(); last = cur?.path ?? last; continue; }
     const md = await fileToMarkdown(f);
@@ -937,7 +956,7 @@ async function importFiles(files: File[]) {
   }
   await refresh();
   if (last && cur?.path !== last) { if (mode === 'canvas') setMode('page'); setReading(true); await openNote(last); }
-  if (left.length) await modal('Not imported', () => [h('p', {}, left.join(', ')), h('p', {}, 'InkMap reads .docx, .odt, .rtf, .mht, .html, .md, .txt and .pdf. In OneNote for Windows, choose File, Export, and save a page or section as Word (.docx) to keep the text, or as PDF to keep handwriting as it looks.')]);
+  if (left.length) await modal('Not imported', () => [h('p', {}, left.join(', ')), h('p', {}, 'InkMap reads .docx, .odt, .rtf, .mht, .html, .md, .txt and .pdf, and a .zip of notes. In OneNote for Windows, choose File, Export, and save a page or section as Word (.docx) to keep the text, or as PDF to keep handwriting as it looks.')]);
 }
 const importMenu = () => { const f = h('input', { type: 'file', multiple: true, onchange: () => run(importFiles)([...(f.files ?? [])]) }); f.click(); };
 /** The open note as sheets of QR codes, in Repo2QR's format. */
@@ -971,10 +990,7 @@ const paperRestore = run(async () => (await import('./paperui.ts')).restoreDialo
     toast(`Restored as “${cur ? cur.path : name}”`);
   },
 }));
-function download(blob: Blob, name: string) {
-  const a = h('a', { href: URL.createObjectURL(blob), download: name });
-  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-}
+function download(blob: Blob, name: string) { saveBlob(blob, name).catch(e => toast(`It could not be saved: ${(e as Error)?.message ?? e}`)); }
 async function exportCanvas(kind: 'png' | 'svg' | 'pdf', sheet?: string) {
   if (!cur) return;
   const name = baseName(cur.path), b = board.current().board;
@@ -1290,7 +1306,7 @@ const clashBtn = h('button', { type: 'button', cls: 'nav clash', onclick: () => 
 const flipTheme = () => { localStorage.setItem('inkmap.theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); rethemed(); };
 const syncSoon = run(async () => { if ((await api.status()).sync) await syncNow(hooks); else openSettings(); });
 /** What belongs to all notes together, under the name on top of the sidebar. */
-const spaceMenu = (at: HTMLElement) => menu(at, [{ label: 'Settings', icon: 'gear', run: () => openSettings() }, { label: 'All commands' + keys.hint('commands'), icon: 'command', run: () => openCommands() }, { label: 'Sync now', icon: 'sync', run: syncSoon },
+const spaceMenu = (at: HTMLElement) => menu(at, [...(__APP__ ? [{ label: 'Save all notes as a zip…', icon: 'keep', run: run(async () => { await flush(); await saveUrl('/export.zip', `inkmap-notes-${new Date().toISOString().slice(0, 10)}.zip`); }) }, { label: 'Bring in notes or files…', icon: 'import', run: importMenu }] : []), { label: 'Settings', icon: 'gear', run: () => openSettings() }, { label: 'All commands' + keys.hint('commands'), icon: 'command', run: () => openCommands() }, ...(__APP__ ? [] : [{ label: 'Sync now', icon: 'sync', run: syncSoon }]),
   { label: document.documentElement.dataset.theme === 'dark' ? 'Light colours' : 'Dark colours', icon: 'theme', run: flipTheme }]);
 const tagsHead = h('p', { cls: 'tree-head extra' }, 'Tags');
 const side = h('aside', { cls: 'side', 'aria-label': 'Sidebar' },
@@ -1300,7 +1316,7 @@ const side = h('aside', { cls: 'side', 'aria-label': 'Sidebar' },
     h('button', { type: 'button', cls: 'nav', title: 'Settings: handwriting, encryption, sync, assistant, plugins, shortcuts', onclick: () => openSettings() }, icon('gear'), 'Settings'), moreBtn),
   h('div', { cls: 'scroll' }, clashBtn, tree, tagsHead, tags, h('p', { cls: 'tree-head' }, 'Others'),
     h('button', { type: 'button', cls: 'nav', title: 'New from a template, or make one', onclick: (e: MouseEvent) => newMenu(e.currentTarget as HTMLElement) }, icon('template'), 'Templates'),
-    h('button', { type: 'button', cls: 'nav extra', title: 'Bring in files from other programs, or notes from QR pages', onclick: (e: MouseEvent) => menu(e.currentTarget as HTMLElement, [{ label: 'Word, OpenDocument, HTML, Markdown, text or PDF files…', icon: 'import', run: importMenu }, { label: 'Restore from QR pages…', icon: 'scan', run: () => paperRestore() }, { label: 'Any file as QR codes for paper…', icon: 'qr', run: paperFile }, { label: 'Any file as QR codes for a disc…', icon: 'disc', run: discFile }]) }, icon('import'), 'Import'),
+    h('button', { type: 'button', cls: 'nav extra', title: 'Bring in files from other programs, or notes from QR pages', onclick: (e: MouseEvent) => menu(e.currentTarget as HTMLElement, [{ label: 'Word, OpenDocument, HTML, Markdown, text or PDF files, or a zip of notes…', icon: 'import', run: importMenu }, { label: 'Restore from QR pages…', icon: 'scan', run: () => paperRestore() }, { label: 'Any file as QR codes for paper…', icon: 'qr', run: paperFile }, { label: 'Any file as QR codes for a disc…', icon: 'disc', run: discFile }]) }, icon('import'), 'Import'),
     h('button', { type: 'button', cls: 'nav', onclick: () => openTrash() }, icon('trash'), 'Trash')));
 function showSide(v: boolean) { if (PANE) return; document.body.classList.toggle('side-off', !v); localStorage.setItem('inkmap.side', v ? '1' : '0'); }
 

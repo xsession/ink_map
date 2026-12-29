@@ -26,6 +26,8 @@
     "@anthropic-ai/sdk": "^1.25.0",
     "@cantoo/pdf-lib": "^2.11.1",
     "@capacitor/core": "^8.7.2",
+    "@capacitor/filesystem": "^8.1.7",
+    "@capacitor/share": "^8.0.4",
     "@codemirror/autocomplete": "^6.20.4",
     "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-markdown": "^6.5.3",

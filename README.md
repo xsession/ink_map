@@ -265,7 +265,8 @@ discards. It works on pages, in cards, in the visual editor and in text fields; 
 
 ### Bring in, send out, back up
 
-Import Word, ODT, RTF, HTML, MHT, Markdown, text and PDF files. From OneNote, export pages as Word or PDF first; `.one` files
+Import Word, ODT, RTF, HTML, MHT, Markdown, text and PDF files, and a zip of notes: one exported from InkMap, a backup, or
+any zip of Markdown files. Notes keep their folders; where a note of the same name is there, the new one gets a number. From OneNote, export pages as Word or PDF first; `.one` files
 cannot be read directly. Office files can also be printed onto the canvas, which needs LibreOffice. Settings has a bookmark that
 saves web pages as notes, and a daily backup into a folder you choose. A notebook exports as a zip file.
 
@@ -396,7 +397,11 @@ inside the app instead of on a server and keeps the notes in the private storage
 - **Not in the app:** the assistant, dictation, handwriting recognition, the visual editor, encryption, sync, paired devices,
   plugins, blog, book, catalogs and the disc writer. These need InkMap on a computer, and their buttons are left out.
 - **Where the notes are:** inside the app's own storage, which other apps cannot read and which is removed when the app is
-  uninstalled. There is no export from the app yet other than the QR copies.
+  uninstalled.
+- **Out and in:** the menu at the top of the sidebar has *Save all notes as a zip…*, which opens Android's share sheet: from
+  there the zip is saved to the phone's files, sent, or put into a cloud folder. *Bring in notes or files…* takes such a zip
+  back, or one exported from InkMap on a computer. Everything else that InkMap saves (PDFs, pictures, QR sheets, attached
+  files) goes through the share sheet in the same way.
 
 How it is built: `app/build.mjs` builds the window with a service worker (`app/sw.ts`) that answers the window's requests
 through `app/router.ts`. The vault code is used as it is; `app/fs.ts`, `app/path.ts` and `app/crypto.ts` stand in for the
@@ -507,9 +512,10 @@ handwriting model are in `~/.local/share/inkmap`.
 - The Windows side of the disc writer was written without a Windows computer and has never run. Its PowerShell lines are
   tested only for what they contain. On Windows an audio CD is written track at once, which puts two seconds of silence
   before the track; whether the picture of *Disc copy as QR codes* still lands in place that way is not known.
-- The Android app was built here and its web part was tried in a desktop browser, where notes were created, changed, renamed,
-  searched, trashed, restored and kept across a reload. It has not been run on a phone yet. It is a debug build, signed with
-  a debug key: fine for your own phone, not for a store.
+- The Android app was installed on a phone (Android 7, web view of Chrome 119) and checked from inside over USB while its
+  screen was locked: notes are created, changed, searched and kept across a full restart, all notes leave as a zip, and a file
+  is written for sharing. Not checked there: anything by eye or by finger, the keyboard, the pen, the camera, and the share
+  sheet itself. It is a debug build, signed with a debug key: fine for your own phone, not for a store.
 - An image holds no file of 4 GiB or more, and no names longer than 103 letters.
 - Of Disc Image Studio the CD audio path (two and four tones, dithering) and the DVD path that its own window uses (the fast
   whole-disc writer, with even and fitted track pitch, and the read-back simulation) are carried over, and the Blu-ray path
