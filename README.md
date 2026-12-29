@@ -301,6 +301,46 @@ without a canvas comes back as Markdown, one with a canvas with its ink and card
 The sheets are in the format of [Repo2QR](https://github.com/xsession/repo2qr), packed with zlib, so Repo2QR and its Android app
 read InkMap's sheets and InkMap reads theirs. Sheets that Repo2QR packed with zpaq are saved as a `.zpaq` file to unpack with zpaq.
 
+### Disc copy as QR codes
+
+*Disc copy as QR codes…* in the note menu packs the note into QR codes that lie along a spiral on the data side of a CD, DVD or
+Blu-ray disc, from the hub outwards. The codes are repeated until the spiral is full, so a scratch does not lose one. A disc holds
+little: about 0.3, 1.3 or 3.5 kB after packing, for squares of 0.45, 0.3 or 0.2 mm. *Import → Any file as QR codes for a disc…*
+does the same for any small file.
+
+- **For a CD**, *Write the CD track…* makes a WAV file of 846 MB with a `.cue` file beside it, in about a minute. Burnt as an audio
+  CD on a CD-R, the sound is the picture: the codes show on the data side. This part is the CD path of
+  [Disc Image Studio](https://github.com/JiaFeiMiao-K-Cat/DiscImageStudio), carried over to TypeScript.
+- **For a DVD or Blu-ray**, *Save the picture* gives a PNG of 4000 points for Disc Image Studio itself, which knows those discs.
+- **Reading back:** photograph the disc from straight above and give the photograph to *Import → Restore from QR pages…*. A burnt
+  picture is faint under the shine of the disc, so InkMap compares every point with its surroundings before it looks for codes,
+  and accepts codes that show light on dark.
+
+### Disc writer
+
+*Disc writer* in the sidebar (under *More*) burns CDs, DVDs and Blu-ray discs, and works with disc images:
+
+- **Burn an image:** an `.iso` file onto an empty disc, with a check afterwards that reads the disc back and compares it.
+- **Burn files:** files and folders onto a disc that any computer reads.
+- **Audio CD:** from `.wav` files in the order of the tracks, or from a `.cue` sheet. The track of *Disc copy as QR codes* is
+  burnt here; its dialog has a button that brings it over.
+- **Disc to image:** a data disc copied into an `.iso` file. **Make an image:** an `.iso` file from files, without a disc.
+- **Look into an image:** the files in an `.iso`, without mounting it. **Erase:** a rewritable disc.
+
+It shows the drive, what it can write, and the disc in it. Before anything is written or erased it shows the exact commands
+and asks; *Only try it* runs the drive with the laser off. While a task runs there is a progress bar, a *Stop* button and
+what the programs print. The work is done by the burning programs of Linux: `wodim`, `growisofs`, `genisoimage`, `cdrdao`,
+`dvd+rw-mediainfo`, `dvd+rw-format`, `isoinfo`, `dd` and `eject`; to use a drive you have to be in the group `cdrom`.
+
+### Catalogs
+
+*Catalogs* in the sidebar keeps lists of the files on discs, sticks and folders, to search them while they are in a drawer. *New
+catalog* reads the names, sizes and dates under a folder, never what is in the files. *Search* finds files by words (all, any,
+exact phrase, begins with), kind, size and date in every catalog, shows duplicates, and compares two catalogs. *Explore* walks
+through the folders of a catalog, *Statistics* counts by kind and ending and lists the largest files. *Update* lists a device
+again. This is the core of [Katalog](https://github.com/StephaneCouturier/Katalog), carried over to TypeScript; the catalog files
+are Katalog's own `.idx` files, so a collection folder of Katalog can be opened as it is.
+
 ### Blog
 
 *Blog* in the sidebar is for the posts of a website kept as Markdown files, such as an Astro, Hugo, Jekyll or Eleventy site. Choose
@@ -411,6 +451,18 @@ handwriting model are in `~/.local/share/inkmap`.
 - A frame in the page is a picture of the canvas, drawn simply: cards as their text, without tables or formulas laid out.
 - Dense QR sheets need a sharp print and scan; the camera reads the large codes more easily. Reading a sheet from a PDF takes about ten seconds.
 - Books that import packages from Typst Universe have not been tried; the compiler would have to fetch them from the internet.
+- QR codes on a disc have not been burnt and photographed yet. What is tested: the codes are read back from the finished track
+  as the player's delay would lay it out, and from a made-up photograph that is faint, turned and shiny. Whether the squares of
+  0.2 mm come out on a real disc, and how a real photograph reads, is not known. The CD track was not compared byte for byte with
+  Disc Image Studio's own, since .NET is not installed here.
+- The disc writer has not written a disc yet: the computer it was built on has a drive that only reads. Tested are the commands
+  it builds, how it reads the programs' answers, making an image and looking into it, and that nothing is written without a
+  drive that can write and a clear yes. It works on Linux only, cannot mount an image as a drive, and does not copy audio CDs
+  or protected films.
+- Of Disc Image Studio only the CD audio path with two tones and an even track pitch is carried over: no DVD, no Blu-ray, no
+  burning, no calibration from photographs, no dithering or colour.
+- Of Katalog the catalogs, search, duplicates, differences, exploring and statistics are carried over: no storage devices with
+  their free space, no tags, no saved searches, no media metadata.
 - The blog and the book are written on the computer where InkMap runs, not from a paired phone. The first compile of a long book
   takes some seconds, during which InkMap answers nothing else.
 - No layers. Recordings are not turned into text. Obsidian plugins do not work.
@@ -441,6 +493,12 @@ Built without the submodule, it contains neither.
 
 QR codes are read with [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) (MIT; ZXing-C++ is Apache-2.0) and drawn with uqr (MIT). Books are compiled with
 [typst.ts](https://github.com/Myriad-Dreamin/typst.ts) (Apache-2.0), which contains Typst (Apache-2.0).
+
+Three files are ports of programs under the GNU General Public License and keep it: `src/cdimage.ts` from Disc Image Studio
+(GPL-3.0-or-later, with a delay table from CDImage by arduinocelentano), and `src/katalog.ts` and `server/katalog.ts` from Katalog
+(GPL-2.0-or-later). InkMap as a whole, which contains them, may therefore only be passed on under the terms of the GPL, version 3;
+its text is in `LICENSES/GPL-3.0.txt`. The other files stay under MIT, and InkMap without these three files and the views that
+use them is under MIT alone.
 
 The icons are from [Lucide](https://lucide.dev) (ISC licence); `scripts/icons.mjs` copies the ones InkMap uses into `src/icons.ts`.
 The font is [Inter](https://rsms.me/inter/) (SIL Open Font Licence). The layout follows AFFiNE; none of its code or pictures is used.

@@ -14,6 +14,9 @@ import { proofread } from './proof.ts';
 import { Backups, zip } from './backup.ts';
 import { Blog } from './blog.ts';
 import { Book } from './book.ts';
+import { DiscWriter } from './disc.ts';
+import { Katalog } from './katalog.ts';
+import { Burner } from './burn.ts';
 import { Idle } from './idle.ts';
 import { Lan } from './lan.ts';
 import { officeReady, officeToPdf } from './office.ts';
@@ -36,6 +39,9 @@ const place = startFolder(opt.vault), ai = new Ai(), plugins = new Plugins(), sp
 await speech.load();
 const blog = new Blog(); await blog.load();
 const book = new Book(); await book.load();
+const disc = new DiscWriter();
+const katalog = new Katalog(); await katalog.load();
+const burner = new Burner();
 // A chosen folder may be on a disk that is not connected. An empty one made in its place would look like lost notes.
 if (place.from === 'saved') { if (!(await fs.stat(place.root).catch(() => null))?.isDirectory()) { console.error(`The notes folder ${place.root} is not there. Connect its disk, or start InkMap with --vault and another folder.`); process.exit(1); } }
 else await fs.mkdir(place.root, { recursive: true });
@@ -110,6 +116,7 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
   // Asking whether the vault is open must not keep it open, nor must work done while nobody is there.
   if (route !== 'GET /api/status' && !req.headers['x-inkmap-background']) idle.touch();
   if (route === 'POST /api/pdftext') { await vault.addPdfText(q('src'), (await body(req)).toString('utf8')); return {}; }
+  if (route === 'POST /api/disc/track') { here(); return disc.begin(await body(req), q('dir'), q('name'), q('grade')); }
   if (route === 'POST /api/blog/picture') { here(); return blog.addPicture(q('name'), await body(req)); }
   if (route === 'POST /api/asset') return { src: await vault.addAsset(req.headers['content-type'] ?? '', await body(req), q('name')) };
   if (route === 'POST /api/sound') { await vault.addSound(q('id'), Number(q('n')), await body(req), { path: q('path'), at: Number(q('at')), type: req.headers['content-type'] ?? '' }); return {}; }
@@ -202,6 +209,22 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
     case 'PUT /api/lan': here(); await lan.set(b.on === true); return lan.state();
     case 'POST /api/lan/code': here(); return lan.newCode();
     case 'POST /api/lan/remove': here(); await lan.remove(String(b.id)); return lan.state();
+    case 'GET /api/burn': here(); return burner.state();
+    case 'GET /api/burn/media': here(); return burner.media(q('dev'));
+    case 'POST /api/burn/look': here(); return burner.look(b.image);
+    case 'POST /api/burn/preview': here(); return burner.preview(b);
+    case 'POST /api/burn/start': here(); return burner.start(b);
+    case 'DELETE /api/burn': here(); return burner.cancel();
+    case 'GET /api/katalog': here(); return katalog.state();
+    case 'PUT /api/katalog': here(); return katalog.choose(b.dir);
+    case 'POST /api/katalog/scan': here(); return b.again === true && !b.source ? katalog.update(b.name) : katalog.scan(b, b.again === true);
+    case 'POST /api/katalog/remove': here(); return katalog.remove(b.name);
+    case 'POST /api/katalog/search': here(); return katalog.search(b.criteria ?? {}, b.catalogs);
+    case 'POST /api/katalog/differences': here(); return katalog.differences(b.a, b.b, b.by ?? {});
+    case 'POST /api/katalog/explore': here(); return katalog.explore(b.name, b.folder);
+    case 'POST /api/katalog/statistics': here(); return katalog.statistics(b.name);
+    case 'GET /api/disc/track': here(); return disc.state;
+    case 'DELETE /api/disc/track': here(); return disc.cancel();
     case 'GET /api/book': here(); return book.state();
     case 'PUT /api/book': here(); return book.choose(b.dir, b.main);
     case 'GET /api/book/file': here(); return book.read(q('path'));

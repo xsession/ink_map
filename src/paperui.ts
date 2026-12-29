@@ -1,9 +1,11 @@
 /** QR pages for paper: the sheets as a PDF, and reading them back from scans, a PDF or the camera. */
 import { encode } from 'uqr';
 import wasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
+import { api } from './api.ts';
+import { DISCS, draw, GRADES, plan, readDisc, room, toRGBA, type DiscKind, type DiscPlan, type Grade, type Picture } from './disc.ts';
 import { h } from './dom.ts';
 import { DENSE, LARGE, pack, Pieces, ranges, restored, ZpaqError, type Restored } from './paper.ts';
-import { modal } from './settings.ts';
+import { browse, modal } from './settings.ts';
 
 type Bytes = Uint8Array<ArrayBuffer>;
 const MM = 72 / 25.4, A4 = [595.28, 841.89] as const;
@@ -66,7 +68,8 @@ let reader: Promise<typeof import('zxing-wasm/reader')> | undefined;
 /** The reader's program is served by InkMap itself, never fetched from elsewhere. */
 const zxing = () => (reader ??= import('zxing-wasm/reader').then(m => { m.prepareZXingModule({ overrides: { locateFile: () => wasmUrl } }); return m; }));
 async function codesIn(image: Blob | ImageData): Promise<string[]> {
-  const found = await (await zxing()).readBarcodes(image, { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 64 });
+  // A picture burnt into a disc may show its codes light on dark.
+  const found = await (await zxing()).readBarcodes(image, { formats: ['QRCode'], tryHarder: true, tryInvert: true, maxNumberOfSymbols: 96 });
   return found.map(f => f.text);
 }
 /** Every page of a PDF as a picture, sharp enough for dense codes. */
@@ -113,7 +116,11 @@ export function restoreDialog(k: RestoreHooks): Promise<void> {
         try {
           if (/\.pdf$/i.test(f.name) || f.type === 'application/pdf') { let n = 0; for await (const img of pdfPages(f)) { status.textContent = `Reading ${f.name}, page ${++n}…`; take(await codesIn(img)); } }
           else if (/\.txt$/i.test(f.name)) take((await f.text()).split(/\s+/));
-          else take(await codesIn(f));
+          else {
+            take(await codesIn(f));
+            // A photograph of a disc is faint under its shine: look again with the codes made plain.
+            if (!pieces.done) { status.textContent = `Looking closer at ${f.name}…`; const p = await pictureOf(f); if (p) await readDisc(p, q => codesIn(new ImageData(q.data as Uint8ClampedArray<ArrayBuffer>, q.width, q.height)), found => { take([...found]); return pieces.done; }); }
+          }
         } catch (e) { error.textContent = `${f.name}: ${e instanceof Error ? e.message : String(e)}`; }
       }
       take([]);
@@ -144,8 +151,74 @@ export function restoreDialog(k: RestoreHooks): Promise<void> {
       }
     };
     const input = h('input', { type: 'file', multiple: true, accept: 'application/pdf,image/*,.txt', hidden: true, onchange: () => { void fromFiles([...(input.files ?? [])]); input.value = ''; } });
-    return [h('p', {}, 'Read sheets made with “Paper copy as QR codes” or with Repo2QR. Add scans, photographs or the PDF, in any order and as many times as needed, or hold the sheets up to the camera.'),
+    return [h('p', {}, 'Read sheets made with “Paper copy as QR codes” or with Repo2QR, or a disc made with “Disc copy as QR codes”. Add scans, photographs or the PDF, in any order and as many times as needed, or hold them up to the camera. Photograph a disc from straight above, in even light, and add more photographs taken in other light if codes are missing.'),
       h('div', { cls: 'row-left' }, h('button', { type: 'button', cls: 'txt', onclick: () => input.click() }, 'Choose scans, pictures or a PDF…'), h('button', { type: 'button', cls: 'txt', onclick: () => void camera() }, 'Use the camera'), input),
       video, bar, status, error, h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Cancel'), finish)];
   }).finally(() => stop());
+}
+
+/** A photograph as its points, made smaller if it is very large. */
+async function pictureOf(f: Blob): Promise<Picture | null> {
+  try {
+    const im = await createImageBitmap(f), k = Math.min(1, 3200 / Math.max(im.width, im.height)), w = Math.round(im.width * k), hh = Math.round(im.height * k);
+    const c = h('canvas', { width: w, height: hh }), ctx = c.getContext('2d', { willReadFrequently: true })!;
+    ctx.drawImage(im, 0, 0, w, hh); im.close();
+    return ctx.getImageData(0, 0, w, hh);
+  } catch { return null; }
+}
+const kB = (n: number) => (n < 1000 ? `${n} bytes` : `${(n / 1000).toFixed(1)} kB`);
+/**
+ * QR codes for the data side of a disc: choose the disc and the size of the codes, see them on the disc, then save
+ * the picture, or for a CD have InkMap write the audio track that shows it. `near` tells whether InkMap runs here.
+ */
+export function discDialog(name: string, data: Bytes, save: (file: Blob, name: string) => void, near: boolean, note = '', burn?: (cue: string) => void): Promise<void> {
+  let watch = 0;
+  return modal('Disc copy as QR codes', close => {
+    let kind: DiscKind = 'cd', grade: Grade = 'medium', now: DiscPlan | null = null, run = 0;
+    const view = h('canvas', { cls: 'disc-view', width: 520, height: 520, role: 'img', 'aria-label': 'The codes on the disc' }), status = h('p', { cls: 'muted' }), error = h('p', { cls: 'error' }), progress = h('progress', { max: 1, value: 0, hidden: true });
+    const savePic = h('button', { type: 'button', disabled: true }, 'Save the picture'), make = h('button', { type: 'button', cls: 'primary', disabled: true }, 'Write the CD track…'), stop = h('button', { type: 'button', hidden: true, onclick: () => void api.discStop() }, 'Stop');
+    const stem = name.replace(/\.[^.]+$/, '');
+    const show = async () => {
+      const id = ++run; error.textContent = ''; savePic.disabled = make.disabled = true;
+      const p = await plan(data, kind, grade); if (id !== run) return;
+      now = p?.fits ? p : null;
+      const g = view.getContext('2d')!, c = 260, mm = 520 / 124;
+      g.clearRect(0, 0, 520, 520);
+      if (p) { const pic = new ImageData(toRGBA(draw(p, 496)), 496, 496), tmp = h('canvas', { width: 496, height: 496 }); tmp.getContext('2d')!.putImageData(pic, 0, 0); g.save(); g.beginPath(); g.arc(c, c, 60 * mm, 0, 7); g.clip(); g.fillStyle = '#d9dde3'; g.fillRect(0, 0, 520, 520); g.globalCompositeOperation = 'multiply'; g.drawImage(tmp, c - 60 * mm, c - 60 * mm, 120 * mm, 120 * mm); g.restore(); }
+      // The hub and the edges of the ring that can be burnt.
+      g.strokeStyle = '#8a8f98'; g.lineWidth = 1; for (const r of [60, DISCS[kind].outer, DISCS[kind].inner]) { g.beginPath(); g.arc(c, c, r * mm, 0, 7); g.stroke(); }
+      g.save(); g.globalCompositeOperation = 'destination-out'; g.beginPath(); g.arc(c, c, 7.5 * mm, 0, 7); g.fill(); g.restore();
+      status.textContent = !p ? 'These codes are too large for the disc.' : p.fits ? `${p.codes.length} ${p.codes.length === 1 ? 'code' : 'codes'} of ${p.size.toFixed(1)} mm, repeated over ${p.slots.length} places along the spiral, so each is there ${Math.floor(p.slots.length / p.codes.length)} times or more.`
+        : `This needs ${p.codes.length} codes and the ${DISCS[kind].name} has ${p.slots.length} places at this size (about ${kB(room(kind, grade))} after packing). Choose smaller codes, or store less.`;
+      savePic.disabled = !now; make.disabled = !now || kind !== 'cd' || !near;
+      make.title = kind !== 'cd' ? 'InkMap writes the track for a CD. For a DVD or Blu-ray, save the picture and open it in Disc Image Studio.' : !near ? 'The track is written on the computer where InkMap runs.' : '';
+    };
+    const pick = <T extends string>(group: string, all: [T, string, string][], get: () => T, set: (v: T) => void) => h('div', { cls: 'paper-sizes' }, ...all.map(([v, label, hint]) => h('label', { cls: 'paper-size' }, h('input', { type: 'radio', name: group, checked: v === get(), onchange: () => { set(v); void show(); } }), h('span', {}, h('b', {}, label), h('small', { cls: 'muted' }, hint)))));
+    savePic.onclick = () => {
+      if (!now) return;
+      const px = 4000, c = h('canvas', { width: px, height: px }); c.getContext('2d')!.putImageData(new ImageData(toRGBA(draw(now, px)), px, px), 0, 0);
+      c.toBlob(b => { if (b) save(b, `${stem} disc ${DISCS[kind].name}.png`); }, 'image/png');
+    };
+    const follow = () => { watch = window.setInterval(async () => {
+      const j = await api.discJob().catch(() => null); if (!j) return;
+      progress.hidden = false; progress.max = j.of || 1; progress.value = j.done;
+      if (j.state === 'working') { status.textContent = `Writing the track: ${Math.round(100 * j.done / (j.of || 1))} %`; return; }
+      clearInterval(watch); stop.hidden = true; make.disabled = savePic.disabled = false;
+      if (j.state === 'done') { status.textContent = `Written: ${j.wav} and its .cue file. Burn the .cue as an audio CD, at a low speed, on a CD-R; the codes show on the data side.`; if (j.cue && burn) { const cue = j.cue; status.append(' ', h('button', { type: 'button', cls: 'txt', onclick: () => { close(); burn(cue); } }, 'Open it in the disc writer')); } }
+      else { progress.hidden = true; error.textContent = j.error ?? 'The track could not be written.'; }
+    }, 700); };
+    make.onclick = async () => {
+      const dir = await browse({ title: 'Folder for the CD track', start: localStorage.getItem('inkmap.disc.dir') ?? '', about: 'The track of a whole CD is a WAV file of 846 MB, with a small .cue file beside it.' });
+      if (dir === null) return;
+      localStorage.setItem('inkmap.disc.dir', dir); error.textContent = '';
+      try { await api.discBegin(new Blob([data]), dir, stem, grade); make.disabled = savePic.disabled = true; stop.hidden = false; follow(); } catch (e) { error.textContent = (e as Error).message; }
+    };
+    void show();
+    void api.discJob().then(j => { if (j.state === 'working') { make.disabled = true; stop.hidden = false; follow(); } }, () => {});
+    return [h('p', {}, h('b', {}, name), ' is packed into QR codes that lie along a spiral on the data side of a disc. Burnt as a picture, they can be photographed and read back with “Restore from QR pages”.'), note && h('p', { cls: 'muted' }, note),
+      h('div', { cls: 'disc-pick' }, view, h('div', {},
+        pick<DiscKind>('disc-kind', (Object.keys(DISCS) as DiscKind[]).map(k => [k, DISCS[k].name, `${DISCS[k].inner}–${DISCS[k].outer} mm from the middle`]), () => kind, v => { kind = v; }),
+        pick<Grade>('disc-grade', (Object.keys(GRADES) as Grade[]).map(k => [k, GRADES[k].name, `Squares of ${GRADES[k].dot} mm; holds about ${kB(room(kind, k))} after packing`]), () => grade, v => { grade = v; }))),
+      status, progress, error, h('div', { cls: 'row' }, h('button', { type: 'button', onclick: close }, 'Close'), stop, savePic, make)];
+  }, true).finally(() => clearInterval(watch));
 }

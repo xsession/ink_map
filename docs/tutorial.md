@@ -201,6 +201,9 @@ Worth a look at first:
 ## 14. Paper, blog and book
 
 - **On paper:** note menu → *Paper copy as QR codes…* gives a PDF to print. *Import → Restore from QR pages…* reads it back.
+- **On a disc:** note menu → *Disc copy as QR codes…* shows the codes on a CD; *Write the CD track…* makes the files to burn.
+- **Burning:** *Disc writer* in the sidebar (under *More*): choose a task on the left, the files with *Browse…*, then the button. It shows what it will run and asks first.
+- **Catalogs:** *Catalogs* in the sidebar (under *More*), *New catalog*, choose a disc or folder. Search works while it is away.
 - **Blog:** *Blog* in the sidebar, *Browse…* to the folder of your site, then write. *Commit…* and *Publish…* hand it to Git.
 - **Book:** *Book* in the sidebar, *Browse…* to the folder with `main.typ`. Write on the left, the pages follow on the right.
 

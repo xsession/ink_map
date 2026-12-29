@@ -1,4 +1,6 @@
-import type { AiShown, Board, Change, Clash, Hit, Index, LanState, MapLayout, Marked, ModelRow, NoteData, PluginInfo, Replace, Rev, Settle, Shelf, Skill, SpeechState, Status, SyncResult, Talk, Task, Trashed, Unfinished, Version, FolderList, BlogState, BookState, BookResult } from './types.ts';
+import type { AiShown, Board, Change, Clash, Hit, Index, LanState, MapLayout, Marked, ModelRow, NoteData, PluginInfo, Replace, Rev, Settle, Shelf, Skill, SpeechState, Status, SyncResult, Talk, Task, Trashed, Unfinished, Version, FolderList, BlogState, BookState, BookResult, DiscJob, KatalogState, BurnJob, BurnState } from './types.ts';
+import type { Media } from './burnplan.ts';
+import type { Criteria, Found, Level, Stats } from './katalog.ts';
 
 export class ApiError extends Error { status: number; constructor(status: number, m: string) { super(m); this.status = status; } }
 
@@ -7,7 +9,7 @@ export const presence = { away: () => false };
 /** The notes folder this window shows; see `seat` in types.ts. */
 let seat = '';
 /** Work that may rightly take minutes: whole vaults, large files, models. All else must answer within a minute. */
-const LONG = /^\/api\/(sync|encrypt|decrypt|password|recover|unlock|model|speech|asset|upload|attach|sound|print|office-html|backup|replace|import|restore|revert|empty-trash|folder|ai|assistant|plugin|lan|book|blog\/push)\b/;
+const LONG = /^\/api\/(sync|encrypt|decrypt|password|recover|unlock|model|speech|asset|upload|attach|sound|print|office-html|backup|replace|import|restore|revert|empty-trash|folder|ai|assistant|plugin|lan|book|blog\/push|disc|katalog|burn)\b/;
 async function call<T>(method: string, url: string, body?: unknown, keepalive = false, signal?: AbortSignal): Promise<T> {
   const raw = body instanceof Blob;
   // Without an end, a request that hangs would hold up everything that waits for it, such as leaving a note.
@@ -42,6 +44,23 @@ export const api = {
   restore: (t: Trashed) => call<{ path: string }>('POST', '/api/restore', t),
   emptyTrash: () => call<{ count: number }>('POST', '/api/empty-trash', {}),
   status: async () => { const s = await call<Status>('GET', '/api/status'); seat ||= s.seat; if (seat !== s.seat) throw new ApiError(409, 'InkMap has another notes folder open now. Reload this window.'); return s; },
+  burn: () => call<BurnState>('GET', '/api/burn'),
+  burnMedia: (dev: string) => call<Media>('GET', `/api/burn/media?dev=${q(dev)}`),
+  burnLook: (image: string) => call<{ files: string[]; more: boolean; label: string }>('POST', '/api/burn/look', { image }),
+  burnPreview: (r: object) => call<{ title: string; commands: string[]; writes: boolean }>('POST', '/api/burn/preview', r),
+  burnStart: (r: object) => call<BurnJob>('POST', '/api/burn/start', r),
+  burnStop: () => call<BurnJob>('DELETE', '/api/burn', {}),
+  katalog: () => call<KatalogState>('GET', '/api/katalog'),
+  katalogDir: (dir: string) => call<KatalogState>('PUT', '/api/katalog', { dir }),
+  katalogScan: (o: { name: string; source?: string; includeHidden?: boolean; includeSymblinks?: boolean; fileType?: string; storage?: string; again?: boolean }) => call<KatalogState>('POST', '/api/katalog/scan', o),
+  katalogRemove: (name: string) => call<KatalogState>('POST', '/api/katalog/remove', { name }),
+  katalogSearch: (criteria: Criteria, catalogs: string[]) => call<{ rows: Found[]; total: number; size: number }>('POST', '/api/katalog/search', { criteria, catalogs }),
+  katalogDifferences: (a: string, b: string, by: { name?: boolean; size?: boolean; date?: boolean }) => call<{ rows: Found[]; total: number }>('POST', '/api/katalog/differences', { a, b, by }),
+  katalogExplore: (name: string, folder: string) => call<Level & { root: string }>('POST', '/api/katalog/explore', { name, folder }),
+  katalogStatistics: (name: string) => call<Stats>('POST', '/api/katalog/statistics', { name }),
+  discBegin: (data: Blob, dir: string, name: string, grade: string) => call<DiscJob>('POST', `/api/disc/track?dir=${q(dir)}&name=${q(name)}&grade=${q(grade)}`, data),
+  discJob: () => call<DiscJob>('GET', '/api/disc/track'),
+  discStop: () => call<DiscJob>('DELETE', '/api/disc/track', {}),
   book: () => call<BookState>('GET', '/api/book'),
   bookChoose: (o: { dir?: string; main?: string }) => call<BookState>('PUT', '/api/book', o),
   bookFile: (path: string) => call<{ text: string; mtime: number }>('GET', `/api/book/file?path=${q(path)}`),

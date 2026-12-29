@@ -15,7 +15,7 @@ const ICONS = {
   filter: 'list-filter', both: 'columns-2', pick: 'chevrons-up-down', import: 'import', minus: 'minus', bell: 'bell', warn: 'triangle-alert', check: 'check',
   // notes and what is in them
   note: 'file', doc: 'file-text', template: 'layout-template', copy: 'copy', clip: 'paperclip', star: 'star', pin: 'pin', tag: 'tag', props: 'sliders-horizontal', views: 'table-properties', table: 'table', list: 'list',
-  number: 'hash', qr: 'qr-code', blog: 'newspaper', book: 'book-open-text', scan: 'scan-line', replace: 'replace', spell: 'spell-check', mind: 'network', states: 'workflow', plugin: 'puzzle',
+  number: 'hash', qr: 'qr-code', disc: 'disc-3', catalog: 'hard-drive', blog: 'newspaper', book: 'book-open-text', scan: 'scan-line', replace: 'replace', spell: 'spell-check', mind: 'network', states: 'workflow', plugin: 'puzzle',
   // writing
   bold: 'bold', italic: 'italic', underline: 'underline', strike: 'strikethrough', code: 'code', codeblock: 'square-code', numbered: 'list-ordered', quote: 'text-quote', rule: 'minus', h1: 'heading-1', h2: 'heading-2',
   notelink: 'brackets', weblink: 'globe',

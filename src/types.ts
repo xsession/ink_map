@@ -164,3 +164,13 @@ export interface BookState { dir: string; main: string; title: string; files: { 
   able: boolean }
 export interface BookProblem { file: string; line: number; col: number; message: string; /** False for a warning. */ error: boolean }
 export interface BookResult { ok: boolean; pages: number; ms: number; problems: BookProblem[]; /** When the PDF was made; 0 if there is none from this compile. */ made: number }
+
+/** Writing the audio track of a CD that shows QR codes. `done` and `of` count sectors. */
+export interface DiscJob { state: 'idle' | 'working' | 'done' | 'failed'; done: number; of: number; wav?: string; cue?: string; codes?: number; places?: number; error?: string }
+
+/** The collection of catalogs of files; see src/katalog.ts. `updated` is when a catalog file was last written. */
+export interface KatalogState { dir: string; catalogs: (import('./katalog.ts').CatalogMeta & { updated: number })[] }
+
+/** A task of the disc writer. `at` and `of` count its steps; `progress` is how far the running step is, from 0 to 1, or null where it does not tell. */
+export interface BurnJob { state: 'idle' | 'working' | 'done' | 'failed'; title: string; step: string; at: number; of: number; progress: number | null; log: string[]; error?: string }
+export interface BurnState { /** Burning is built for Linux. */ able: boolean; tools: Record<string, boolean>; drives: import('./burnplan.ts').Drive[]; job: BurnJob }
