@@ -16,6 +16,7 @@ import { Blog } from './blog.ts';
 import { Book } from './book.ts';
 import { DiscWriter } from './disc.ts';
 import { repoLook, repoZip } from './qrrepo.ts';
+import { foldersState, loadFolders, setWork } from './folders.ts';
 import { Katalog } from './katalog.ts';
 import { Burner } from './burn.ts';
 import { Idle } from './idle.ts';
@@ -52,6 +53,7 @@ async function enter(root: string) {
   await sync.load(); await idle.load(); await backups.load();
   return { vault, sync, assistant, idle, backups, seat: createHash('sha256').update(root).digest('hex').slice(0, 16) };
 }
+await loadFolders();
 let { vault, sync, assistant, idle, backups, seat } = await enter(place.root);
 if (!opt['no-examples'] && place.from !== 'saved' && (await vault.state()) === 'plain') await seed(vault);
 let moving = false;
@@ -216,6 +218,7 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
     case 'GET /api/burn/media': local(); return burner.media(q('dev'));
     case 'POST /api/disc/room': local(); return disc.room(b.kind, b.items, b.next);
     case 'POST /api/qr/repo': local(); return repoLook(b.dir, b);
+    case 'POST /api/folders': if (!near) throw new VaultError(403, 'Folders are chosen on the computer where InkMap runs'); return setWork(b.work);
     case 'POST /api/burn/look': local(); return burner.look(b.image);
     case 'POST /api/burn/preview': local(); return burner.preview(b);
     case 'POST /api/burn/start': local(); return burner.start(b);
@@ -249,6 +252,7 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
     case 'POST /api/blog/push': local(); return blog.push();
     case 'GET /api/folders': local(); return listFolder(q('path'), q('files') === '1');
     case 'PUT /api/folder': here(); await moveTo(b.path, b.make === true); return {};
+    case 'GET /api/folders': local(); return foldersState();
     case 'GET /api/status': return { tools: near || lan.tools, near, vault: vault.root, seat, folder: { git: near ? await gitOf(vault.root) : null, recent: near ? recentFolders(vault.root) : [], given: place.from === 'given' }, state: await vault.state(), model: await modelReady(), office: await officeReady(), backup: backups.state, sync: sync.state(), recovery: !!(await vault.keyFile())?.recovery, autoLock: idle.minutes };
     case 'POST /api/unlock': await vault.unlock(String(b.password)); return {};
     case 'POST /api/lock': vault.forget(); await assistant.clear(); return {};

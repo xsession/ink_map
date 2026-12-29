@@ -293,7 +293,8 @@ export function discDialog(name: string, data: Bytes, save: (file: Blob, name: s
       else { progress.hidden = true; error.textContent = j.error ?? 'The track could not be written.'; }
     }, 700); };
     make.onclick = async () => {
-      const dir = await browse({ title: kind === 'dvd' ? 'Folder for the DVD image' : kind === 'bd' ? 'Folder for the Blu-ray image' : 'Folder for the CD track', start: localStorage.getItem('inkmap.disc.dir') ?? '', about: kind === 'dvd' ? 'The image of a whole DVD is a file of 4.7 GB and takes some minutes to write.' : kind === 'bd' ? 'The image of a whole Blu-ray disc is a file of 25 GB and takes about twenty minutes to write. Make sure the folder has that much room.' : 'The track of a whole CD is a WAV file of 846 MB, with a small .cue file beside it.' });
+      // Without a folder used before, the one set for disc images in Settings is offered.
+      const dir = await browse({ title: kind === 'dvd' ? 'Folder for the DVD image' : kind === 'bd' ? 'Folder for the Blu-ray image' : 'Folder for the CD track', start: localStorage.getItem('inkmap.disc.dir') ?? (await api.workFolder().then(w => w.work, () => '')), about: kind === 'dvd' ? 'The image of a whole DVD is a file of 4.7 GB and takes some minutes to write.' : kind === 'bd' ? 'The image of a whole Blu-ray disc is a file of 25 GB and takes about twenty minutes to write. Make sure the folder has that much room.' : 'The track of a whole CD is a WAV file of 846 MB, with a small .cue file beside it.' });
       if (dir === null) return;
       localStorage.setItem('inkmap.disc.dir', dir); error.textContent = '';
       try { await api.discBegin(new Blob([data]), dir, stem, grade, kind, items, { rest: onto?.next, codes, ecc }); make.disabled = savePic.disabled = true; stop.hidden = false; follow(); } catch (e) { error.textContent = (e as Error).message; }

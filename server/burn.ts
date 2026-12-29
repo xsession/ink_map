@@ -13,7 +13,7 @@ import path from 'node:path';
 import { canWrite, explain, noMedia, parseCdInfo, parseDrives, parseMediaInfo, parseWindowsDrives, parseWindowsMedia, progress, PS_DRIVES, psMedia, shown, steps, writes, type Drive, type Graft, type Media, type Os, type Step, type Task } from '../src/burnplan.ts';
 import { imageSize, readImage, writeImage, type Source } from '../src/iso.ts';
 import type { BurnJob, BurnState } from '../src/types.ts';
-import { dataDir } from './sync.ts';
+import { need, workDir } from './folders.ts';
 import { VaultError } from './vault.ts';
 
 const LINUX = ['wodim', 'growisofs', 'cdrdao', 'dvd+rw-mediainfo', 'dvd+rw-format', 'eject'] as const;
@@ -96,7 +96,7 @@ export class Burner {
     }
     return out;
   }
-  private async temp(name: string): Promise<string> { const dir = path.join(dataDir(), 'burn'); await fs.mkdir(dir, { recursive: true }); return path.join(dir, name); }
+  private async temp(name: string): Promise<string> { const dir = workDir(); await fs.mkdir(dir, { recursive: true }); return path.join(dir, name); }
   /** Check a task and make it safe: every path whole, the drive one of this computer's, nothing overwritten. */
   private async checked(t: Loose | undefined): Promise<Checked> {
     if (!t || typeof t !== 'object') throw new VaultError(400, 'No task was given');
@@ -131,6 +131,7 @@ export class Burner {
     if (t.do === 'files') {
       // Files go on a disc by way of an image, which is made first and taken away afterwards.
       const items = await this.items(t.items), sources = await gather(items), image = await this.temp(`files-${Date.now()}.iso`), size = sized(sources);
+      await need(path.dirname(image), size, 'The image of these files');
       return { plan: [...plan({ do: 'make', out: image, items, label: name }), ...plan({ do: 'image', dev: d.dev, image, family, speed, simulate, open })], title: 'Writing files to the disc', temp: [image], image, dev: d.dev, sources, label: name, size };
     }
     throw new VaultError(400, 'Unknown task');

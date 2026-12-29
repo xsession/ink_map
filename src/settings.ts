@@ -166,7 +166,7 @@ export async function syncNow(k: Pick<SettingsHooks, 'flush' | 'changed'>): Prom
 const GROUPS: { name: string; has: Record<string, string> }[] = [
   { name: 'Look', has: { 'look-set': 'colour color dark mode night zoom bigger smaller typeface margin column compact', 'date-set': 'calendar format clock hour first day monday', 'focus-set': 'sidebar adhd distraction calm' } },
   { name: 'Writing', has: { 'spell-set': 'spelling grammar dictionary proofread language autocorrect', 'dictation-set': 'speech voice microphone talk recognition parakeet', 'handwriting-set': 'ocr recognition ink pen', 'markers-set': 'emoji icon tag', 'shortcuts-set': 'keyboard hotkey key binding' } },
-  { name: 'Notes', has: { 'folder-set': 'vault git repository location path directory storage', 'backup-set': 'zip export restore copy', 'sync-set': 'webdav nextcloud cloud', 'encryption-set': 'password lock security recovery key privacy' } },
+  { name: 'Notes', has: { 'folder-set': 'vault git repository location path directory storage', 'backup-set': 'zip export restore copy', 'folders-set': 'path directory disk space room disc image iso temporary work folder storage full', 'sync-set': 'webdav nextcloud cloud', 'encryption-set': 'password lock security recovery key privacy' } },
   { name: 'Devices', has: { 'lan-set': 'phone tablet network pair qr code wifi mobile', 'prefs-set': 'export import transfer move preferences json', 'reminders-set': 'notification alert due', 'clip-set': 'browser bookmark web page save' } },
   { name: 'QR copies', has: { 'qr-set': 'qr code repo2qr paper print sheet error correction chunk size square module disc', 'qr-note-set': 'page canvas ink properties front matter paper disc copy', 'qr-repo-set': 'repo2qr repository git folder archive zip bundle history files' } },
   { name: 'Visual editor', has: { 'visual-set': 'wysiwyg rich text markdown word processor vscode-markdown-wysiwyg', 'visual-write-set': 'wysiwyg markdown italic bullet list table autoformat paste office word tags links colour' } },
@@ -232,7 +232,8 @@ export async function settings(k: SettingsHooks, at = '') {
       h('section', { cls: 'markers-set' }, h('h3', {}, 'Markers'), ...markers()),
       h('section', { cls: 'clip-set' }, h('h3', {}, 'Web clipper'), ...clipper()),
       h('section', { cls: 'prefs-set' }, h('h3', {}, 'Settings as a file'), ...prefs()),
-      h('section', { cls: 'backup-set' }, h('h3', {}, 'Backups'), ...backups()));
+      h('section', { cls: 'backup-set' }, h('h3', {}, 'Backups'), ...backups()),
+      h('section', { cls: 'folders-set' }, h('h3', {}, 'Folders for large files'), ...folders()));
     sort();
   };
   const pickFolder = () => modal('Choose a notes folder', close => {
@@ -379,6 +380,17 @@ export async function settings(k: SettingsHooks, at = '') {
     return [h('p', { cls: b.error ? 'error' : 'muted' }, b.error ?? (b.last ? `Last copy: ${b.last}` : 'A backup is a zip file with the whole vault. Unpack it to get everything back. An encrypted vault stays encrypted in it.')),
       h('button', { type: 'button', cls: 'txt', onclick: async () => { await k.flush(); h('a', { href: '/export.zip', download: 'inkmap-backup.zip' }).click(); } }, 'Download a backup now'),
       form('Save', [withBrowse(dir, { title: 'Folder for the daily copies' }, s.near), keep.el], async () => { await k.flush(); try { await api.backup(dir.input.value, Number(keep.input.value)); } finally { await redraw(); } })];
+  };
+  // The folders InkMap writes large things into. Each can be put on a disk that has the room.
+  let work: { work: string; own: boolean; free: number } | null = s.near ? await api.workFolder().catch(() => null) : null;
+  const gb = (n: number) => (n < 0 ? 'an unknown amount' : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
+  const folders = (): Child[] => {
+    if (!s.near || !work) return [h('p', { cls: 'muted' }, 'Folders are chosen on the computer where InkMap runs.')];
+    const dir = field('Folder for disc images and the files of a burn', 'text', { value: work.own ? work.work : '', placeholder: work.own ? '' : `InkMap’s own: ${work.work}`, spellcheck: 'false', autocomplete: 'off' });
+    return [h('p', { cls: 'muted' }, 'InkMap writes large files in a few places. Each of them can lie on any disk.'),
+      h('p', { cls: work.free >= 0 && work.free < 5e9 ? 'error' : 'muted' }, `Disc tracks and images have 800 MB for a CD, 4.7 GB for a DVD and 25 GB for a Blu-ray. The disk of this folder has ${gb(work.free)} free${work.free >= 0 && work.free < 5e9 ? ', which is not enough for a DVD image' : ''}. InkMap looks at the room before it writes one, and refuses when it would not fit.`),
+      form('Save', [withBrowse(dir, { title: 'Folder for disc images', about: 'Disc copies start here when they ask for a folder, and what a burn needs for a while is written here. Leave it empty for InkMap’s own folder.' }, true)], async () => { try { work = await api.setWorkFolder(dir.input.value.trim()); localStorage.removeItem('inkmap.disc.dir'); } finally { draw(); } }),
+      h('p', { cls: 'muted' }, 'The other folders are set where they are used: the notes folder and the daily backups in this group, the speech model under Writing, the blog, the book and the catalogs each in their own view.')];
   };
   let hear: SpeechState | null = null;
   const dictation = (): HTMLElement[] => {

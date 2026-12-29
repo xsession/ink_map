@@ -15,6 +15,7 @@ import { imageSize, writeImage, type Source } from '../src/iso.ts';
 import type { Graft } from '../src/burnplan.ts';
 import type { DiscJob } from '../src/types.ts';
 import { gather } from './burn.ts';
+import { need } from './folders.ts';
 import { VaultError } from './vault.ts';
 
 /** The files of a mixed disc: they are filled up to `data` sectors, and the picture begins at sector `start`. */
@@ -81,6 +82,8 @@ export class DiscWriter {
     if (kind !== 'cd' && kind !== 'dvd' && kind !== 'bd') throw new VaultError(400, 'The disc has to be a CD, a DVD or a Blu-ray');
     const sources = await this.sources(items), all = sectors ?? TRACKS[kind].sectors, m = sources ? mixed(kind, sized(sources) / 2048, all) : null;
     const at = (ext: string) => path.join(folder, stem + ext), free = async (made: string[]) => { for (const e of made) if (await fs.stat(at(e)).then(() => true, () => false)) throw new VaultError(409, `${stem + e} is there already. Choose another name or folder`); };
+    // A disk that runs full while gigabytes are written stops far more than InkMap, so the room is looked at first.
+    const room = (bytes: number) => need(folder, bytes, kind === 'cd' ? 'The track' : 'The image');
     if (o.codes === false) {
       // Only the files: a plain disc of files, as the disc writer makes it too.
       if (!sources || !m) throw new VaultError(400, 'Add files, or leave the codes on');
@@ -88,6 +91,7 @@ export class DiscWriter {
       if (m.start >= all) throw new VaultError(413, `These files do not fit on a ${DISCS[kind].name}`);
       await free(['.iso']);
       const total = sized(sources) / 2048;
+      await room(total * 2048);
       this.job = { state: 'working', done: 0, of: total, wav: at('.iso'), files: sources.length, codes: 0, places: 0 }; this.stop = false;
       void this.pour(at('.iso'), writeImage(sources, stem), 2048, 0).then(() => { this.job = { ...this.job, state: 'done', done: total }; }, async e => { await fs.rm(at('.iso'), { force: true }).catch(() => {}); this.job = { ...this.job, state: 'failed', error: this.stop ? 'Stopped.' : (e as Error).message }; });
       return this.job;
@@ -99,7 +103,7 @@ export class DiscWriter {
       const p = await plan(new Uint8Array(data), kind, g, r.inner, ecc);
       if (!p?.fits) throw new VaultError(413, 'On the rest of this disc there is no room for the codes at this size. Take smaller codes');
       const made = kind === 'cd' ? ['.wav', '.toc', '.disc.json'] : ['.iso', '.disc.json'];
-      await free(made);
+      await free(made); await room((all - next) * (kind === 'cd' ? SECTOR : 2048));
       this.job = { state: 'working', done: next, of: all, wav: at(kind === 'cd' ? '.wav' : '.iso'), ...(kind === 'cd' && { toc: at('.toc') }), start: r.start, rest: next, codes: p.codes.length, places: p.slots.length }; this.stop = false;
       void (async () => {
         if (kind === 'cd') {
@@ -114,7 +118,7 @@ export class DiscWriter {
     const p = await plan(new Uint8Array(data), kind, g, m?.inner, ecc);
     if (!p?.fits) throw new VaultError(413, m ? 'Beside these files there is no room for the codes at this size. Take fewer files, or smaller codes' : 'This does not fit on the disc at this size of the codes');
     const made = kind === 'cd' ? (m ? ['.iso', '.wav', '.cue', '.toc'] : ['.wav', '.cue']) : ['.iso'];
-    await free(made);
+    await free(made); await room(kind === 'cd' ? (all - (m?.start ?? 0)) * SECTOR + (m?.data ?? 0) * 2048 : all * 2048);
     const mix = m && sources ? { sources, data: m.data, start: m.start, label: stem } : null;
     this.job = { state: 'working', done: 0, of: all, wav: at(kind === 'cd' ? '.wav' : '.iso'), ...(kind === 'cd' && { cue: at('.cue') }), ...(mix && { files: mix.sources.length, start: mix.start }), ...(mix && kind === 'cd' && { iso: at('.iso'), toc: at('.toc') }), codes: p.codes.length, places: p.slots.length };
     this.stop = false;

@@ -61,6 +61,9 @@ export const api = {
   katalogExplore: (name: string, folder: string) => call<Level & { root: string }>('POST', '/api/katalog/explore', { name, folder }),
   katalogStatistics: (name: string) => call<Stats>('POST', '/api/katalog/statistics', { name }),
   discBegin: (data: Blob, dir: string, name: string, grade: string, kind = 'cd', files: string[] = [], o: { rest?: number; codes?: boolean; ecc?: string } = {}) => call<DiscJob>('POST', `/api/disc/track?dir=${q(dir)}&name=${q(name)}&grade=${q(grade)}&kind=${q(kind)}${files.length ? `&files=${q(JSON.stringify(files))}` : ''}${o.rest !== undefined ? `&rest=${o.rest}` : ''}${o.codes === false ? '&codes=0' : ''}${o.ecc ? `&ecc=${q(o.ecc)}` : ''}`, data),
+  /** The folder for disc images and the files of a burn, and how much still fits on its disk. */
+  workFolder: () => call<{ work: string; own: boolean; free: number }>('GET', '/api/folders'),
+  setWorkFolder: (work: string) => call<{ work: string; own: boolean; free: number }>('POST', '/api/folders', { work }),
   /** What of a folder or repository would go into QR codes. */
   qrRepo: (dir: string, o: { tracked: boolean; history: boolean; skip: string }) => call<{ name: string; git: boolean; files: number; bytes: number; largest: { path: string; size: number }[]; history: boolean }>('POST', '/api/qr/repo', { dir, ...o }),
   /** That folder or repository as one zip file. */

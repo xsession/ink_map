@@ -306,6 +306,13 @@ without a canvas comes back as Markdown, one with a canvas with its ink and card
 The sheets are in the format of [Repo2QR](https://github.com/xsession/repo2qr), packed with zlib, so Repo2QR and its Android app
 read InkMap's sheets and InkMap reads theirs. Sheets that Repo2QR packed with zpaq are saved as a `.zpaq` file to unpack with zpaq.
 
+### Folders for large files
+
+*Settings → Notes → Folders for large files* sets where disc tracks and images are written (800 MB for a CD, 4.7 GB for a DVD,
+25 GB for a Blu-ray) and where a burn keeps what it needs for a while. Without a choice that is InkMap's own folder on the
+system disk. The section shows how much room the disk of the folder has. Before InkMap writes a track or an image anywhere it
+looks at the room, and refuses when it would not fit: a system disk that runs full stops far more than InkMap.
+
 ### Settings for QR copies
 
 *Settings → QR copies* decides what goes into the codes and how they are made.
