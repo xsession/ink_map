@@ -171,23 +171,23 @@ export class DiscWriter {
    * The picture a finished track (.wav) or image (.iso) will show on the disc, read back from the file: grey values of
    * a square, 2400 points across, or 4800 where the codes are of a size that needs it. An image of up to 5 GB is taken for a DVD and a larger one for a Blu-ray, unless `kind` says which.
    */
-  async look(file: unknown, kind?: unknown, grade?: unknown): Promise<Buffer> {
-    const f = String(file ?? ''), ext = path.extname(f).toLowerCase();
-    if (!path.isAbsolute(f) || f.includes('\0') || (ext !== '.wav' && ext !== '.iso')) throw new VaultError(400, 'Choose the .wav or .iso file that was written for the disc');
-    const s = await fs.stat(f).catch(() => null);
-    if (!s?.isFile()) throw new VaultError(404, 'There is no such file');
+  async look(file: unknown, kind?: unknown, grade?: unknown, drive?: { bytes: number }): Promise<Buffer> {
+    const f = String(file ?? ''), ext = drive ? '.iso' : path.extname(f).toLowerCase();
+    if (!drive && (!path.isAbsolute(f) || f.includes('\0') || (ext !== '.wav' && ext !== '.iso'))) throw new VaultError(400, 'Choose the .wav or .iso file that was written for the disc');
+    const s = drive ? { size: drive.bytes } : await fs.stat(f).then(x => (x.isFile() ? x : null), () => null);
+    if (!s) throw new VaultError(404, 'There is no such file');
     if (this.job.state === 'working') throw new VaultError(409, 'Wait until the track is written');
     if (this.looking) throw new VaultError(409, 'A track is being read back already');
     const k = ext === '.wav' ? 'cd' : kind === 'dvd' || kind === 'bd' ? kind : s.size > 5e9 ? 'bd' : 'dvd';
     // The sound of a mixed CD begins after its data track, which lies beside it, and two seconds of nothing.
     const beside = f.slice(0, -4), data = k === 'cd' && (await fs.stat(beside + '.toc').then(() => true, () => false)) ? await fs.stat(beside + '.iso').catch(() => null) : null;
     // A picture for the rest of a disc says beside itself for which place it was made.
-    const made = await fs.readFile(f.slice(0, -4) + '.disc.json', 'utf8').then(t => JSON.parse(t) as { from?: unknown; start?: unknown }, () => null);
+    const made = drive ? null : await fs.readFile(f.slice(0, -4) + '.disc.json', 'utf8').then(t => JSON.parse(t) as { from?: unknown; start?: unknown }, () => null);
     const from = made && Number.isInteger(made.from) ? Number(made.from) : data ? Math.ceil(data.size / 2048) + CD_GAP : 0, begin = made && Number.isInteger(made.start) ? Number(made.start) : from;
     this.looking = true;
     try {
       return await new Promise<Buffer>((ok, no) => {
-        const c = fork(path.join(import.meta.dirname, 'disc-look.ts'), [f, k, String(k === 'cd' ? begin : from), typeof grade === 'string' && Object.hasOwn(GRADES, grade) && GRADES[grade as Grade].close ? '4800' : '2400'], { serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+        const c = fork(path.join(import.meta.dirname, 'disc-look.ts'), [f, k, String(k === 'cd' ? begin : from), typeof grade === 'string' && Object.hasOwn(GRADES, grade) && GRADES[grade as Grade].close ? '4800' : '2400', drive ? String(drive.bytes) : ''], { serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
         let got = false;
         c.on('message', (m: { data?: Uint8Array; error?: string }) => { got = true; if (m.data) ok(Buffer.from(m.data.buffer, m.data.byteOffset, m.data.byteLength)); else no(new VaultError(422, m.error ?? 'The file could not be read back')); });
         c.on('error', e => no(new VaultError(500, e.message)));

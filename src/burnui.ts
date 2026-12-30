@@ -6,9 +6,12 @@ import { sizeText } from './katalog.ts';
 import { browse, modal } from './settings.ts';
 import type { BurnJob, BurnState } from './types.ts';
 
-type What = 'image' | 'files' | 'audio' | 'read' | 'make' | 'look' | 'blank';
+type What = 'image' | 'files' | 'audio' | 'codes' | 'back' | 'read' | 'make' | 'look' | 'blank';
+/** What the disc writer asks of the rest of InkMap: the dialog of codes for a disc, and the one that reads them back. */
+export interface BurnHooks { note(): boolean; codes(file?: File): void; back(from: { dev?: string; file?: string }): void }
 type Family = 'cd' | 'dvd' | 'bd';
-const WHATS: [What, string, string][] = [['image', 'Burn an image', 'Write an .iso file to a disc'], ['files', 'Burn files', 'Put files and folders on a disc'], ['audio', 'Audio CD', 'From .wav files or a .cue sheet'], ['read', 'Disc to image', 'Copy a disc into an .iso file'],
+const WHATS: [What, string, string][] = [['image', 'Burn an image', 'Write an .iso file to a disc'], ['files', 'Burn files', 'Put files and folders on a disc'], ['audio', 'Audio CD', 'From .wav files or a .cue sheet'], ['codes', 'QR codes on a disc', 'A file or a note as a picture of codes'], ['back', 'Read codes back', 'From the disc in the drive, or its image'],
+  ['read', 'Disc to image', 'Copy a disc into an .iso file'],
   ['make', 'Make an image', 'An .iso file from files and folders'], ['look', 'Look into an image', 'List what an .iso file holds'], ['blank', 'Erase', 'Empty a rewritable disc']];
 const field = (label: string, input: HTMLElement) => h('label', { cls: 'field' }, h('span', {}, label), input);
 const base = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
@@ -19,11 +22,12 @@ export class BurnView {
   private state: BurnState | null = null;
   private dev = ''; private media: Media | null = null; private mediaNote = '';
   private what: What = 'image';
-  private v = { image: '', out: '', label: '', speed: 0, simulate: false, open: false, verify: true, eject: true, whole: false, family: 'dvd' as Family, items: [] as { path: string; as: string }[], sounds: [] as string[], lookAt: '' };
+  private v = { image: '', out: '', label: '', speed: 0, simulate: false, open: false, verify: true, eject: true, whole: false, family: 'dvd' as Family, items: [] as { path: string; as: string }[], sounds: [] as string[], lookAt: '', back: '' };
   private found: { files: string[]; more: boolean; label: string } | null = null;
   private timer = 0;
   private panel = h('div', { cls: 'burn-job' }); private form = h('div', { cls: 'burn-form' });
-  constructor(fail: (e: unknown) => void) { this.fail = fail; }
+  private hooks: BurnHooks;
+  constructor(fail: (e: unknown) => void, hooks: BurnHooks) { this.fail = fail; this.hooks = hooks; }
   /** A sound file or a cue sheet to begin with, such as the track of a disc with QR codes. */
   offer(file: string) { this.what = 'audio'; this.v.sounds = [file]; }
   async load() {
@@ -58,7 +62,7 @@ export class BurnView {
   }
 
   // ---- what to do ----------------------------------------------------------------------------
-  private path(label: string, key: 'image' | 'out' | 'lookAt', o: { title: string; file: boolean; fresh?: string }) {
+  private path(label: string, key: 'image' | 'out' | 'lookAt' | 'back', o: { title: string; file: boolean; fresh?: string }) {
     const i = h('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', value: this.v[key], oninput: () => { this.v[key] = i.value.trim(); } });
     return h('div', { cls: 'with-browse' }, field(label, i), h('button', { type: 'button', cls: 'txt browse', onclick: async () => {
       const p = await browse({ title: o.title, start: this.v[key] || localStorage.getItem('inkmap.burn.dir') || '', file: o.file }); if (p === null) return;
@@ -92,6 +96,14 @@ export class BurnView {
         go('Burn the files…', () => ({ do: 'files', dev: this.dev, family: v.family, items: v.items, label: v.label, speed: v.speed, simulate: v.simulate, open: v.open }))]
       : w === 'audio' ? [h('p', { cls: 'muted' }, 'An audio CD for any player, from .wav files with CD sound (44.1 kHz, 16 bit, stereo) in the order of the tracks, or from one .cue sheet. The track that “Disc copy as QR codes” writes is burnt here, from its .cue file.'), this.list('sounds', 'No sound files yet.', true), opts(this.speed()), opts(sim, open, eject),
         go('Burn the audio CD…', () => ({ do: 'audio', dev: this.dev, files: v.sounds, speed: v.speed, simulate: v.simulate, open: v.open }))]
+      : w === 'codes' ? [h('p', { cls: 'muted' }, 'Turns a file, or the note that is open, into QR codes and lays them out on the data side of a disc, where they can be seen by eye. A window opens to choose the kind of disc, the size of the codes and what else goes on the disc. It then writes the track or image, which is burnt here under “Audio CD” or “Burn an image”.'),
+        h('p', { cls: 'muted' }, 'A disc holds little this way: from about a thousand bytes with large codes to some tens of thousands with the finest. Files that are to be kept whole can be put on the same disc beside the picture.'),
+        (() => { const f = h('input', { type: 'file', hidden: true, onchange: () => { const file = f.files?.[0]; f.value = ''; if (file) this.hooks.codes(file); } });
+          return h('div', { cls: 'row' }, h('button', { type: 'button', cls: 'primary', onclick: () => f.click() }, 'Choose a file…'), h('button', { type: 'button', cls: 'txt browse', disabled: !this.hooks.note(), title: this.hooks.note() ? '' : 'No note is open', onclick: () => this.hooks.codes() }, 'Use the open note'), f); })()]
+      : w === 'back' ? [h('p', { cls: 'muted' }, 'Reads a disc with a picture of codes through the drive and gives back the file or the note the codes hold. The drive reads the bytes of the disc; from them InkMap draws what the disc shows and reads the codes in it. No photograph is needed.'),
+        h('div', { cls: 'row' }, h('button', { type: 'button', cls: 'primary', disabled: this.busy || !this.dev || !this.media || (this.media.family !== 'dvd' && this.media.family !== 'bd') || this.media.status === 'blank', onclick: () => this.hooks.back({ dev: this.dev }) }, 'Read the disc in the drive')),
+        h('p', { cls: 'muted' }, this.media?.family === 'cd' ? 'A CD is in the drive. Its codes are in its sound: copy the track into a .wav file with a program that reads audio CDs, such as cdparanoia, and choose that file below.' : 'From the drive a DVD or a Blu-ray is read. For a CD, or for a disc that was copied into an image before, choose the .wav or .iso file:'),
+        this.path('Track or image file (.wav, .iso)', 'back', { title: 'The .wav or .iso file of a disc', file: true }), h('div', { cls: 'row' }, h('button', { type: 'button', cls: 'txt browse', onclick: () => this.hooks.back({ file: v.back }) }, 'Read this file'))]
       : w === 'read' ? [h('p', { cls: 'muted' }, 'Copies a data disc into an .iso file, which can be kept, looked into and burnt again. Audio CDs and copy-protected films cannot be copied this way.'), this.path('Image file to write', 'out', { title: 'Folder for the image', file: false, fresh: 'disc.iso' }), go('Read the disc', () => ({ do: 'read', dev: this.dev, out: v.out }), { writes: false })]
       : w === 'make' ? [h('p', { cls: 'muted' }, 'Makes an .iso file from files and folders, without a disc. It can be burnt later, or kept as it is.'), this.list('items', 'Nothing chosen yet.', false), opts(label()), this.path('Image file to write', 'out', { title: 'Folder for the image', file: false, fresh: 'files.iso' }), go('Make the image', () => ({ do: 'make', out: v.out, items: v.items, label: v.label }), { writes: false })]
       : w === 'look' ? [h('p', { cls: 'muted' }, 'Lists the files in an image without writing or mounting anything.'), this.path('Image file', 'lookAt', { title: 'The image to look into', file: true }),

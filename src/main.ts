@@ -983,14 +983,14 @@ function paperFile() {
   const f = h('input', { type: 'file', onchange: run(async () => { const file = f.files?.[0]; if (file) await (await import('./paperui.ts')).paperDialog(file.name, new Uint8Array(await file.arrayBuffer()), download); }) });
   f.click();
 }
-const paperRestore = run(async () => (await import('./paperui.ts')).restoreDialog({
+const paperRestore = run(async (disc?: { dev?: string; file?: string }) => (await import('./paperui.ts')).restoreDialog({
   save: download,
   note: async r => {
     const name = r.kind === 'note' ? baseName(r.path) : (/^#\s+(.+)$/m.exec(r.md)?.[1].replace(/[\\:*?"<>|#^[\]/\x00-\x1f]+/g, ' ').trim().slice(0, 100).replace(/[. ]+$/, '') || 'Restored');
     await make('Restored/' + name, { md: r.md, board: r.kind === 'note' ? { ...newBoard(), ...r.board, version: 1 } : newBoard(), unique: true });
     toast(`Restored as “${cur ? cur.path : name}”`);
   },
-}));
+}, disc));
 function download(blob: Blob, name: string) { saveBlob(blob, name).catch(e => toast(`It could not be saved: ${(e as Error)?.message ?? e}`)); }
 async function exportCanvas(kind: 'png' | 'svg' | 'pdf', sheet?: string) {
   if (!cur) return;
@@ -1172,7 +1172,7 @@ const bookView = new BookView({ fail: e => fail(e), save: (f, name) => download(
 const openBook = run(async () => { board.finishEditing(); await flush(); screen = 'book'; layout(); drawSide(); await bookView.load(); });
 const katalogView = new KatalogView(e => fail(e));
 const openKatalog = run(async () => { board.finishEditing(); await flush(); screen = 'katalog'; layout(); drawSide(); await katalogView.load(); });
-const burnView = new BurnView(e => fail(e));
+const burnView = new BurnView(e => fail(e), { note: () => !!cur, codes: file => void run(() => discCopy(file))(), back: d => void paperRestore(d) });
 const openBurn = run(async () => { board.finishEditing(); await flush(); screen = 'burn'; layout(); drawSide(); await burnView.load(); });
 const openTasks = run(async () => { board.finishEditing(); await flush(); await drawTasks(); screen = 'tasks'; layout(); drawSide(); });
 

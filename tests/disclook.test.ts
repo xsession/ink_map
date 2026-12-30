@@ -51,3 +51,12 @@ test('the server reads a file back in a program of its own, and refuses what is 
   await assert.rejects(w.look(path.join(dir, 'odd.iso')), /not an image made for a disc/);
   await fs.rm(dir, { recursive: true });
 });
+test('a disc in a drive is read back like its image: the bytes on it are told, and files longer than them are cut there', async () => {
+  const { dir, w, file } = await written('dvd', 16 * 600), size = 240, whole = look(file, 'dvd', size), bytes = (await fs.stat(file)).size;
+  // A drive gives no length, and may give more than was written: both read as the image does.
+  const long = path.join(dir, 'drive.bin'); await fs.writeFile(long, Buffer.concat([await fs.readFile(file), Buffer.alloc(2048 * 64, 0xff)]));
+  assert.deepEqual(look(long, 'dvd', size, 0, bytes).data, whole.data);
+  assert.deepEqual(new Uint8Array(await w.look(long, 'dvd', '', { bytes })).length, 2400 * 2400);
+  await assert.rejects(w.look(long, 'dvd'), /\.wav or \.iso/);
+  await fs.rm(dir, { recursive: true });
+});

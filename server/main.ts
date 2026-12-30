@@ -330,7 +330,9 @@ const answer = (near: boolean): http.RequestListener => async (req, res) => {
     }
     if (p === '/disc-look') {
       if (!near && !lan.tools) throw new VaultError(403, 'A track is read back on the computer where InkMap runs');
-      res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' }).end(await disc.look(url.searchParams.get('file'), url.searchParams.get('kind'), url.searchParams.get('grade'))); return;
+      const dev = url.searchParams.get('dev'), w = dev ? await burner.written(dev) : null;
+      const grey = w ? await disc.look(w.file, w.kind, url.searchParams.get('grade'), { bytes: w.bytes }) : await disc.look(url.searchParams.get('file'), url.searchParams.get('kind'), url.searchParams.get('grade'));
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' }).end(grey); return;
     }
     if (p === '/export.zip') {
       await idle.check(); await vault.index();

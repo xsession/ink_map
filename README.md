@@ -340,8 +340,8 @@ table, and the signs it writes for italics and for the points of a list. A chang
 Blu-ray disc, from the hub outwards. The codes are repeated until the spiral is full, so a scratch does not lose one. A disc holds
 little: about 0.3, 1.3 or 3.5 kB after packing, for squares of 0.45, 0.3 or 0.2 mm. *Very fine*, with squares of 0.1 mm, holds
 about 17 kB, but is too small for a photograph taken by hand: it is for reading the picture from the disc
-in a drive (*Disc to image*, then *Check what was written*), or from a scan. *Import → Any file as QR codes for a disc…*
-does the same for any small file.
+in a drive (*Read codes back* in the disc writer), or from a scan. *Import → Any file as QR codes for a disc…*
+does the same for any small file, and so does *QR codes on a disc* in the disc writer.
 
 - **For a CD**, *Write the CD track…* makes a WAV file of 846 MB with a `.cue` file beside it, in about a minute. Burnt as an audio
   CD on a CD-R, the sound is the picture: the codes show on the data side. This part is the CD path of
@@ -391,6 +391,12 @@ does the same for any small file.
 - **Burn files:** files and folders onto a disc that any computer reads.
 - **Audio CD:** from `.wav` files in the order of the tracks, or from a `.cue` sheet. The track of *Disc copy as QR codes* is
   burnt here; its dialog has a button that brings it over.
+- **QR codes on a disc:** opens the window of *Disc copy as QR codes* for a file you choose, or for the open note.
+- **Read codes back:** reads a DVD or Blu-ray with a picture of codes through the drive and gives back the file or note. The
+  drive reads the bytes; InkMap draws from them what the disc shows and reads the codes in it, first coarsely and, if codes
+  are missing, once more twice as closely. A whole disc takes several minutes. The codes of a CD are in its sound: copy the
+  track into a `.wav` file with a program for audio CDs, such as cdparanoia, and choose that file. An `.iso` file of a disc
+  is read the same way.
 - **Disc to image:** a data disc copied into an `.iso` file. **Make an image:** an `.iso` file from files, without a disc.
 - **Look into an image:** the files in an `.iso`, without mounting it. **Erase:** a rewritable disc.
 

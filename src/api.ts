@@ -76,8 +76,8 @@ export const api = {
   discRoom: (kind: string, items: string[], next?: number) => call<{ files: number; bytes: number; start: number; inner: number; sectors: number }>('POST', '/api/disc/room', { kind, items, next }),
   discJob: () => call<DiscJob>('GET', '/api/disc/track'),
   /** The picture a written track or image will show on the disc, read back from the file: grey values of a square. */
-  discLook: async (file: string, kind: string, grade = ''): Promise<Uint8Array<ArrayBuffer>> => {
-    const res = await fetch(`/disc-look?file=${q(file)}&kind=${q(kind)}&grade=${q(grade)}`, { headers: { 'x-inkmap': '1' }, signal: AbortSignal.timeout(15 * 60_000) }).catch(() => { throw new ApiError(0, 'InkMap’s server did not answer in time'); });
+  discLook: async (file: string, kind: string, grade = '', dev = ''): Promise<Uint8Array<ArrayBuffer>> => {
+    const res = await fetch(`/disc-look?${dev ? `dev=${q(dev)}` : `file=${q(file)}&kind=${q(kind)}`}&grade=${q(grade)}`, { headers: { 'x-inkmap': '1' }, signal: AbortSignal.timeout(40 * 60_000) }).catch(() => { throw new ApiError(0, 'InkMap’s server did not answer in time'); });
     if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))).error ?? 'The file could not be read back');
     return new Uint8Array(await res.arrayBuffer());
   },

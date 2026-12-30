@@ -15,10 +15,11 @@ export type LookKind = 'cd' | 'dvd' | 'bd';
  * of a disc. A DVD or Blu-ray image says itself whether files lie before the picture: it then begins as a disc of
  * files, whose length is written in it.
  */
-export function look(file: string, kind: LookKind, size = 2400, from = 0): { data: Uint8Array; size: number } {
+export function look(file: string, kind: LookKind, size = 2400, from = 0, bytes = 0): { data: Uint8Array; size: number } {
   const fd = openSync(file, 'r');
   try {
-    const length = fstatSync(fd).size;
+    // A drive does not tell its length as a file does, so the bytes on its disc are given.
+    const length = bytes || fstatSync(fd).size;
     if (kind === 'cd') {
       // The sound begins after the 44 bytes of the WAV header. It is read through a window that moves along.
       const bytes = length - 44, sectors = Math.floor(bytes / SECTOR) + from, win = Buffer.alloc(16 << 20);
@@ -57,6 +58,6 @@ export function look(file: string, kind: LookKind, size = 2400, from = 0): { dat
 }
 
 if (import.meta.main && process.send) {
-  try { const [file, kind, from, size] = process.argv.slice(2), made = look(file, kind as LookKind, Number(size) || undefined, Number(from) || 0); process.send({ data: made.data, size: made.size }, () => process.exit(0)); }
+  try { const [file, kind, from, size, bytes] = process.argv.slice(2), made = look(file, kind as LookKind, Number(size) || undefined, Number(from) || 0, Number(bytes) || 0); process.send({ data: made.data, size: made.size }, () => process.exit(0)); }
   catch (e) { process.send({ error: (e as Error).message }, () => process.exit(1)); }
 }

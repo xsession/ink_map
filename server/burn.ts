@@ -77,6 +77,15 @@ export class Burner {
     if (dvd) return dvd;
     return parseCdInfo((await run('cdrdao', ['disk-info', '--device', d.dev])).out) ?? noMedia();
   }
+  /** The written disc in a drive as a file to read from, with its kind and the bytes that are on it. */
+  async written(dev: unknown): Promise<{ file: string; kind: 'dvd' | 'bd'; bytes: number }> {
+    const m = await this.media(dev);
+    if (!m.kind) throw new VaultError(409, 'There is no disc in the drive, or it cannot be read');
+    if (m.family === 'cd') throw new VaultError(422, 'The codes of a CD are in its sound. Copy the track into a .wav file with a program that reads audio CDs, such as cdparanoia, and choose that file');
+    if (m.family !== 'dvd' && m.family !== 'bd') throw new VaultError(422, 'This kind of disc holds no picture of codes');
+    if (m.status === 'blank' || m.used < 2048 * 32) throw new VaultError(409, 'The disc in the drive is empty');
+    return { file: deviceFile(String(dev), this.os), kind: m.family, bytes: Math.floor(m.used / 2048) * 2048 };
+  }
   /** The files in an image, without writing or mounting anything. */
   async look(image: unknown): Promise<{ files: string[]; more: boolean; label: string }> {
     const file = whole(image, 'the image'), h = await fs.open(file, 'r').catch(() => null);

@@ -101,7 +101,9 @@ export interface RestoreHooks {
   save(file: Blob, name: string): void;
 }
 /** Collect codes from files or the camera until the file is whole, then hand it over. */
-export function restoreDialog(k: RestoreHooks): Promise<void> {
+/** A written disc to read the codes from: the disc in a drive, or the .iso or .wav file of one. */
+export interface DiscSource { dev?: string; file?: string }
+export function restoreDialog(k: RestoreHooks, disc?: DiscSource): Promise<void> {
   let stop = () => {};
   return modal('Restore from QR pages', close => {
     const pieces = new Pieces(), status = h('p', {}, 'No code read yet.'), error = h('p', { cls: 'error' }), bar = h('progress', { max: 1, value: 0, hidden: true }), video = h('video', { cls: 'paper-video', playsInline: true, muted: true, hidden: true });
@@ -131,6 +133,20 @@ export function restoreDialog(k: RestoreHooks): Promise<void> {
       }
       take([]);
     };
+    // The bytes of a disc say where the laser left it dark, so the picture is drawn from them and the codes are read in it.
+    const fromDisc = async (d: DiscSource) => {
+      error.textContent = '';
+      for (const grade of ['', 'veryfine']) {
+        status.textContent = grade ? `${status.textContent} Reading once more, twice as closely…` : d.dev ? 'Reading the disc in the drive. A whole disc takes several minutes…' : 'Reading the file. A whole disc takes a minute or more…';
+        try {
+          const grey = await api.discLook(d.file ?? '', '', grade, d.dev ?? ''), px = Math.round(Math.sqrt(grey.length));
+          status.textContent = 'Looking for the codes in what was read…';
+          await readDisc({ data: toRGBA(grey), width: px, height: px }, q => codesIn(new ImageData(q.data as Uint8ClampedArray<ArrayBuffer>, q.width, q.height)), found => { take([...found]); return pieces.done; });
+        } catch (e) { error.textContent = e instanceof Error ? e.message : String(e); take([]); return; }
+        take([]); if (pieces.done) return;
+      }
+    };
+    if (disc) void fromDisc(disc);
     const camera = async () => {
       error.textContent = '';
       if (!navigator.mediaDevices?.getUserMedia) { error.textContent = 'This window has no access to a camera. Scan or photograph the sheets and choose the pictures instead.'; return; }
