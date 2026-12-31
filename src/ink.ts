@@ -1,5 +1,5 @@
 import { getStroke } from 'perfect-freehand';
-import { uid, type Box, type BoxItem, type Item, type Shape, type Stroke } from './types.ts';
+import { uid, type Box, type BoxItem, type EdgeKind, type Item, type Shape, type Side, type Stroke } from './types.ts';
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -220,21 +220,78 @@ export function recognize(p: number[]): Pick<Shape, 'kind' | 'x' | 'y' | 'w' | '
   return { kind: rect < round ? 'rect' : 'ellipse', x: r1(x0), y: r1(y0), w: r1(w), h: r1(h) };
 }
 
-/** Curve between two boxes, leaving each from the side with the wider gap, so it does not run over neighbours. */
-export function edgeCurve(a: Box, b: Box): { d: string; end: [number, number]; angle: number; pts: number[] } {
+const NORMAL: Record<Side, [number, number]> = { l: [-1, 0], r: [1, 0], t: [0, -1], b: [0, 1] };
+export const SIDES: Side[] = ['l', 'r', 't', 'b'];
+/** The middle of a side of a box. */
+export function sidePoint(b: Box, s: Side): [number, number] {
+  const [nx, ny] = NORMAL[s];
+  return [b.x + b.w / 2 + (nx * b.w) / 2, b.y + b.h / 2 + (ny * b.h) / 2];
+}
+/** The side of `b` whose middle is within `r` of a point, if any. */
+export function sideNear(b: Box, x: number, y: number, r: number): Side | undefined {
+  return SIDES.find(s => { const [px, py] = sidePoint(b, s); return Math.hypot(px - x, py - y) <= r; });
+}
+/** Where the line from the middle of a box towards a point leaves the box. */
+function leave(b: Box, x: number, y: number, round = false): [number, number] {
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2, dx = x - cx, dy = y - cy;
+  if (!dx && !dy) return [cx, cy];
+  if (round && b.w && b.h) { const k = Math.min(1, 1 / Math.hypot(dx / (b.w / 2), dy / (b.h / 2))); return [cx + dx * k, cy + dy * k]; }
+  const k = Math.min(dx ? b.w / 2 / Math.abs(dx) : Infinity, dy ? b.h / 2 / Math.abs(dy) : Infinity);
+  return [cx + dx * Math.min(1, k), cy + dy * Math.min(1, k)];
+}
+export interface EdgeLine { d: string; start: [number, number]; startAngle: number; end: [number, number]; angle: number; pts: number[]; mid: [number, number] }
+/**
+ * The line of an arrow between two boxes. It leaves each from the side with the wider gap, so it does not run over
+ * neighbours, unless a side is given. A curve bends out of both sides, an elbow goes in right angles, and a straight
+ * line without given sides runs between the middles and is cut at the borders, or at the rim of an ellipse. The angles are those of arrow heads
+ * that point into the boxes.
+ */
+export function edgeCurve(a: Box, b: Box, o: { kind?: EdgeKind; sa?: Side; sb?: Side; /** The boxes are those of ellipses. */ ra?: boolean; rb?: boolean } = {}): EdgeLine {
   const ca = [a.x + a.w / 2, a.y + a.h / 2], cb = [b.x + b.w / 2, b.y + b.h / 2];
   const dx = cb[0] - ca[0], dy = cb[1] - ca[1];
   const side = Math.abs(dx) - (a.w + b.w) / 2 > Math.abs(dy) - (a.h + b.h) / 2;
-  const sx = side ? Math.sign(dx) || 1 : 0, sy = side ? 0 : Math.sign(dy) || 1;
-  const p = [ca[0] + (sx * a.w) / 2, ca[1] + (sy * a.h) / 2], q = [cb[0] - (sx * b.w) / 2, cb[1] - (sy * b.h) / 2];
-  const k = Math.max(20, Math.hypot(q[0] - p[0], q[1] - p[1]) * 0.4);
-  const c1 = [p[0] + sx * k, p[1] + sy * k], c2 = [q[0] - sx * k, q[1] - sy * k];
-  const pts: number[] = [];
-  for (let i = 0; i <= 16; i++) {
-    const t = i / 16, u = 1 - t;
-    for (const j of [0, 1]) pts.push(u * u * u * p[j] + 3 * u * u * t * c1[j] + 3 * u * t * t * c2[j] + t * t * t * q[j]);
+  const sa = o.sa ?? (side ? (dx < 0 ? 'l' : 'r') : dy < 0 ? 't' : 'b'), sb = o.sb ?? (side ? (dx < 0 ? 'r' : 'l') : dy < 0 ? 'b' : 't');
+  const na = NORMAL[sa], nb = NORMAL[sb];
+  let p = sidePoint(a, sa), q = sidePoint(b, sb), pts: number[] = [], d: string, startAngle = Math.atan2(-na[1], -na[0]), angle = Math.atan2(-nb[1], -nb[0]);
+  const poly = (v: number[]) => 'M' + Array.from({ length: v.length / 2 }, (_, k) => `${r1(v[k * 2])} ${r1(v[k * 2 + 1])}`).join('L');
+  if (o.kind === 'straight') {
+    if (!o.sa) p = leave(a, o.sb ? q[0] : cb[0], o.sb ? q[1] : cb[1], o.ra);
+    if (!o.sb) q = leave(b, o.sa ? p[0] : ca[0], o.sa ? p[1] : ca[1], o.rb);
+    pts = [p[0], p[1], q[0], q[1]]; d = poly(pts);
+    if (p[0] !== q[0] || p[1] !== q[1]) { angle = Math.atan2(q[1] - p[1], q[0] - p[0]); startAngle = angle + Math.PI; }
+  } else if (o.kind === 'elbow') {
+    const g = 18, s = [p[0] + na[0] * g, p[1] + na[1] * g], t = [q[0] + nb[0] * g, q[1] + nb[1] * g], ha = na[1] === 0, hb = nb[1] === 0;
+    const between = ha && hb ? [(s[0] + t[0]) / 2, s[1], (s[0] + t[0]) / 2, t[1]] : !ha && !hb ? [s[0], (s[1] + t[1]) / 2, t[0], (s[1] + t[1]) / 2] : ha ? [t[0], s[1]] : [s[0], t[1]];
+    const all = [p[0], p[1], s[0], s[1], ...between, t[0], t[1], q[0], q[1]];
+    // Points that lie on one line with their neighbours say nothing.
+    for (let k = 0; k < all.length; k += 2) {
+      const n = pts.length;
+      if (n >= 4 && ((pts[n - 4] === pts[n - 2] && pts[n - 2] === all[k]) || (pts[n - 3] === pts[n - 1] && pts[n - 1] === all[k + 1]))) pts.splice(n - 2, 2);
+      pts.push(all[k], all[k + 1]);
+    }
+    d = poly(pts);
+  } else {
+    const k = Math.max(20, Math.hypot(q[0] - p[0], q[1] - p[1]) * 0.4);
+    const c1 = [p[0] + na[0] * k, p[1] + na[1] * k], c2 = [q[0] + nb[0] * k, q[1] + nb[1] * k];
+    for (let i = 0; i <= 16; i++) {
+      const t = i / 16, u = 1 - t;
+      for (const j of [0, 1]) pts.push(u * u * u * p[j] + 3 * u * u * t * c1[j] + 3 * u * t * t * c2[j] + t * t * t * q[j]);
+    }
+    d = `M${r1(p[0])} ${r1(p[1])}C${r1(c1[0])} ${r1(c1[1])} ${r1(c2[0])} ${r1(c2[1])} ${r1(q[0])} ${r1(q[1])}`;
   }
-  return { d: `M${r1(p[0])} ${r1(p[1])}C${r1(c1[0])} ${r1(c1[1])} ${r1(c2[0])} ${r1(c2[1])} ${r1(q[0])} ${r1(q[1])}`, end: [q[0], q[1]], angle: Math.atan2(sy, sx), pts };
+  // The middle is half way along the line, where a label stands.
+  let len = 0; for (let k = 0; k + 3 < pts.length; k += 2) len += Math.hypot(pts[k + 2] - pts[k], pts[k + 3] - pts[k + 1]);
+  let mid: [number, number] = [p[0], p[1]], left = len / 2;
+  for (let k = 0; k + 3 < pts.length; k += 2) {
+    const l = Math.hypot(pts[k + 2] - pts[k], pts[k + 3] - pts[k + 1]);
+    if (left <= l) { const f = l ? left / l : 0; mid = [pts[k] + (pts[k + 2] - pts[k]) * f, pts[k + 1] + (pts[k + 3] - pts[k + 1]) * f]; break; }
+    left -= l;
+  }
+  return { d, start: [p[0], p[1]], startAngle, end: [q[0], q[1]], angle, pts, mid };
+}
+/** The arrow heads of a line, as one path: at its end, at both ends, or none. */
+export function edgeHeads(l: EdgeLine, heads?: 'both' | 'none', size = 11): string {
+  return heads === 'none' ? '' : arrowHead(l.end[0], l.end[1], l.angle, size) + (heads === 'both' ? arrowHead(l.start[0], l.start[1], l.startAngle, size) : '');
 }
 export function nearCurve(pts: number[], x: number, y: number, r: number): boolean {
   for (let k = 0; k + 3 < pts.length; k += 2) if (segDist(x, y, pts[k], pts[k + 1], pts[k + 2], pts[k + 3]) <= r) return true;

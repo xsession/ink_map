@@ -294,6 +294,24 @@ A note is one page and one canvas, and the two show the same writing, as page an
 In the file the parts are divided by lines such as `<!-- note:ab12cd34 -->`, which other Markdown programs do not show. A frame in
 the page is the line `![[#^id]]`.
 
+### Arrows between things on the canvas
+
+Anything on the canvas can be joined with an arrow: cards, parts of the page, pictures, shapes, ink.
+
+- **Draw one:** choose something with the Select tool; a dot appears beside each of its sides. Drag from a dot to another
+  item and the arrow leaves from that side. The *Connect* tool (`C`) does the same from anywhere on an item, and lets the
+  sides follow where the items lie. Let go on empty canvas and a new card is made at the end of the arrow.
+- **Aim:** while you drag, what the arrow would join is framed, with a point at the middle of each side. Let go on a
+  point to fix the arrow to that side; let go elsewhere on the item and the side is chosen for you. A box or an ellipse
+  counts with its inside too.
+- **Change one:** click an arrow. *Line* makes it curved, straight or run in right angles, or dashed; *Ends* puts a head
+  at the end, at both ends or nowhere; *Turn round* lets it point the other way; the caption button, or a double click,
+  writes on it; the colours below change its colour. A new arrow is drawn the way the last one was set.
+- **Move an end:** a chosen arrow shows a dot at each end. Drag one to another item, or to another side of the same one.
+
+Arrows follow the items they join, and go into pictures, SVG and PDF exports as drawn; a PDF does not carry what is
+written on an arrow.
+
 ### Paper copy as QR codes
 
 ![Choosing the size of the codes](docs/media/paper.png)

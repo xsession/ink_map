@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compact, edgeCurve, eraseStroke, hit, lassoed, outline, pathData, recognize, scale, translate } from '../src/ink.ts';
+import { compact, edgeCurve, edgeHeads, eraseStroke, hit, lassoed, outline, pathData, recognize, scale, sideNear, sidePoint, translate } from '../src/ink.ts';
 import type { Stroke } from '../src/types.ts';
 
 const line = (...p: number[]): Stroke => ({ id: 's', t: 'stroke', tool: 'pen', c: 'ink', w: 4, p });
@@ -39,4 +39,25 @@ test('compact keeps the ends; a dot still has an outline', () => {
 test('an arrow to a neighbouring column does not run over the card between', () => {
   const at = (x: number, y: number) => ({ x, y, w: 260, h: 52 }), c = edgeCurve(at(0, 80), at(350, 0)).pts, mid = at(350, 80);
   for (let i = 0; i < c.length; i += 2) assert.ok(!(c[i] > mid.x && c[i] < mid.x + mid.w && c[i + 1] > mid.y && c[i + 1] < mid.y + mid.h));
+});
+test('an arrow can be straight or run in right angles, leave from a chosen side, and carry heads at both ends', () => {
+  const a = { x: 0, y: 0, w: 100, h: 40 }, b = { x: 300, y: 200, w: 100, h: 40 };
+  // Straight: between the middles, cut at the borders, with the head along the line.
+  const s = edgeCurve(a, b, { kind: 'straight' });
+  assert.equal(s.pts.length, 4); assert.ok(Math.abs(s.start[1] - 40) < 1e-9 || Math.abs(s.start[0] - 100) < 1e-9); assert.ok(Math.abs(s.end[1] - 200) < 1e-9 || Math.abs(s.end[0] - 300) < 1e-9);
+  assert.ok(Math.abs(s.angle - Math.atan2(200, 300)) < 1e-9); assert.ok(Math.abs((s.start[1] - 20) / (s.start[0] - 50) - 200 / 300) < 1e-9);
+  // Right angles: every piece is level or upright, from the right side of one to the left side of the other.
+  const e = edgeCurve(a, b, { kind: 'elbow', sa: 'r', sb: 'l' });
+  for (let k = 0; k + 3 < e.pts.length; k += 2) assert.ok(e.pts[k] === e.pts[k + 2] || e.pts[k + 1] === e.pts[k + 3], 'a slanted piece');
+  assert.deepEqual([e.start, e.end], [[100, 20], [300, 220]]); assert.equal(e.pts.length, 8); assert.equal(Math.abs(e.angle), 0);
+  assert.deepEqual(e.mid, [200, 120]);
+  // A chosen side is kept even where another would be nearer.
+  const c = edgeCurve(a, b, { sa: 't', sb: 'b' });
+  assert.deepEqual([c.start, c.end], [sidePoint(a, 't'), sidePoint(b, 'b')]); assert.ok(Math.abs(c.angle + Math.PI / 2) < 1e-9, 'it arrives from below, pointing up');
+  // Heads: one at the end, two, or none.
+  const count = (d: string) => d.split('M').length - 1;
+  assert.deepEqual([count(edgeHeads(c)), count(edgeHeads(c, 'both')), count(edgeHeads(c, 'none'))], [1, 2, 0]);
+  assert.equal(sideNear(b, 301, 221, 5), 'l'); assert.equal(sideNear(b, 350, 220, 5), undefined);
+  // Without anything set an arrow is the curve it always was.
+  assert.match(edgeCurve(a, b).d, /^M[\d. ]+C/);
 });

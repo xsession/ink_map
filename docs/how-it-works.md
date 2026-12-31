@@ -40,7 +40,7 @@ The canvas is a list of items in JSON:
 | stroke | tool, colour by name, width, and the points: `x, y, pressure, x, y, pressure…` |
 | shape | kind, place, size, colour |
 | card, picture, PDF page, note | place and size, and the text or the name of the file |
-| connector | the two items it joins, not a place, so it follows them |
+| connector | the two items it joins, not a place, so it follows them; and, where set, the kind of line, its heads, the sides it is fixed to and what is written on it |
 
 Colours are kept as names such as `blue`, not as numbers. That is why ink stays readable when you change from light to dark: each theme has its
 own blue.

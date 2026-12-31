@@ -1,7 +1,7 @@
 import { partText } from './parts.ts';
 import { usedFont } from './fonts.ts';
 import { pageText } from './links.ts';
-import { arrowHead, bounds, contains, edgeCurve, inkAlpha, isBox, outline, overlaps, pathData, shapePath, union } from './ink.ts';
+import { bounds, contains, edgeCurve, edgeHeads, inkAlpha, isBox, outline, overlaps, pathData, shapePath, union } from './ink.ts';
 import type { Board, Box, Item } from './types.ts';
 
 /** Inks are stored by name so drawings stay readable when the theme changes. */
@@ -11,6 +11,8 @@ export const INKS: Record<string, [light: string, dark: string]> = {
   yellow: ['#f2c200', '#ffd84a'], pink: ['#e0549b', '#ff90c4'],
 };
 export const isDark = () => document.documentElement.dataset.theme === 'dark';
+/** The colour of the paper of the canvas, in the theme that is on or in the one asked for. */
+export const paperColor = (dark = isDark()) => (dark === isDark() && getComputedStyle(document.documentElement).getPropertyValue('--paper').trim()) || (dark ? '#141414' : '#ffffff');
 export const inkColor = (c: string, dark = isDark()) => INKS[c]?.[dark ? 1 : 0] ?? (/^#[0-9a-f]{3,8}$/i.test(c) ? c : INKS.ink[dark ? 1 : 0]);
 
 const paths = new WeakMap<Item, Path2D>();
@@ -30,7 +32,9 @@ export function edgesOf(items: Item[]) {
   return items.flatMap(e => {
     if (e.t !== 'edge') return [];
     const a = boxes.get(e.from), b = boxes.get(e.to);
-    return a && b ? [{ e, ...edgeCurve(bounds(a), bounds(b)) }] : [];
+    if (!a || !b) return [];
+    const round = (i: Item) => i.t === 'shape' && i.kind === 'ellipse', l = edgeCurve(bounds(a), bounds(b), { kind: e.kind, sa: e.sa, sb: e.sb, ra: round(a), rb: round(b) });
+    return [{ e, ...l, heads: edgeHeads(l, e.heads) }];
   });
 }
 export function linkGroups(items: Item[]): { link: string; box: Box }[] {
@@ -66,10 +70,20 @@ export function drawInk(ctx: CanvasRenderingContext2D, items: Item[], view?: Box
   }
   ctx.globalAlpha = 1;
   ctx.lineWidth = 2;
-  for (const { e, d, end, angle } of edgesOf(items)) {
+  for (const { e, d, heads, mid } of edgesOf(items)) {
     ctx.strokeStyle = inkColor(e.c, dark);
-    ctx.stroke(new Path2D(d + arrowHead(end[0], end[1], angle, 11)));
+    if (e.dash) ctx.setLineDash([7, 6]);
+    ctx.stroke(new Path2D(d)); ctx.setLineDash([]);
+    if (heads) ctx.stroke(new Path2D(heads));
+    if (e.label) {
+      // The label stands on the line, on a patch of the paper's colour so the line does not cross it.
+      ctx.font = '500 13px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const w = ctx.measureText(e.label).width + 10;
+      ctx.fillStyle = paperColor(dark); ctx.fillRect(mid[0] - w / 2, mid[1] - 10, w, 20);
+      ctx.fillStyle = inkColor(e.c, dark); ctx.fillText(e.label, mid[0], mid[1] + 0.5);
+    }
   }
+  ctx.lineWidth = 2;
   ctx.fillStyle = ctx.strokeStyle = inkColor('blue', dark);
   ctx.font = '17px sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'top';
   for (const i of items) if (i.mark && i.t !== 'edge') { const b = bounds(i); if (!view || overlaps({ x: b.x - 30, y: b.y, w: b.w + 30, h: 24 }, view)) ctx.fillText(i.mark, b.x - 5, b.y - 1); }

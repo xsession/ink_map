@@ -34,7 +34,15 @@ export interface Portal extends Base { t: 'note'; x: number; y: number; w: numbe
 export interface PdfPage extends Base { t: 'pdf'; x: number; y: number; w: number; h: number; src: string; page: number }
 /** Any other file, kept in assets/ under a random-looking name; `name` is the original one. */
 export interface Attachment extends Base { t: 'file'; x: number; y: number; w: number; h: number; src: string; name: string; size: number }
-export interface Edge extends Base { t: 'edge'; from: string; to: string; c: string }
+/** The side of a box an arrow leaves from or arrives at: left, right, top, bottom. */
+export type Side = 'l' | 'r' | 't' | 'b';
+export type EdgeKind = 'curve' | 'straight' | 'elbow';
+/**
+ * An arrow from one item to another. Without `kind` it is a curve, without `heads` it has one arrow head at its end.
+ * `sa` and `sb` fix the side it leaves from and arrives at; without them the sides follow where the items lie.
+ * Its `label` stands at its middle.
+ */
+export interface Edge extends Base { t: 'edge'; from: string; to: string; c: string; kind?: EdgeKind; heads?: 'both' | 'none'; dash?: true; sa?: Side; sb?: Side }
 
 export type BoxItem = Card | Doc | Picture | Portal | PdfPage | Attachment;
 export type Item = Stroke | Shape | BoxItem | Edge;

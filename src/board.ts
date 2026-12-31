@@ -1,5 +1,5 @@
 import { h, icon, iconBtn, menu, toast } from './dom.ts';
-import { bounds, compact, contains, eraseStroke, hit, inkAlpha, isBox, lassoed, nearCurve, outline, pathData, recognize, scale, scratched, translate, union } from './ink.ts';
+import { bounds, compact, contains, edgeCurve, edgeHeads, eraseStroke, hit, inkAlpha, isBox, lassoed, nearCurve, outline, pathData, recognize, scale, scratched, sideNear, sidePoint, SIDES, translate, union } from './ink.ts';
 import { baseName } from './links.ts';
 import { lex } from './markdown.ts';
 import { addPart, blockStarts, cutAt, joinPart, movePart, partsOf, setPart, takePart, type Part } from './parts.ts';
@@ -8,7 +8,7 @@ import type { Imported } from './pdf.ts';
 import { contentBox, drawInk, edgesOf, INKS, inkColor, isDark, linkGroups, themeAt } from './render.ts';
 import { answer } from './calc.ts';
 import { momentOf } from './sound.ts';
-import { emptyBoard, uid, type Board, type Box, type BoxItem, type Card, type Doc, type Item, type Nib, type Paper, type Recording, type PdfPage, type Place, type Shape, type ShapeKind, type Stroke } from './types.ts';
+import { emptyBoard, uid, type Board, type Box, type BoxItem, type Card, type Doc, type Edge, type EdgeKind, type Item, type Nib, type Paper, type Recording, type PdfPage, type Place, type Shape, type ShapeKind, type Side, type Stroke } from './types.ts';
 
 export type Tool = 'select' | 'pen' | 'marker' | 'eraser' | 'shape' | 'card' | 'connect' | 'pan' | 'room' | 'laser';
 export interface Hooks {
@@ -43,10 +43,14 @@ export interface Hooks {
   table(text?: string): Promise<string | false | null> | undefined;
 }
 interface Action { move(e: PointerEvent, x: number, y: number): void; up(): void; cancel(): void }
-interface Prefs { tool: Tool; pen: { c: string; w: number; nib?: Nib }; marker: { c: string; w: number }; shape: { c: string; w: number; kind: ShapeKind; fill: boolean }; whole: boolean; rub: number; scratch: boolean; finger: boolean; saved: Preset[] }
+/** How a new arrow looks: the way the last one was set. */
+type EdgeStyle = { kind?: EdgeKind; heads?: 'both' | 'none'; dash?: true };
+const EDGE_KINDS: [EdgeKind, string][] = [['curve', 'Curved'], ['straight', 'Straight'], ['elbow', 'Right angles']];
+const EDGE_HEADS: ['end' | 'both' | 'none', string][] = [['end', 'Arrow at the end'], ['both', 'Arrows at both ends'], ['none', 'No arrow heads']];
+interface Prefs { edge?: EdgeStyle; tool: Tool; pen: { c: string; w: number; nib?: Nib }; marker: { c: string; w: number }; shape: { c: string; w: number; kind: ShapeKind; fill: boolean }; whole: boolean; rub: number; scratch: boolean; finger: boolean; saved: Preset[] }
 interface Preset { tool: 'pen' | 'marker'; c: string; w: number; nib?: Nib }
 
-const TOOLS: [Tool & ActionId, string][] = [['select', 'Select'], ['pen', 'Pen'], ['marker', 'Highlighter'], ['eraser', 'Eraser'], ['shape', 'Shape'], ['card', 'Text card'], ['connect', 'Connect cards']];
+const TOOLS: [Tool & ActionId, string][] = [['select', 'Select'], ['pen', 'Pen'], ['marker', 'Highlighter'], ['eraser', 'Eraser'], ['shape', 'Shape'], ['card', 'Text card'], ['connect', 'Connect with an arrow']];
 const WIDTHS = { pen: [2.5, 4, 7, 12], marker: [12, 20, 32], shape: [1.5, 2.5, 5] };
 const SHAPES: [ShapeKind, string][] = [['rect', 'Box'], ['ellipse', 'Ellipse'], ['line', 'Line'], ['arrow', 'Arrow']];
 const NIBS: [Nib | undefined, string][] = [[undefined, 'Fountain pen'], ['ball', 'Ballpoint'], ['brush', 'Brush'], ['pencil', 'Pencil']];
@@ -284,8 +288,17 @@ export class BoardView {
       g.setLineDash([5 / z, 4 / z]); g.strokeRect(box.x - 6 / z, box.y - 6 / z, box.w + 12 / z, box.h + 12 / z); g.setLineDash([]);
       g.beginPath(); g.arc(box.x + box.w + 6 / z, box.y + box.h + 6 / z, 6 / z, 0, 7); g.fill();
     }
+    const dot = (px: number, py: number) => { g.beginPath(); g.arc(px, py, 5 / z, 0, 7); g.fillStyle = getComputedStyle(this.el).getPropertyValue('--paper') || '#fff'; g.fill(); g.strokeStyle = inkColor('blue'); g.lineWidth = 1.5 / z; g.stroke(); };
+    // A chosen arrow shows its line and its two ends, which can be dragged to another item.
+    const lines = edgesOf(this.items).filter(l => this.sel.has(l.e.id));
+    if (lines.length) { g.strokeStyle = inkColor('blue'); g.globalAlpha = 0.3; g.lineWidth = 7 / z; for (const l of lines) g.stroke(new Path2D(l.d)); g.globalAlpha = 1; }
+    if (!this.action) {
+      if (lines.length === 1 && this.sel.size === 1) { dot(...lines[0].start); dot(...lines[0].end); }
+      // One chosen item shows a dot on each side: drag from a dot to draw an arrow out of that side.
+      for (const [, px, py] of this.ports()?.pts ?? []) dot(px, py);
+    }
     this.overlay?.(); this.drawLaser(g, z);
-    this.placeSelBar(box);
+    this.placeSelBar(box ?? (lines.length === 1 ? { x: lines[0].mid[0], y: lines[0].mid[1], w: 0, h: 0 } : null));
     clearTimeout(this.pdfTimer); this.pdfTimer = window.setTimeout(() => void this.paintPdf(), 90);
     if (this.key) try { this.memory.setItem('inkmap.view:' + this.key, JSON.stringify(this.view)); } catch { /* storage is full; drawing goes on */ }
   }
@@ -540,18 +553,71 @@ export class BoardView {
     this.items = [...before, { id, t: 'card', x, y, w: 240, h: 48, text: '', c: 'ink' }, ...extra(id)];
     this.sync(); this.setTool('select'); this.edit(id, before);
   }
-  private connect(x: number, y: number): Action {
-    const from = this.hitItem(x, y);
+  /** The dots around the one chosen item, a little outside the middle of each side. */
+  private ports(): { item: Item; pts: [Side, number, number][] } | null {
+    if (this.prefs.tool !== 'select' || this.sel.size !== 1) return null;
+    const item = this.selected()[0];
+    if (!item || item.t === 'edge' || item.fixed) return null;
+    const b = bounds(item), o = 18 / this.view.z;
+    return { item, pts: SIDES.map(s => { const [px, py] = sidePoint({ x: b.x - o, y: b.y - o, w: b.w + 2 * o, h: b.h + 2 * o }, s); return [s, px, py]; }) };
+  }
+  /** What an arrow can start from or end at: what lies under the pointer, where a box or an ellipse counts with its inside too. */
+  private thing(x: number, y: number): Item | null {
+    return this.hitItem(x, y) ?? this.items.findLast(i => i.t === 'shape' && (i.kind === 'rect' || i.kind === 'ellipse') && !i.fixed && contains(bounds(i), x, y)) ?? null;
+  }
+  /** What an arrow that is being drawn points at: an item other than `not`, and its side if the pointer is at the middle of one. */
+  private aim(x: number, y: number, not: string[]): { target: Item | null; side?: Side } {
+    const t = this.thing(x, y), target = t && t.t !== 'edge' && !not.includes(t.id) ? t : null;
+    return { target, side: target ? sideNear(bounds(target), x, y, 16 / this.view.z) : undefined };
+  }
+  /** The arrow as it would be, and a frame around what it points at with the sides it can be fixed to. */
+  private preview(l: ReturnType<typeof edgeCurve>, style: EdgeStyle & { c: string }, target: Item | null, side?: Side) {
+    const g = this.g, z = this.view.z;
+    g.strokeStyle = inkColor(style.c); g.lineWidth = 2; if (style.dash) g.setLineDash([7, 6]);
+    g.stroke(new Path2D(l.d)); g.setLineDash([]);
+    const heads = edgeHeads(l, style.heads); if (heads) g.stroke(new Path2D(heads));
+    if (!target) return;
+    const b = bounds(target);
+    g.strokeStyle = g.fillStyle = inkColor('blue'); g.lineWidth = 2 / z; g.strokeRect(b.x - 4 / z, b.y - 4 / z, b.w + 8 / z, b.h + 8 / z);
+    for (const s of SIDES) { const [px, py] = sidePoint(b, s); g.beginPath(); g.arc(px, py, (s === side ? 6 : 3.5) / z, 0, 7); g.fill(); }
+  }
+  /** Draw an arrow out of an item: with the Connect tool, or from one of the dots around a chosen item, which fixes the side. */
+  private connect(x: number, y: number, from = this.thing(x, y), sa?: Side): Action {
+    if (!from || from.t === 'edge') return { move() {}, up() {}, cancel() {} };
     let to = [x, y];
-    if (!from) return { move() {}, up() {}, cancel() {} };
-    const b = bounds(from), c = this.prefs.pen.c;
-    this.overlay = () => { const g = this.g; g.strokeStyle = inkColor(c); g.lineWidth = 2; g.beginPath(); g.moveTo(b.x + b.w / 2, b.y + b.h / 2); g.lineTo(to[0], to[1]); g.stroke(); };
+    const a = bounds(from), c = this.prefs.pen.c, style = this.prefs.edge ?? {};
+    this.overlay = () => {
+      const { target, side } = this.aim(to[0], to[1], [from.id]);
+      if (Math.hypot(to[0] - x, to[1] - y) < 6 / this.view.z) return;
+      this.preview(edgeCurve(a, target ? bounds(target) : { x: to[0], y: to[1], w: 0, h: 0 }, { ...style, sa, sb: side }), { ...style, c }, target, side);
+    };
     return {
       move: (_, x, y) => { to = [x, y]; this.redraw(); }, cancel: () => { this.overlay = null; },
       up: () => {
-        const [tx, ty] = to, target = this.hitItem(tx, ty), edge = (id: string): Item => ({ id: uid(), t: 'edge', from: from.id, to: id, c });
-        if (target?.id === from.id) return;
+        const [tx, ty] = to, { target, side } = this.aim(tx, ty, [from.id]);
+        const edge = (id: string): Item => ({ id: uid(), t: 'edge', from: from.id, to: id, c, ...style, ...(sa && { sa }), ...(side && { sb: side }) });
+        // Let go on the item itself, or without having moved: no arrow.
+        if (this.thing(tx, ty)?.id === from.id || Math.hypot(tx - x, ty - y) < 6 / this.view.z) return;
         if (target) this.add(edge(target.id)); else this.addCard(tx, ty - 24, id => [edge(id)]);
+      },
+    };
+  }
+  /** Drag one end of an arrow to another item, or to another side of the same one. */
+  private reattach(e: Edge, end: 'from' | 'to', x: number, y: number): Action {
+    const before = this.items, other = before.find(i => i.id === (end === 'from' ? e.to : e.from));
+    if (!other) return { move() {}, up() {}, cancel() {} };
+    let to = [x, y], moved = false;
+    const ob = bounds(other), line = (b: Box, side?: Side) => (end === 'to' ? edgeCurve(ob, b, { kind: e.kind, sa: e.sa, sb: side }) : edgeCurve(b, ob, { kind: e.kind, sa: side, sb: e.sb }));
+    this.overlay = () => { const { target, side } = this.aim(to[0], to[1], [other.id]); this.preview(line(target ? bounds(target) : { x: to[0], y: to[1], w: 0, h: 0 }, side), e, target, side); };
+    return {
+      move: (_, px, py) => { to = [px, py]; if (!moved && Math.hypot(px - x, py - y) > 4 / this.view.z) { moved = true; this.items = before.filter(i => i !== e); } this.redraw(); },
+      cancel: () => { this.items = before; this.overlay = null; },
+      up: () => {
+        this.items = before;
+        const { target, side } = this.aim(to[0], to[1], [other.id]);
+        if (!moved || !target) return;
+        const next: Edge = { ...e, [end]: target.id }; if (end === 'to') next.sb = side; else next.sa = side;
+        this.commit(before.map(i => (i === e ? next : i)), before); this.sel = new Set([e.id]);
       },
     };
   }
@@ -567,6 +633,10 @@ export class BoardView {
     const r = 12 / this.view.z, box = this.selBox(), before = this.items, tapAt = [e.clientX, e.clientY];
     const far = (e: PointerEvent) => Math.hypot(e.clientX - tapAt[0], e.clientY - tapAt[1]) > 4;
     const revert = () => { this.items = before; this.sync(); this.redraw(); };
+    const ports = this.ports(), port = ports?.pts.find(([, px, py]) => Math.hypot(px - x, py - y) < r);
+    if (ports && port) return this.connect(x, y, ports.item, port[0]);
+    const own = this.sel.size === 1 ? edgesOf(this.items).find(l => this.sel.has(l.e.id)) : undefined;
+    if (own) for (const end of ['to', 'from'] as const) { const [px, py] = end === 'to' ? own.end : own.start; if (Math.hypot(px - x, py - y) < r) return this.reattach(own.e, end, x, y); }
     if (box && Math.hypot(x - box.x - box.w, y - box.y - box.h) < r * 1.4) {
       const orig = this.selected(), only = orig.length === 1 && (orig[0].t === 'card' || orig[0].t === 'doc') ? orig[0] : null;
       return {
@@ -608,7 +678,7 @@ export class BoardView {
       };
     }
     const edge = edgesOf(this.items).find(c => nearCurve(c.pts, x, y, r));
-    if (edge) { return { move() {}, cancel() {}, up: () => { this.sel = new Set([edge.e.id]); this.drawBar(); } }; }
+    if (edge) { return { move() {}, cancel() {}, up: () => { if (e.shiftKey) this.sel.add(edge.e.id); else this.sel = new Set([edge.e.id]); this.drawBar(); if (this.doubleTap(tapAt)) void this.captionSel(); } }; }
     const poly = [x, y];
     this.overlay = () => {
       const g = this.g; g.beginPath(); for (let k = 0; k < poly.length; k += 2) g.lineTo(poly[k], poly[k + 1]); g.closePath();
@@ -795,6 +865,15 @@ export class BoardView {
     this.setTool('select'); this.insert(this.clone(items, this.view.x + w - box.x - box.w / 2, this.view.y + hh - box.y - box.h / 2));
   }
   private duplicate() { if (this.sel.size) this.insert(this.clone(this.withEdges(), 24, 24)); }
+  /** Change the chosen arrows, and draw the next ones the same way. */
+  private patchEdge(p: EdgeStyle) {
+    this.prefs.edge = { ...this.prefs.edge, ...p }; localStorage.setItem('inkmap.tools', JSON.stringify(this.prefs));
+    this.commit(this.items.map(i => (this.sel.has(i.id) && i.t === 'edge' ? { ...i, ...p } : i)));
+  }
+  private edgeMenus(at: HTMLElement, what: 'line' | 'ends', now: EdgeStyle, set: (p: EdgeStyle) => void) {
+    menu(at, what === 'line' ? [...EDGE_KINDS.map(([k, label]) => ({ label, on: (now.kind ?? 'curve') === k, run: () => set({ kind: k === 'curve' ? undefined : k }) })), { label: 'Dashed', on: !!now.dash, run: () => set({ dash: now.dash ? undefined : true }) }]
+      : EDGE_HEADS.map(([k, label]) => ({ label, on: (now.heads ?? 'end') === k, run: () => set({ heads: k === 'end' ? undefined : k }) })));
+  }
   private patch(p: Partial<Item>) { this.commit(this.items.map(i => (this.sel.has(i.id) ? ({ ...i, ...p } as Item) : i))); }
   private async linkSel() {
     const key = this.key, ids = new Set(this.sel), to = await this.hooks.pick('Link this to a note');
@@ -855,6 +934,10 @@ export class BoardView {
         !edge && (linked ? h('button', { type: 'button', onclick: () => this.patch({ link: undefined, lg: undefined }) }, 'Unlink') : h('button', { type: 'button', onclick: () => this.linkSel() }, icon('links'), 'Link')),
         pic && (pic.t === 'card' || pic.t === 'doc') && h('button', { type: 'button', title: pic.t === 'card' ? 'This card is on the canvas only' : 'This is a part of the page', onclick: (e: MouseEvent) => this.pageMenu(e.currentTarget as HTMLElement, pic) }, icon('doc'), pic.t === 'card' ? 'Canvas only' : 'In the page'),
         !edge && !(pic && (pic.t === 'card' || pic.t === 'doc')) && iconBtn('doc', 'Show this in the page, as a frame', () => this.frameSel()),
+        edge && h('button', { type: 'button', title: 'Curved, straight or in right angles; dashed', onclick: (e: MouseEvent) => this.edgeMenus(e.currentTarget as HTMLElement, 'line', this.selected().find(i => i.t === 'edge') ?? {}, p => this.patchEdge(p)) }, 'Line'),
+        edge && h('button', { type: 'button', title: 'Where the arrow heads are', onclick: (e: MouseEvent) => this.edgeMenus(e.currentTarget as HTMLElement, 'ends', this.selected().find(i => i.t === 'edge') ?? {}, p => this.patchEdge(p)) }, 'Ends'),
+        edge && h('button', { type: 'button', title: 'Let the arrow point the other way', onclick: () => this.commit(this.items.map(i => (this.sel.has(i.id) && i.t === 'edge' ? { ...i, from: i.to, to: i.from, sa: i.sb, sb: i.sa } : i))) }, 'Turn round'),
+        edge && iconBtn('label', 'Write on the arrow', () => this.captionSel()),
         !edge && iconBtn('label', pic?.t === 'shape' && pic.frame ? 'Name the frame' : 'Add a caption so search can find it', () => this.captionSel()),
         !edge && iconBtn('star', 'Marker', e => this.markSel(e.currentTarget as HTMLElement)),
         pic?.t === 'image' && iconBtn('crop', 'Crop', () => this.cropSel()),
@@ -989,6 +1072,12 @@ export class BoardView {
     if (style) opts.push(sep(), ...WIDTHS[t as 'pen'].map((w, k) => { const dot = h('i'); dot.style.cssText = `width:${5 + k * 4}px;height:${5 + k * 4}px`; return h('button', { type: 'button', cls: 'ib width', title: `Width ${w}`, 'aria-label': `Width ${w}`, 'aria-pressed': String(style.w === w), onclick: () => { style.w = w; this.savePrefs(); } }, dot); }));
     if (t === 'shape') opts.push(sep(), ...SHAPES.map(([k, n]) => iconBtn(k, n, () => { p.shape.kind = k; this.savePrefs(); }, { 'aria-pressed': String(p.shape.kind === k) })));
     if (t === 'shape') opts.push(iconBtn('fill', 'Fill', () => { p.shape.fill = !p.shape.fill; this.savePrefs(); }, { 'aria-pressed': String(p.shape.fill) }));
+    if (t === 'connect') {
+      const now = p.edge ?? {}, set = (e: EdgeStyle) => { p.edge = { ...p.edge, ...e }; this.savePrefs(); };
+      opts.push(sep(), ...EDGE_KINDS.map(([k, label]) => h('button', { type: 'button', cls: 'txt', 'aria-pressed': String((now.kind ?? 'curve') === k), onclick: () => set({ kind: k === 'curve' ? undefined : k }) }, label)),
+        h('button', { type: 'button', cls: 'txt', 'aria-pressed': String(!!now.dash), onclick: () => set({ dash: now.dash ? undefined : true }) }, 'Dashed'),
+        h('button', { type: 'button', cls: 'txt', title: 'Where the arrow heads are', onclick: (e: MouseEvent) => this.edgeMenus(e.currentTarget as HTMLElement, 'ends', p.edge ?? {}, set) }, EDGE_HEADS.find(x => x[0] === (now.heads ?? 'end'))![1]));
+    }
     if (t === 'eraser') opts.push(sep(), ...[false, true].map(w => h('button', { type: 'button', cls: 'txt', 'aria-pressed': String(p.whole === w), onclick: () => { p.whole = w; this.savePrefs(); } }, w ? 'Whole strokes' : 'Rub out')),
       ...[5, 9, 20, 44].map((r, k) => { const dot = h('i'); dot.style.cssText = `width:${5 + k * 4}px;height:${5 + k * 4}px`; return h('button', { type: 'button', cls: 'ib width', title: `Eraser size ${k + 1}`, 'aria-label': `Eraser size ${k + 1}`, 'aria-pressed': String(p.rub === r), onclick: () => { p.rub = r; this.savePrefs(); } }, dot); }),
       h('button', { type: 'button', cls: 'txt', title: 'Scribble over something with the pen to delete it', 'aria-pressed': String(p.scratch), onclick: () => { p.scratch = !p.scratch; this.savePrefs(); } }, 'Scratch out'));

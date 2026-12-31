@@ -2,9 +2,9 @@ import interExt from '@fontsource-variable/inter/files/inter-latin-ext-wght-norm
 import inter from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url';
 import literataExt from '@fontsource-variable/literata/files/literata-latin-ext-wght-normal.woff2?url';
 import literata from '@fontsource-variable/literata/files/literata-latin-wght-normal.woff2?url';
-import { arrowHead, bounds, inkAlpha, isBox, outline, overlaps, pathData, shapePath } from './ink.ts';
+import { bounds, inkAlpha, isBox, outline, overlaps, pathData, shapePath } from './ink.ts';
 import { pageMatrix, renderPdf } from './pdf.ts';
-import { contentBox, edgesOf, inkColor, INKS, isDark, themeAt } from './render.ts';
+import { contentBox, edgesOf, inkColor, paperColor, INKS, isDark, themeAt } from './render.ts';
 import type { Board, Box, BoxItem, Item, PdfPage } from './types.ts';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
@@ -133,7 +133,12 @@ export async function exportSVG(board: Board, live: Map<string, HTMLElement>, o:
     if (!marker && i.mark && i.t !== 'edge') { const b = bounds(i); out.push(`<text x="${n(b.x - 5)}" y="${n(b.y + 15)}" text-anchor="end" font-family="sans-serif" font-size="17">${esc(i.mark)}</text>`); }
     if (i.t === 'shape' && !marker) out.push(`<path d="${shapePath(i)}" fill="${i.fill ? inkColor(i.c, at(bounds(i))) : 'none'}" fill-opacity="0.18" stroke="${inkColor(i.c, at(bounds(i)))}" stroke-width="${i.sw}" stroke-linecap="round" stroke-linejoin="round"/>`);
   }
-  for (const { e, d, end, angle } of edgesOf(board.items)) out.push(`<path d="${d}${arrowHead(end[0], end[1], angle, 11)}" fill="none" stroke="${inkColor(e.c, dark)}" stroke-width="2" stroke-linecap="round"/>`);
+  for (const { e, d, heads, mid } of edgesOf(board.items)) {
+    const ink = inkColor(e.c, dark);
+    out.push(`<path d="${d}" fill="none" stroke="${ink}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"${e.dash ? ' stroke-dasharray="7 6"' : ''}/>`);
+    if (heads) out.push(`<path d="${heads}" fill="none" stroke="${ink}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`);
+    if (e.label) out.push(`<text x="${n(mid[0])}" y="${n(mid[1] + 4.5)}" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="500" fill="${ink}" stroke="${paperColor(dark)}" stroke-width="5" stroke-linejoin="round" paint-order="stroke">${esc(e.label)}</text>`);
+  }
   const [x, y, w, h] = [box.x - pad, box.y - pad, box.w + pad * 2, box.h + pad * 2].map(Math.round);
   // The picture carries the fonts its text is written in, so that it looks the same where they are not installed.
   const body = out.join(''), faces: string[] = [];
@@ -183,7 +188,10 @@ export async function exportPDF(board: Board, live: Map<string, HTMLElement>, sh
       if (i.t === 'stroke' && (i.tool === 'marker') === marker) page.drawSvgPath(pathData(outline(i)), { x: 0, y: 0, color: color(i.c), opacity: inkAlpha(i) });
       if (i.t === 'shape' && !marker) page.drawSvgPath(shapePath(i), { x: 0, y: 0, borderColor: color(i.c), borderWidth: i.sw, borderLineCap: LineCapStyle.Round, ...(i.fill && { color: color(i.c), opacity: 0.18 }) });
     }
-    for (const x of edgesOf(board.items)) if (items.includes(x.e)) page.drawSvgPath(x.d + arrowHead(x.end[0], x.end[1], x.angle, 11), { x: 0, y: 0, borderColor: color(x.e.c), borderWidth: 2 });
+    for (const x of edgesOf(board.items)) if (items.includes(x.e)) {
+      page.drawSvgPath(x.d, { x: 0, y: 0, borderColor: color(x.e.c), borderWidth: 2, borderLineCap: LineCapStyle.Round, ...(x.e.dash && { borderDashArray: [7, 6] }) });
+      if (x.heads) page.drawSvgPath(x.heads, { x: 0, y: 0, borderColor: color(x.e.c), borderWidth: 2, borderLineCap: LineCapStyle.Round });
+    }
     page.pushOperators(popGraphicsState());
   };
   // Something lying across two pages is drawn on both.
