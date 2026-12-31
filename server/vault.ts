@@ -188,6 +188,9 @@ export class Vault {
     if (/^(assets|data)(\/|$)/i.test(id)) throw new VaultError(400, 'The names "assets" and "data" are reserved');
     this.checkPath(id);
   }
+  /** A file InkMap keeps for itself beside the notes, such as a chat: its text, or null if there is none. Encrypted with the notes where they are. */
+  async kept(name: string): Promise<string | null> { if (!/^[a-z0-9][a-z0-9/._-]{0,120}$/.test(name) || name.includes('..')) throw new VaultError(400, 'Invalid name'); return this.text(`.inkmap/${name}`); }
+  setKept(name: string, text: string): Promise<void> { return this.lock(async () => { if (!/^[a-z0-9][a-z0-9/._-]{0,120}$/.test(name) || name.includes('..')) throw new VaultError(400, 'Invalid name'); await (await this.store()).write(`.inkmap/${name}`, Buffer.from(text)); }); }
   private async text(rel: string) { return (await (await this.store()).read(rel))?.toString('utf8') ?? null; }
 
   private parseBoard(raw: string | null, id: string): Board {

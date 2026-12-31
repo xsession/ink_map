@@ -49,6 +49,9 @@ import { BlogView } from './blog.ts';
 import { BookView } from './book.ts';
 import { KatalogView } from './katalogui.ts';
 import { TrackerView } from './trackerui.ts';
+import { ChatView } from './chatui.ts';
+import { LiveClient } from './liveclient.ts';
+import { Transaction } from '@codemirror/state';
 import { BurnView } from './burnui.ts';
 import { cutAt } from './parts.ts';
 import { bounds } from './ink.ts';
@@ -81,7 +84,7 @@ const PANE = new URLSearchParams(location.search).has('beside') && parent !== wi
 const mainPane = (): Main | undefined => (PANE ? (parent as Linked).inkmapMain : undefined);
 let mode: Mode = (localStorage.getItem('inkmap.mode' + OWN) as Mode) || (PANE ? 'page' : 'canvas');
 let reading = localStorage.getItem('inkmap.reading' + OWN) !== '0';
-let screen: 'note' | 'map' | 'tasks' | 'journal' | 'marked' | 'blog' | 'book' | 'katalog' | 'burn' | 'projects' = 'note';
+let screen: 'note' | 'map' | 'tasks' | 'journal' | 'marked' | 'blog' | 'book' | 'katalog' | 'burn' | 'projects' | 'chat' = 'note';
 let hasOffice = false;
 let shelf: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [], searches: [], kinds: {}, projects: [], plan: [] };
 const marks = (): [string, string][] => [...MARKS, ...shelf.marks];
@@ -190,10 +193,35 @@ async function createIn(folder: string, props: Record<string, PropValue>, tags: 
 // ---- saving ------------------------------------------------------------------
 let timer = 0, saving: Promise<void> | null = null;
 const status = h('span', { cls: 'status', role: 'status' });
+/** Who else has the open note open, shown beside the state of saving. */
+const peersEl = h('span', { cls: 'peers', hidden: true });
+function drawPeers(peers: { id: string; name: string }[]) {
+  peersEl.hidden = !peers.length;
+  const names = peers.map(p => p.name || 'Someone');
+  peersEl.title = peers.length ? `${names.join(', ')} ${peers.length === 1 ? 'has' : 'have'} this note open too. What each of you writes on the page appears for the other at once.` : '';
+  peersEl.replaceChildren(...names.slice(0, 4).map(n => h('i', {}, n.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || '?')), names.length === 1 ? ` ${names[0]} is here too` : ` ${names.length} others are here too`);
+}
+const live = new LiveClient({
+  name: () => localStorage.getItem('inkmap.me') ?? '',
+  text: p => (cur?.path === p ? cur.md : null),
+  saveOwn: async () => { await flush(); },
+  peers: (p, peers) => { if (cur?.path === p) drawPeers(peers); },
+  lost: p => { if (cur?.path !== p) return; const c = cur; void api.read(p).then(disk => { if (cur !== c) return; c.rev = disk.rev; if (disk.md !== c.md) { c.mdDirty = true; touch(); } }, () => {}); },
+  apply: (p, text, change) => {
+    if (cur?.path !== p) return;
+    cur.md = text;
+    // Where Markdown is written the change goes into the text as it stands, so the cursor stays; elsewhere the page is drawn again.
+    let done = false;
+    if (screen === 'note' && mode !== 'canvas' && !reading && !visualOn()) try { editor.view.dispatch({ changes: change, annotations: [Transaction.addToHistory.of(false), Transaction.remote.of(true)] }); done = editor.text === text; } catch { /* the text shown had fallen behind */ }
+    if (!done) { editor.load(text); drawPage(); }
+    clearTimeout(docTimer); docTimer = window.setTimeout(() => board.setDoc(cur?.md ?? ''), 300); drawPanel();
+  },
+  event: e => chatView.on(e),
+});
 const dirty = () => !!cur && (cur.mdDirty || cur.inkDirty);
 /** What the last save failed with, so that it is said once and not every three seconds. */
 let saveFail = '';
-function touch(wait = 500) { status.textContent = 'Saving…'; clearTimeout(timer); timer = window.setTimeout(() => void flush().catch(() => {}), wait); }
+function touch(wait = 500) { if (cur && live.isLive(cur.path)) live.changed(cur.path, cur.md); status.textContent = 'Saving…'; clearTimeout(timer); timer = window.setTimeout(() => void flush().catch(() => {}), wait); }
 
 /** Write pending changes. Rejects if they could not be saved. */
 /** This device may look and not change: set once the server says so. */
@@ -212,6 +240,8 @@ async function flush(): Promise<void> {
   clearTimeout(timer);
   if (readOnly) { if (cur) cur.mdDirty = cur.inkDirty = false; return; }
   while (saving) await saving.catch(() => {});
+  // A note that is written together with another window sends its text change by change; only its drawing is saved here.
+  if (cur && !cur.secret && live.isLive(cur.path)) { const c = cur; live.changed(c.path, c.md); c.mdDirty = false; await live.settle(c.path); if (!c.inkDirty) { status.textContent = 'Saved'; status.classList.remove('bad'); } }
   const n = cur;
   if (!n || !dirty()) return;
   const md = n.mdDirty ? n.md : undefined, ink = n.inkDirty ? n.board : undefined;
@@ -342,7 +372,7 @@ function markSeen(path: string) {
   try { localStorage.setItem('inkmap.seen', JSON.stringify(Object.fromEntries(keep))); } catch { /* storage is full; nothing depends on it */ }
 }
 function show(n: { path: string; md: string; board: Board; rev: Rev }, secret?: string, fresh = false) {
-  markSeen(n.path);
+  markSeen(n.path); live.setOpen(secret || readOnly ? '' : n.path); drawPeers([]);
   if (!PANE) toTab(n.path, fresh);
   if (cur) keepPlace();
   const moved = cur?.path !== n.path;
@@ -420,7 +450,7 @@ function goLine(line: number, text: string) {
   if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1800); }
 }
 /** Put the open note away, for example when its password should be asked again. */
-function putAway() { sound.close(); visual.close(); cur = null; editor.load(''); board.load('', emptyBoard(), ''); pageBody.replaceChildren(); panel.replaceChildren(); setTitle(''); crumb.textContent = ''; document.title = 'InkMap'; layout(); drawSide(); }
+function putAway() { live.setOpen(''); drawPeers([]); sound.close(); visual.close(); cur = null; editor.load(''); board.load('', emptyBoard(), ''); pageBody.replaceChildren(); panel.replaceChildren(); setTitle(''); crumb.textContent = ''; document.title = 'InkMap'; layout(); drawSide(); }
 /** Open a link; a note that does not exist yet is created. */
 const openTarget = run(async (t: string) => {
   const p = resolve(t);
@@ -1177,7 +1207,7 @@ const openCommands = run(async () => {
     ...(cur ? [{ label: 'Check spelling and grammar', run: () => proof() }, { label: 'New mind map', run: () => newDrawing('mindmap') }, { label: 'New state machine', run: () => newDrawing('statemachine') }, { label: 'Properties of this note', run: openProps }, { label: 'Copy a link to this paragraph', run: run(copyBlockLink) }, { label: 'Begin a new part of the page here', hint: 'A note of its own on the canvas', run: cutHere }, { label: 'Insert a table, board or calendar of notes', run: () => viewMenu(head, true) }, { label: 'Insert a template', run: run(insertTemplate) }, { label: 'Save this note as a template', run: run(saveTemplate) }, { label: 'Version history', run: run(versions) }, { label: 'Read aloud, or stop', run: readAloud }, { label: 'Replay the drawing', run: () => { if (mode === 'page') setMode('canvas'); setTimeout(() => board.replay(), 60); } }] : []),
     { label: 'Switch between the plain and the dense style', run: () => { localStorage.setItem('inkmap.look', document.documentElement.dataset.look === 'dense' ? 'plain' : 'dense'); rethemed(); layout(); } },
     ...([['Larger text', 1], ['Smaller text', -1]] as const).map(([label, n]) => ({ label, hint: `${sizeOf()} %`, run: () => { hooks.size(SIZES[Math.max(0, Math.min(SIZES.length - 1, SIZES.indexOf(sizeOf()) + n))]); toast(`Text size ${sizeOf()} %`); } })),
-    { label: 'Blog: write and publish posts', run: () => openBlog() }, { label: 'Book: write in Typst and see the pages', run: () => openBook() }, { label: 'Projects: issues, board and backlog', run: () => openProjects() }, { label: 'Catalogs: the files on your discs and devices', run: () => openKatalog() }, { label: 'Disc writer: burn CD, DVD and Blu-ray', run: () => openBurn() },
+    { label: 'Blog: write and publish posts', run: () => openBlog() }, { label: 'Book: write in Typst and see the pages', run: () => openBook() }, { label: 'Projects: issues, board and backlog', run: () => openProjects() }, { label: 'Chat: channels and conversations', run: () => openChat() }, { label: 'Catalogs: the files on your discs and devices', run: () => openKatalog() }, { label: 'Disc writer: burn CD, DVD and Blu-ray', run: () => openBurn() },
     { label: 'Import from OneNote, Word or the web', run: importMenu },
     ...(cur ? [{ label: 'Paper copy of this note as QR codes', run: run(paperCopy) }] : []), { label: 'Paper copy of any file as QR codes', run: paperFile }, ...(cur ? [{ label: 'Disc copy of this note as QR codes', run: run(() => discCopy()) }] : []), { label: 'Disc copy of any file as QR codes', run: discFile }, { label: 'Restore from QR pages', run: () => paperRestore() },
     ...(cur?.path.startsWith(FOLDER) ? [{ label: 'Use this template for new notes in…', run: run(assignTemplate) }] : []),
@@ -1195,6 +1225,10 @@ const trackerView = new TrackerView({ notes: () => index.notes, projects: () => 
   folders: () => [...new Set(index.notes.map(n => n.path.slice(0, n.path.lastIndexOf('/'))).filter(Boolean))].sort(), fail: e => fail(e),
   me: () => localStorage.getItem('inkmap.me') ?? '', setMe: n => localStorage.setItem('inkmap.me', n.slice(0, 60)), seen: () => seenNotes(), spent: keys => api.spent(keys), githubSync: async key => { await flushAll(); const r = await api.githubSync(key); await refresh(); await beside()?.reload(); return r; }, plan: () => shelf.plan, savePlan: async b => { await setShelf({ plan: b }); }, tasks: () => api.tasks() });
 const openProjects = run(async () => { board.finishEditing(); await flush(); screen = 'projects'; layout(); drawSide(); trackerView.show(); });
+const chatView = new ChatView({ me: () => localStorage.getItem('inkmap.me') ?? '', setMe: n => localStorage.setItem('inkmap.me', n.slice(0, 60)), fail: e => fail(e), open: t => openTarget(t),
+  people: () => [...new Set(shelf.projects.flatMap(p => p.people))], shown: () => screen === 'chat', show: () => openChat(),
+  waiting: n => { chatBtn.dataset.count = n ? String(Math.min(99, n)) : ''; chatBtn.classList.toggle('has', n > 0); } });
+const openChat = run(async () => { board.finishEditing(); await flush(); screen = 'chat'; layout(); drawSide(); chatView.show(); });
 const katalogView = new KatalogView(e => fail(e));
 const openKatalog = run(async () => { board.finishEditing(); await flush(); screen = 'katalog'; layout(); drawSide(); await katalogView.load(); });
 const burnView = new BurnView(e => fail(e), { note: () => !!cur, codes: file => void run(() => discCopy(file))(), back: d => void paperRestore(d) });
@@ -1328,6 +1362,7 @@ const nowBtn = h('button', { type: 'button', cls: 'nav', title: 'Choose one thin
 const moreBtn = h('button', { type: 'button', cls: 'nav less', onclick: () => setWant('calm', !want('calm')) }, icon('more'), 'More');
 const blogBtn = h('button', { type: 'button', cls: 'nav not-app', title: 'Write and publish the posts of your blog', onclick: () => openBlog() }, icon('blog'), 'Blog');
 const bookBtn = h('button', { type: 'button', cls: 'nav not-app', title: 'Write a book in Typst and see its pages', onclick: () => openBook() }, icon('book'), 'Book');
+const chatBtn = h('button', { type: 'button', cls: 'nav extra not-app chat-nav', title: 'Chat: channels and conversations with whoever uses this notes folder', onclick: () => openChat() }, icon('speak'), 'Chat');
 const projectsBtn = h('button', { type: 'button', cls: 'nav extra', title: 'Projects: issues on a board, a backlog with sprints, and a list', onclick: () => openProjects() }, icon('project'), 'Projects');
 const katalogBtn = h('button', { type: 'button', cls: 'nav extra not-app', title: 'Lists of the files on your discs and devices, to search while they are away', onclick: () => openKatalog() }, icon('catalog'), 'Catalogs');
 const burnBtn = h('button', { type: 'button', cls: 'nav extra not-app', title: 'Burn images, files and audio to CD, DVD and Blu-ray; copy discs into images', onclick: () => openBurn() }, icon('disc'), 'Disc writer');
@@ -1342,7 +1377,7 @@ const tagsHead = h('p', { cls: 'tree-head extra' }, 'Tags');
 const side = h('aside', { cls: 'side', 'aria-label': 'Sidebar' },
   h('div', { cls: 'brand' }, h('button', { type: 'button', cls: 'space', title: 'InkMap: settings, commands, sync, light or dark', onclick: (e: MouseEvent) => spaceMenu(e.currentTarget as HTMLElement) }, h('img', { src: '/icon.svg', alt: '', width: '24', height: '24' }), h('b', {}, 'InkMap'), icon('pick')), iconBtn('menu', 'Hide the sidebar', () => showSide(false))),
   h('div', { cls: 'search-row' }, h('div', { cls: 'search' }, icon('search'), search, iconBtn('filter', 'Filters, saved searches, find and replace', e => filterMenu(e.currentTarget as HTMLElement))), iconBtn('plus', 'New note', () => newNote(), { cls: 'ib new' })),
-  h('div', { cls: 'navs' }, nowBtn, h('div', { cls: 'nav-row' }, h('button', { type: 'button', cls: 'nav', onclick: () => journal() }, icon('journal'), 'Journal'), calBtn), tasksBtn, blogBtn, bookBtn, projectsBtn, katalogBtn, burnBtn, markedBtn, mapBtn, aiBtn,
+  h('div', { cls: 'navs' }, nowBtn, h('div', { cls: 'nav-row' }, h('button', { type: 'button', cls: 'nav', onclick: () => journal() }, icon('journal'), 'Journal'), calBtn), tasksBtn, blogBtn, bookBtn, projectsBtn, chatBtn, katalogBtn, burnBtn, markedBtn, mapBtn, aiBtn,
     h('button', { type: 'button', cls: 'nav', title: 'Settings: handwriting, encryption, sync, assistant, plugins, shortcuts', onclick: () => openSettings() }, icon('gear'), 'Settings'), moreBtn),
   h('div', { cls: 'scroll' }, clashBtn, tree, tagsHead, tags, h('p', { cls: 'tree-head' }, 'Others'),
     h('button', { type: 'button', cls: 'nav', title: 'New from a template, or make one', onclick: (e: MouseEvent) => newMenu(e.currentTarget as HTMLElement) }, icon('template'), 'Templates'),
@@ -1393,7 +1428,7 @@ function dropOn(el: HTMLElement, p: string, dir: string, sorted: (dir: string) =
   }));
 }
 function drawSide() {
-  calBtn.setAttribute('aria-pressed', String(screen === 'journal')); mapBtn.setAttribute('aria-pressed', String(screen === 'map')); tasksBtn.setAttribute('aria-pressed', String(screen === 'tasks')); blogBtn.setAttribute('aria-pressed', String(screen === 'blog')); bookBtn.setAttribute('aria-pressed', String(screen === 'book')); projectsBtn.setAttribute('aria-pressed', String(screen === 'projects')); katalogBtn.setAttribute('aria-pressed', String(screen === 'katalog')); burnBtn.setAttribute('aria-pressed', String(screen === 'burn')); markedBtn.setAttribute('aria-pressed', String(screen === 'marked'));
+  calBtn.setAttribute('aria-pressed', String(screen === 'journal')); mapBtn.setAttribute('aria-pressed', String(screen === 'map')); tasksBtn.setAttribute('aria-pressed', String(screen === 'tasks')); blogBtn.setAttribute('aria-pressed', String(screen === 'blog')); bookBtn.setAttribute('aria-pressed', String(screen === 'book')); projectsBtn.setAttribute('aria-pressed', String(screen === 'projects')); chatBtn.setAttribute('aria-pressed', String(screen === 'chat')); katalogBtn.setAttribute('aria-pressed', String(screen === 'katalog')); burnBtn.setAttribute('aria-pressed', String(screen === 'burn')); markedBtn.setAttribute('aria-pressed', String(screen === 'marked'));
   const list = tree.parentElement, top = list?.scrollTop ?? 0;
   clashBtn.hidden = !index.clashes; clashBtn.replaceChildren(icon('warn'), `${index.clashes} conflicting ${index.clashes === 1 ? 'copy' : 'copies'}`);
   if (filter.q) tree.replaceChildren(...(hits.length ? hits.map(x => row(x.path, 0, x.snippet || folderOf(x.path))) : [h('p', { cls: 'muted' }, hasModel ? 'No notes match.' : 'No notes match. To search handwriting, set it up in Settings.')]));
@@ -1635,16 +1670,16 @@ const recBtn = iconBtn('mic', 'Record sound, or play it' + keys.hint('record'), 
 const linksBtn = iconBtn('links', 'Links and backlinks', () => { panelOpen = !panelOpen; localStorage.setItem('inkmap.panel', panelOpen ? '1' : '0'); layout(); drawPanel(); });
 const blank = h('div', { cls: 'blank' }, h('p', {}, 'No note is open.'), h('button', { type: 'button', cls: 'primary', onclick: () => newNote('') }, 'New note'));
 const head = h('header', { cls: 'head' }, iconBtn('menu', 'Show or hide the sidebar', () => showSide(document.body.classList.contains('side-off'))),
-  seg, h('div', { cls: 'names' }, crumb, title, days), tagRow, status, h('span', { cls: 'break' }), recBtn, readBtn, linksBtn, iconBtn('more', 'Note actions', e => noteMenu(e.currentTarget as HTMLElement)),
+  seg, h('div', { cls: 'names' }, crumb, title, days), tagRow, peersEl, status, h('span', { cls: 'break' }), recBtn, readBtn, linksBtn, iconBtn('more', 'Note actions', e => noteMenu(e.currentTarget as HTMLElement)),
   PANE && iconBtn('open', 'Move into a tab', () => { if (cur) void mainPane()?.open(cur.path, 'tab').catch(fail); }), PANE && iconBtn('close', 'Close this pane', () => { void mainPane()?.close().catch(fail); }));
-const mainEl = h('main', {}, page, board.el, map.el, tasksEl, markedEl, journalView.el, blogView.el, bookView.el, katalogView.el, trackerView.el, burnView.el, blank, panel, plugins.el, talk.el);
+const mainEl = h('main', {}, page, board.el, map.el, tasksEl, markedEl, journalView.el, blogView.el, bookView.el, katalogView.el, trackerView.el, chatView.el, burnView.el, blank, panel, plugins.el, talk.el);
 const work = h('div', { cls: 'work' }, tabBar, h('div', { cls: 'sheet' }, nowBar.el, head, wasBar, mainEl, sound.el));
 document.body.classList.toggle('pane', PANE);
 document.getElementById('app')!.append(side, work, split, sound.pill, dictate.el, speech.bar, h('button', { type: 'button', cls: 'txt unfocus', onclick: () => focusMode() }, 'Show everything'));
 function layout() {
   const note = screen === 'note' && !!cur;
   page.hidden = !note || mode === 'canvas'; board.el.hidden = !note || mode === 'page';
-  map.el.hidden = screen !== 'map'; tasksEl.hidden = screen !== 'tasks'; markedEl.hidden = screen !== 'marked'; recBtn.hidden = !note || PANE; recBtn.classList.toggle('has', !!cur?.board.audio?.length); if (!note) sound.close(); journalView.el.hidden = screen !== 'journal'; if (screen !== 'blog' && !blogView.el.hidden) void blogView.leave(); blogView.el.hidden = screen !== 'blog'; if (screen !== 'book' && !bookView.el.hidden) void bookView.leave(); bookView.el.hidden = screen !== 'book'; katalogView.el.hidden = screen !== 'katalog'; trackerView.el.hidden = screen !== 'projects'; if (screen !== 'burn') burnView.leave(); burnView.el.hidden = screen !== 'burn'; blank.hidden = screen !== 'note' || !!cur; panel.hidden = !note || !panelOpen;
+  map.el.hidden = screen !== 'map'; tasksEl.hidden = screen !== 'tasks'; markedEl.hidden = screen !== 'marked'; recBtn.hidden = !note || PANE; recBtn.classList.toggle('has', !!cur?.board.audio?.length); if (!note) sound.close(); journalView.el.hidden = screen !== 'journal'; if (screen !== 'blog' && !blogView.el.hidden) void blogView.leave(); blogView.el.hidden = screen !== 'blog'; if (screen !== 'book' && !bookView.el.hidden) void bookView.leave(); bookView.el.hidden = screen !== 'book'; katalogView.el.hidden = screen !== 'katalog'; trackerView.el.hidden = screen !== 'projects'; chatView.el.hidden = screen !== 'chat'; if (screen !== 'burn') burnView.leave(); burnView.el.hidden = screen !== 'burn'; blank.hidden = screen !== 'note' || !!cur; panel.hidden = !note || !panelOpen;
   head.classList.toggle('bare', !note); readBtn.hidden = !note || mode === 'canvas';
   linksBtn.setAttribute('aria-pressed', String(panelOpen));
   for (const b of seg.children) b.setAttribute('aria-pressed', String((b as HTMLElement).dataset.m === mode));
@@ -1682,7 +1717,7 @@ if (!PANE) void matchSpelling().catch(() => {});
 async function start() {
   const st = await api.status();
   // A paired device is told who uses it, and whether it may only read: then nothing here offers to change a note.
-  loadTracking();
+  loadTracking(); void live.start();
   if (st.me?.person) localStorage.setItem('inkmap.me', st.me.person);
   if (st.me?.read) { readOnly = true; document.documentElement.dataset.readonly = '1'; reading = true; }
   hasVisual = await Visual.there(); hasModel = st.model; hasOffice = st.office;

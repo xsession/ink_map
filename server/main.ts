@@ -19,6 +19,9 @@ import { repoLook, repoZip } from './qrrepo.ts';
 import { foldersState, loadFolders, setWork } from './folders.ts';
 import { Activity } from './activity.ts';
 import { GitHub } from './github.ts';
+import { Push } from './push.ts';
+import { Chat } from './chat.ts';
+import { Live } from './live.ts';
 import { Katalog } from './katalog.ts';
 import { Burner } from './burn.ts';
 import { Idle } from './idle.ts';
@@ -58,6 +61,7 @@ async function enter(root: string) {
 await loadFolders();
 const activity = new Activity(); await activity.load();
 const github = new GitHub(); await github.load();
+const push = new Push(), chat = new Chat(push), live = new Live(push, () => vault);
 let { vault, sync, assistant, idle, backups, seat } = await enter(place.root);
 if (!opt['no-examples'] && place.from !== 'saved' && (await vault.state()) === 'plain') await seed(vault);
 let moving = false;
@@ -108,7 +112,7 @@ async function file(res: http.ServerResponse, abs: string, cache: string) {
 }
 
 /** What a device that may only read may still send: it asks for something and changes nothing. */
-const READS = /^\/api\/(ping|activity\/spent|unlock|note-open|proof|katalog\/(search|differences|explore|statistics)|disc\/room|burn\/(look|preview)|qr\/repo)$/;
+const READS = /^\/api\/(ping|live\/open|activity\/spent|unlock|note-open|proof|katalog\/(search|differences|explore|statistics)|disc\/room|burn\/(look|preview)|qr\/repo)$/;
 /** `near` is true for requests from this computer. */
 async function api(req: http.IncomingMessage, url: URL, near: boolean, me: { person: string; read: boolean } | null = null): Promise<unknown> {
   const here = () => { if (!near) throw new VaultError(403, 'Change this on the computer where InkMap runs'); };
@@ -147,7 +151,17 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean, me: { per
     case 'GET /api/search': return vault.search(q('q'));
     case 'GET /api/note': return vault.read(q('path'));
     case 'POST /api/note': return vault.create(b.path, b.md, b.board, b.unique);
-    case 'PUT /api/note': return vault.save(b.path, b.rev ?? {}, b.md, b.board);
+    case 'PUT /api/note': { const r = await vault.save(b.path, b.rev ?? {}, b.md, b.board); if (b.md !== undefined) await live.changed(String(b.path)); return r; }
+    case 'POST /api/live/open': return live.open(String(b.client ?? ''), typeof b.path === 'string' ? b.path : '', me?.person || String(b.name ?? ''));
+    case 'POST /api/live/join': return live.join(String(b.client ?? ''), String(b.path ?? ''));
+    case 'POST /api/live/change': return live.change(String(b.client ?? ''), String(b.path ?? ''), Number(b.version), b.changes);
+    case 'POST /api/live/save': await live.save(String(b.path ?? '')); return {};
+    case 'GET /api/live/since': return live.since(q('client'), q('path'), Number(q('version')));
+    case 'GET /api/chat': return { channels: await chat.channels(vault) };
+    case 'GET /api/chat/messages': return chat.messages(vault, q('channel'), Number(q('before')) || Infinity);
+    case 'POST /api/chat/channel': return chat.create(vault, b);
+    case 'POST /api/chat/send': return chat.send(vault, b.channel, me?.person || b.who, b.text);
+    case 'POST /api/chat/remove': await chat.remove(vault, b.channel, b.id); return {};
     case 'POST /api/note-lock': return vault.lockNote(String(b.path), b.password);
     case 'POST /api/note-open': return vault.openNote(String(b.path), String(b.password));
     case 'PUT /api/note-locked': if (typeof b.md !== 'string' || !b.board) throw new VaultError(400, 'Invalid note'); return vault.saveLocked(String(b.path), String(b.password), b.rev ?? {}, b.md, b.board);
@@ -155,8 +169,8 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean, me: { per
     case 'PUT /api/backup':
       here();
       await backups.set(String(b.dir ?? ''), Number(b.keep)); return backups.state;
-    case 'POST /api/rename': return vault.rename(b.from, b.to);
-    case 'POST /api/trash': await vault.trash(b.path); return {};
+    case 'POST /api/rename': await live.moved(String(b.from), String(b.to)); return vault.rename(b.from, b.to);
+    case 'POST /api/trash': await live.moved(String(b.path), ''); await vault.trash(b.path); return {};
     case 'POST /api/ping': return {};
     case 'POST /api/replace': return vault.replace({ find: String(b.find ?? ''), to: String(b.to ?? ''), kind: b.kind === 'tag' ? 'tag' : 'text', matchCase: b.matchCase === true, word: b.word === true }, Array.isArray(b.paths) ? b.paths : undefined);
     case 'GET /api/plugins': return { dir: plugins.dir, list: await plugins.list() };
@@ -345,6 +359,12 @@ const answer = (near: boolean): http.RequestListener => async (req, res) => {
       let o: unknown; try { o = JSON.parse(url.searchParams.get('o') ?? '{}'); } catch { o = {}; }
       const most = Math.min(10000, Math.max(1, Number(url.searchParams.get('max')) || 100)) * 1e6;
       res.writeHead(200, { 'content-type': 'application/zip', 'cache-control': 'no-store' }).end(await repoZip(url.searchParams.get('dir'), o, most)); return;
+    }
+    if (p === '/events') {
+      // One open line for each window: what happens is told down it.
+      const id = url.searchParams.get('client') ?? '';
+      if (!/^[A-Za-z0-9_-]{8,40}$/.test(id) || req.headers['x-inkmap'] !== '1') throw new VaultError(400, 'Invalid request');
+      push.open(id, me?.person || (url.searchParams.get('name') ?? '').slice(0, 60), res); return;
     }
     if (p === '/disc-look') {
       if (!near && !lan.tools) throw new VaultError(403, 'A track is read back on the computer where InkMap runs');

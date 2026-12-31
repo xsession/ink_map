@@ -193,6 +193,36 @@ sprint rewrites the property in its issues; a project's key and notebook stay as
 - **Contents:** a line that holds only `[toc]` shows the headings of the page as a list in the reading view; a click
   goes to the heading.
 
+### Chat
+
+**Chat** in the sidebar holds channels for everybody and conversations between named people.
+
+- A message reaches every window that has InkMap open on the same notes folder at once: the computer where InkMap
+  runs and the devices paired with it. The sidebar counts what you have not read; a message in a conversation of
+  yours, or one that names you with an `@`, is also said wherever you are.
+- `[[A note]]`, the key of an issue such as `INK-12`, web addresses and `@names` in a message become links.
+- *New channel…* makes a channel; *New conversation…* one between you and the people you name. It is shown only to
+  them, but it is not secret: whoever can open the notes folder itself can read it.
+- Messages are kept with the notes folder, in `.inkmap/chat`, encrypted where the notes are. Anyone can remove a
+  message for everybody. There are no threads, reactions or attachments.
+
+### Writing a note together
+
+When two windows have the same note open, they write it together.
+
+- Beside the state of saving it says who else is here. What one writes on the page appears for the other at once,
+  and both can type at the same time, also in the same line: nobody's typing is thrown away.
+- Nothing has to be turned on. A note that only one window has open is saved as it always was; the moment a second
+  one opens it, its text is held by InkMap, changes go across one by one, and the file is written a moment after the
+  last change.
+- It works for the text of the page however it is written: as Markdown, in the visual editor, or in a text card of
+  the page on the canvas. Where Markdown is written the cursor stays in place when the other writes; in the visual
+  editor the page is set anew, which can move it.
+- Not shared in this way: the drawing and the cards of the canvas, which are saved as before, so two people drawing
+  on one canvas at once still get a copy of the other's version; and notes with their own password.
+- It needs the windows to reach the same InkMap: paired devices of one computer. Two computers that share a folder
+  through a sync program do not write together.
+
 ### Planner
 
 The *Planner* tab under **Projects** shows a week with the days side by side and sets time aside for work.
