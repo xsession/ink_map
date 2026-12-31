@@ -663,6 +663,7 @@ const board = new BoardView({
   changed: b => { if (cur) { cur.board = b; cur.inkDirty = true; touch(); readSoon(); if (mode === 'both' && reading && cur.md.includes('![[#^')) { clearTimeout(frameTimer); frameTimer = window.setTimeout(drawPage, 700); } } },
   open: t => openTarget(t), openPage: () => { setMode('both'); }, pick: t => pick(t).catch(e => { fail(e); return null; }),
   caption: v => ask({ title: 'Caption for search', value: v, placeholder: 'What does this say?' }),
+  layerName: v => ask({ title: v ? 'Name of the layer' : 'New layer', value: v, placeholder: 'For example: Notes, Wiring, Sketch', ok: v ? 'Rename' : 'Create' }),
   extract: async items => {
     const name = await ask({ title: 'Move to a new note', placeholder: 'Note name', ok: 'Move' });
     if (!name) return null;
@@ -935,7 +936,7 @@ function noteMenu(at: HTMLElement) {
     ...(cur.board.items.some(i => i.t === 'stroke') ? [{ label: 'Replay the drawing', icon: 'play', run: () => { if (mode === 'page') setMode('canvas'); setTimeout(() => board.replay(), 60); } }] : []),
     ...(__APP__ ? [] : [{ label: cur.secret ? 'Remove the password' : 'Lock with a password…', icon: 'lock', run: run(cur.secret ? unlockNote : lockNote) }]),
     ...(cur.path.startsWith(FOLDER) ? [{ label: 'New note from this template', icon: 'template', run: run(() => fromTemplate(cur!.path)) }, { label: 'Use for new notes in…', icon: 'template', run: run(assignTemplate) }] : []),
-    { label: 'Export canvas as a draw.io file', icon: 'shape', run: run(async () => { if (!cur) return; board.finishEditing(); await flush(); const { toDrawio } = await import('./drawio.ts'), { inkColor } = await import('./render.ts'); download(new Blob([toDrawio(cur.board, c => inkColor(c, false), baseName(cur.path))], { type: 'application/xml' }), `${baseName(cur.path)}.drawio`); }) },
+    { label: 'Export canvas as a draw.io file', icon: 'shape', run: run(async () => { if (!cur) return; board.finishEditing(); await flush(); const { toDrawio } = await import('./drawio.ts'), { inkColor } = await import('./render.ts'); download(new Blob([toDrawio({ ...cur.board, items: cur.board.items.filter(i => !i.off) }, c => inkColor(c, false), baseName(cur.path))], { type: 'application/xml' }), `${baseName(cur.path)}.drawio`); }) },
     { label: 'Export canvas as PDF…', icon: 'doc', run: () => menu(at, [...Object.entries(SHEETS).map(([k, s]) => ({ label: `${s[0]} pages`, icon: 'doc', run: run(() => exportCanvas('pdf', k)) })), { label: 'One large page', icon: 'fit', run: run(() => exportCanvas('pdf')) }]) }, { label: 'Export canvas as PNG', icon: 'image', run: run(() => exportCanvas('png')) }, { label: 'Export canvas as SVG', icon: 'shape', run: run(() => exportCanvas('svg')) },
     { label: 'Print page or save as PDF', icon: 'doc', run: () => { setMode('page'); setReading(true); setTimeout(print, 100); } },
     { label: 'Paper copy as QR codes…', icon: 'qr', run: run(paperCopy) },

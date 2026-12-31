@@ -4,6 +4,8 @@ interface Base {
   id: string;
   /** Items with the same value here are one group: they are chosen and moved together. */
   grp?: string;
+  /** The layer it lies in, by its id; without one it lies in the lowest. `off` while that layer is hidden. */
+  layer?: string; off?: true;
   /** Note this item points to; items sharing `lg` form one ink link. */
   link?: string;
   lg?: string;
@@ -26,6 +28,8 @@ export type ShapeKind = 'rect' | 'round' | 'ellipse' | 'diamond' | 'pill' | 'par
 export interface Shape extends Base { t: 'shape'; kind: ShapeKind; x: number; y: number; w: number; h: number; c: string; sw: number; fill?: boolean;
   /** A colour of its own for the inside, the text written in its middle, and a dashed outline. */
   fc?: string; text?: string; dash?: true;
+  /** How far it is turned about its middle, in degrees clockwise. */
+  rot?: number;
   /** A frame: what lies inside it can be shown in the page. Its `label` is its name. */
   frame?: true }
 /** Card and doc heights are measured from their content. */
@@ -48,7 +52,9 @@ export type EdgeKind = 'curve' | 'straight' | 'elbow';
  */
 export interface Edge extends Base { t: 'edge'; from: string; to: string; c: string; kind?: EdgeKind; heads?: 'both' | 'none'; dash?: true; sa?: Side; sb?: Side;
   /** The look of its heads: an open angle without this, else a filled triangle, a diamond or a dot. */
-  head?: 'block' | 'diamond' | 'dot' }
+  head?: 'block' | 'diamond' | 'dot';
+  /** Points the line passes through on its way, in order. */
+  via?: [number, number][] }
 
 export type BoxItem = Card | Doc | Picture | Portal | PdfPage | Attachment;
 export type Item = Stroke | Shape | BoxItem | Edge;
@@ -62,11 +68,15 @@ export interface Recording { id: string; src: string; at: number; ms: number; na
   gaps?: [ms: number, len: number][];
   /** Lines typed meanwhile: how far into the sound, and their text. */
   typed?: [ms: number, line: string][] }
+/** A layer of the canvas: what lies in it can be hidden, or kept from being changed. */
+export interface Layer { id: string; name: string; hidden?: true; locked?: true }
 /** A comment on a note, or on a passage of it: who wrote it and when; `done` once it is settled. */
 export interface Remark { id: string; who: string; at: number; text: string; done?: true; /** The passage of the page it is about. */ quote?: string }
 export interface Board { version: 1; paper: Paper; items: Item[]; docHidden?: boolean;
   /** Parts of the page that are not shown on the canvas. */
   partsOff?: string[]; ocr?: InkLine[]; places?: Place[]; audio?: Recording[];
+  /** The layers of the canvas from the lowest up, above the one that everything without a layer lies in. */
+  layers?: Layer[];
   /** What was said about the note, oldest first. */
   comments?: Remark[];
   /** The names of those who watch the note. */

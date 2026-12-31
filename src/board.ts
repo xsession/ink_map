@@ -9,9 +9,10 @@ import { contentBox, drawInk, edgesOf, INKS, inkColor, isDark, linkGroups, theme
 import { answer } from './calc.ts';
 import { align, distribute, snap, type Align } from './arrange.ts';
 import { fromDrawio, unpackDrawio } from './drawio.ts';
+import { flow } from './layout.ts';
 import { CLOSED, isClosed, SHAPE_NAMES, shapeIcon, textBox } from './shapes.ts';
 import { momentOf } from './sound.ts';
-import { emptyBoard, uid, type Board, type Box, type BoxItem, type Card, type Doc, type Edge, type EdgeKind, type Item, type Nib, type Paper, type Recording, type PdfPage, type Place, type Shape, type ShapeKind, type Side, type Stroke } from './types.ts';
+import { emptyBoard, uid, type Board, type Box, type BoxItem, type Card, type Doc, type Edge, type Layer, type EdgeKind, type Item, type Nib, type Paper, type Recording, type PdfPage, type Place, type Shape, type ShapeKind, type Side, type Stroke } from './types.ts';
 
 export type Tool = 'select' | 'pen' | 'marker' | 'eraser' | 'shape' | 'card' | 'connect' | 'pan' | 'room' | 'laser';
 export interface Hooks {
@@ -23,6 +24,8 @@ export interface Hooks {
   /** Ask for a note to link to; null if cancelled. */
   pick(title: string): Promise<string | null>;
   caption(current: string): Promise<string | null>;
+  /** Ask for the name of a layer; null if cancelled. */
+  layerName(current: string): Promise<string | null>;
   extract(items: Item[]): Promise<string | null>;
   upload(f: Blob): Promise<string>;
   attach(f: File): Promise<string>;
@@ -126,7 +129,7 @@ export class BoardView {
   load(key: string, board: Board, md: string) {
     this.commitEdit?.(); this.action?.cancel(); this.action = null;
     this.stopShow(); this.fade = undefined; this.laser = [];
-    this.endCut?.(); this.key = key; this.md = md; this.parts = partsOf(md); this.shown.clear(); this.sel.clear(); this.undos = []; this.redos = [];
+    this.endCut?.(); this.key = key; this.md = md; this.parts = partsOf(md); this.shown.clear(); this.sel.clear(); this.undos = []; this.redos = []; this.layer = '';
     for (const n of this.nodes.values()) n.el.remove();
     this.nodes.clear();
     this.board = board;
@@ -179,11 +182,45 @@ export class BoardView {
     // New things remember their moment, and the recording that was playing.
     const old = new Set(before.map(i => i.id)), rec = this.hooks.playing(), at = Date.now();
     if (this.items !== next) next = next.map(i => (old.has(i.id) || i.t === 'edge' || i.t === 'doc' ? i : { ...i, at: i.at ?? at, ...(rec && !i.rec && { rec }) }));
+    // New things go into the layer that is worked in, and layers lie on each other in their order.
+    const layers = this.board.layers ?? [];
+    if (layers.length) {
+      const inLayer = layers.find(l => l.id === this.layer);
+      if (inLayer) next = next.map(i => (old.has(i.id) || i.layer || i.t === 'edge' || i.t === 'doc' ? i : { ...i, layer: inLayer.id }));
+      const rank = new Map(layers.map((l, k) => [l.id, k + 1])), of = (i: Item) => (i.t === 'edge' ? Infinity : rank.get(i.layer ?? '') ?? 0);
+      if (next.some((i, k) => k > 0 && of(next[k - 1]) > of(i))) next = next.map((i, k) => ({ i, k })).sort((a, b) => of(a.i) - of(b.i) || a.k - b.k).map(x => x.i);
+    }
     this.items = next;
     for (const id of this.sel) if (!ids.has(id)) this.sel.delete(id);
     this.sync(); this.emit(); this.drawBar(); this.redraw();
   }
   private add(...items: Item[]) { this.commit([...this.items, ...items]); }
+  /** The layer new things go into; '' for the lowest, which has no name. */
+  private layer = '';
+  private setLayers(layers: Layer[], items = this.items) { this.board = { ...this.board, layers: layers.length ? layers : undefined }; this.commit(items); }
+  /** Hide or lock a layer: what lies in it is not drawn, or is drawn and cannot be taken hold of. */
+  private layerState(l: Layer, p: { hidden?: boolean; locked?: boolean }) {
+    const next: Layer = { id: l.id, name: l.name, ...((p.hidden ?? !!l.hidden) && { hidden: true as const }), ...((p.locked ?? !!l.locked) && { locked: true as const }) };
+    this.setLayers((this.board.layers ?? []).map(x => (x.id === l.id ? next : x)), this.items.map(i => (i.layer === l.id ? { ...i, off: next.hidden, fixed: next.hidden || next.locked ? true as const : undefined } : i)));
+    for (const i of this.items) if (i.layer === l.id && (next.hidden || next.locked)) this.sel.delete(i.id);
+    // Nothing new goes into a layer that cannot be seen or changed.
+    if ((next.hidden || next.locked) && this.layer === l.id) this.layer = '';
+    this.redraw();
+  }
+  private layersMenu(at: HTMLElement) {
+    const layers = this.board.layers ?? [], count = (id?: string) => this.items.filter(i => i.t !== 'edge' && (i.layer ?? '') === (id ?? '')).length, chosen = this.selected().filter(i => i.t !== 'edge');
+    const moveTo = (id: string | undefined) => this.commit(this.items.map(i => (this.sel.has(i.id) && i.t !== 'edge' ? { ...i, layer: id } : i)));
+    const one = (l: Layer) => menu(at, [{ label: 'Draw in this layer', on: this.layer === l.id, run: () => { this.layer = l.id; toast(`New things go into “${l.name}”.`); } },
+      ...(chosen.length ? [{ label: `Move what is chosen here (${chosen.length})`, run: () => moveTo(l.id) }] : []),
+      { label: l.hidden ? 'Show' : 'Hide', run: () => this.layerState(l, { hidden: !l.hidden }) }, { label: l.locked ? 'Unlock' : 'Lock', run: () => this.layerState(l, { locked: !l.locked }) },
+      { label: 'Rename…', run: async () => { const key = this.key, n = (await this.hooks.layerName(l.name))?.trim(); if (n && key === this.key) this.setLayers((this.board.layers ?? []).map(x => (x.id === l.id ? { ...x, name: n.slice(0, 40) } : x))); } },
+      ...(layers.indexOf(l) < layers.length - 1 ? [{ label: 'Move up', run: () => { const k = layers.indexOf(l), n = [...layers]; [n[k], n[k + 1]] = [n[k + 1], n[k]]; this.setLayers(n); } }] : []),
+      ...(layers.indexOf(l) > 0 ? [{ label: 'Move down', run: () => { const k = layers.indexOf(l), n = [...layers]; [n[k], n[k - 1]] = [n[k - 1], n[k]]; this.setLayers(n); } }] : []),
+      { label: 'Remove the layer; its things go to the lowest', run: () => { if (this.layer === l.id) this.layer = ''; this.setLayers(layers.filter(x => x.id !== l.id), this.items.map(i => (i.layer === l.id ? { ...i, layer: undefined, off: undefined, fixed: l.hidden || l.locked ? undefined : i.fixed } : i))); } }]);
+    menu(at, [...[...layers].reverse().map(l => ({ label: `${l.name} (${count(l.id)})${l.hidden ? ', hidden' : ''}${l.locked ? ', locked' : ''}…`, on: this.layer === l.id, run: () => one(l) })),
+      { label: `Lowest layer (${count()})`, on: !layers.some(l => l.id === this.layer), run: () => { this.layer = ''; if (chosen.length) moveTo(undefined); else toast('New things go into the lowest layer.'); } },
+      { label: 'New layer…', icon: 'plus', run: async () => { const key = this.key, n = (await this.hooks.layerName(''))?.trim(); if (!n || key !== this.key) return; const l: Layer = { id: uid(), name: n.slice(0, 40) }; this.layer = l.id; this.setLayers([...layers, l]); toast(`New things go into “${l.name}”.`); } }]);
+  }
   undo(back = true) {
     const [from, to] = back ? [this.undos, this.redos] : [this.redos, this.undos];
     const s = from.pop();
@@ -285,7 +322,7 @@ export class BoardView {
     this.world.style.transform = this.over.style.transform = `translate(${-x * z}px,${-y * z}px) scale(${z})`;
     this.el.style.setProperty('--tint', this.board.tint && INKS[this.board.tint] ? `var(--c-${this.board.tint})` : 'transparent');
     drawInk(prep(this.front), this.items, view, this.items, this.fade);
-    for (const n of this.nodes.values()) { const o = this.fade?.(n.item) ?? 1; n.el.style.opacity = o === 1 ? '' : String(o); }
+    for (const n of this.nodes.values()) { n.el.style.display = n.item.off ? 'none' : ''; const o = this.fade?.(n.item) ?? 1; n.el.style.opacity = o === 1 ? '' : String(o); }
     const g = prep(this.live);
     const box = this.selBox();
     if (box) {
@@ -298,7 +335,9 @@ export class BoardView {
     const lines = edgesOf(this.items).filter(l => this.sel.has(l.e.id));
     if (lines.length) { g.strokeStyle = inkColor('blue'); g.globalAlpha = 0.3; g.lineWidth = 7 / z; for (const l of lines) g.stroke(new Path2D(l.d)); g.globalAlpha = 1; }
     if (!this.action) {
-      if (lines.length === 1 && this.sel.size === 1) { dot(...lines[0].start); dot(...lines[0].end); }
+      if (lines.length === 1 && this.sel.size === 1) { dot(...lines[0].start); dot(...lines[0].end); for (const v of lines[0].e.via ?? []) { g.beginPath(); g.rect(v[0] - 4 / z, v[1] - 4 / z, 8 / z, 8 / z); g.fillStyle = inkColor('blue'); g.fill(); } }
+      const turn = this.turnHandle();
+      if (turn) { dot(turn.x, turn.y); g.strokeStyle = inkColor('blue'); g.lineWidth = 1.5 / z; g.beginPath(); g.arc(turn.x, turn.y, 9 / z, Math.PI * 0.55, Math.PI * 1.9); g.stroke(); }
       // One chosen item shows a dot on each side: drag from a dot to draw an arrow out of that side.
       for (const [, px, py] of this.ports()?.pts ?? []) dot(px, py);
     }
@@ -585,6 +624,47 @@ export class BoardView {
     this.items = [...before, { id, t: 'card', x, y, w: 240, h: 48, text: '', c: 'ink' }, ...extra(id)];
     this.sync(); this.setTool('select'); this.edit(id, before);
   }
+  /** The dot above the one chosen shape, by which it is turned. */
+  private turnHandle(): { item: Shape; x: number; y: number } | null {
+    if (this.prefs.tool !== 'select' || this.sel.size !== 1) return null;
+    const item = this.selected()[0];
+    if (item?.t !== 'shape' || !isClosed(item.kind) || item.fixed || item.frame) return null;
+    const b = bounds(item);
+    // Below the left corner, where neither the bar above nor the dots of the sides are.
+    return { item, x: b.x - 20 / this.view.z, y: b.y + b.h + 20 / this.view.z };
+  }
+  private turn(item: Shape, x0: number, y0: number): Action {
+    const before = this.items, cx = item.x + item.w / 2, cy = item.y + item.h / 2, from = Math.atan2(y0 - cy, x0 - cx), was = item.rot ?? 0;
+    return {
+      move: (e, px, py) => {
+        let a = was + ((Math.atan2(py - cy, px - cx) - from) * 180) / Math.PI;
+        // Shift turns in steps of fifteen degrees; near upright or a quarter turn it comes to rest there.
+        if (e.shiftKey) a = Math.round(a / 15) * 15; else { const q = Math.round(a / 90) * 90; if (Math.abs(a - q) < 4) a = q; }
+        a = ((Math.round(a) + 540) % 360) - 180;
+        this.items = before.map(i => (i.id === item.id ? { ...item, rot: a || undefined } : i)); this.redraw();
+      },
+      up: () => { if (this.items !== before) this.commit(this.items, before); }, cancel: () => { this.items = before; },
+    };
+  }
+  /** Take hold of a point an arrow passes through, or of the line itself to make one there, and move it. */
+  private bend(e0: Edge, at: number, fresh: boolean, tap: number[]): Action {
+    const before = this.items, via = (e0.via ?? []).map(v => [...v] as [number, number]);
+    let moved = false;
+    return {
+      move: (e, px, py) => {
+        moved = true;
+        const g = this.prefs.snap !== false && !e.altKey ? 12 : 0, fit = (v: number) => (g ? Math.round(v / g) * g : Math.round(v));
+        via[at] = [fit(px), fit(py)];
+        this.items = before.map(i => (i.id === e0.id ? { ...e0, via: via.map(v => [...v] as [number, number]) } : i)); this.redraw();
+      },
+      up: () => {
+        if (moved) { this.commit(this.items, before); this.sel = new Set([e0.id]); return; }
+        this.items = before;
+        // A double click on a point takes it out again.
+        if (!fresh && this.doubleTap(tap)) { const rest = (e0.via ?? []).filter((_, k) => k !== at); this.commit(before.map(i => (i.id === e0.id ? { ...e0, via: rest.length ? rest : undefined } : i))); this.sel = new Set([e0.id]); }
+      }, cancel: () => { this.items = before; },
+    };
+  }
   /** The dots around the one chosen item, a little outside the middle of each side. */
   private ports(): { item: Item; pts: [Side, number, number][] } | null {
     if (this.prefs.tool !== 'select' || this.sel.size !== 1) return null;
@@ -665,10 +745,22 @@ export class BoardView {
     const r = 12 / this.view.z, box = this.selBox(), before = this.items, tapAt = [e.clientX, e.clientY];
     const far = (e: PointerEvent) => Math.hypot(e.clientX - tapAt[0], e.clientY - tapAt[1]) > 4;
     const revert = () => { this.items = before; this.sync(); this.redraw(); };
+    const turn = this.turnHandle();
+    if (turn && Math.hypot(turn.x - x, turn.y - y) < r) return this.turn(turn.item, x, y);
     const ports = this.ports(), port = ports?.pts.find(([, px, py]) => Math.hypot(px - x, py - y) < r);
     if (ports && port) return this.connect(x, y, ports.item, port[0]);
     const own = this.sel.size === 1 ? edgesOf(this.items).find(l => this.sel.has(l.e.id)) : undefined;
-    if (own) for (const end of ['to', 'from'] as const) { const [px, py] = end === 'to' ? own.end : own.start; if (Math.hypot(px - x, py - y) < r) return this.reattach(own.e, end, x, y); }
+    if (own) {
+      for (const end of ['to', 'from'] as const) { const [px, py] = end === 'to' ? own.end : own.start; if (Math.hypot(px - x, py - y) < r) return this.reattach(own.e, end, x, y); }
+      const via = own.e.via ?? [], held = via.findIndex(v => Math.hypot(v[0] - x, v[1] - y) < r);
+      if (held >= 0) return this.bend(own.e, held, false, tapAt);
+      if (nearCurve(own.pts, x, y, r * 0.7)) {
+        // A new point goes between the two stops of the line that the pointer is nearest to.
+        const stops = [own.start, ...via, own.end]; let best = 0, least = Infinity;
+        for (let k = 0; k + 1 < stops.length; k++) { const [ax, ay] = stops[k], [bx, by] = stops[k + 1], l = Math.hypot(bx - ax, by - ay) || 1, t = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / (l * l))), d = Math.hypot(ax + (bx - ax) * t - x, ay + (by - ay) * t - y); if (d < least) { least = d; best = k; } }
+        return this.bend({ ...own.e, via: [...via.slice(0, best), [x, y], ...via.slice(best)] }, best, true, tapAt);
+      }
+    }
     if (box && Math.hypot(x - box.x - box.w, y - box.y - box.h) < r * 1.4) {
       const orig = this.selected(), only = orig.length === 1 && (orig[0].t === 'card' || orig[0].t === 'doc') ? orig[0] : null;
       // One shape alone takes any width and height; with Shift it keeps its proportions.
@@ -720,7 +812,8 @@ export class BoardView {
             dx += sn.dx; dy += sn.dy;
             this.overlay = sn.guides.length ? () => { const g = this.g; g.strokeStyle = inkColor('red'); g.lineWidth = 1 / z; g.setLineDash([4 / z, 3 / z]); for (const l of sn.guides) { g.beginPath(); if (l.x !== undefined) { g.moveTo(l.x, l.from - 8 / z); g.lineTo(l.x, l.to + 8 / z); } else { g.moveTo(l.from - 8 / z, l.y!); g.lineTo(l.to + 8 / z, l.y!); } g.stroke(); } g.setLineDash([]); } : null;
           }
-          this.items = before.map(i => (carry!.has(i.id) ? translate(i, dx, dy) : i)); this.sync(); this.redraw();
+          // An arrow whose both ends move takes its points along.
+          this.items = before.map(i => (carry!.has(i.id) ? translate(i, dx, dy) : i.t === 'edge' && i.via && carry!.has(i.from) && carry!.has(i.to) ? { ...i, via: i.via.map(v => [Math.round((v[0] + dx) * 10) / 10, Math.round((v[1] + dy) * 10) / 10] as [number, number]) } : i)); this.sync(); this.redraw();
         },
         up: () => {
           if (moved) return this.commit(this.items, before);
@@ -839,7 +932,20 @@ export class BoardView {
       ...(s.length > 2 ? [{ label: 'Space evenly, left to right', run: () => this.shift(distribute(boxes, true), s) }, { label: 'Space evenly, top to bottom', run: () => this.shift(distribute(boxes, false), s) }] : []),
       ...(s.length > 1 ? [{ label: 'Group', run: () => { const g = uid(); this.commit(this.items.map(i => (ids.has(i.id) ? { ...i, grp: g } : i))); } }] : []),
       ...(grouped ? [{ label: 'Ungroup', run: () => { const gs = new Set(s.map(i => i.grp)); this.commit(this.items.map(i => (i.grp && gs.has(i.grp) ? { ...i, grp: undefined } : i))); } }] : []),
+      ...(s.some(i => i.t === 'shape' && isClosed(i.kind)) ? [{ label: 'Turn a quarter to the right', run: () => this.commit(this.items.map(i => (ids.has(i.id) && i.t === 'shape' && isClosed(i.kind) ? { ...i, rot: ((((i.rot ?? 0) + 90 + 540) % 360) - 180) || undefined } : i))) },
+        ...(s.some(i => i.t === 'shape' && i.rot) ? [{ label: 'Stand upright again', run: () => this.commit(this.items.map(i => (ids.has(i.id) && i.t === 'shape' ? { ...i, rot: undefined } : i))) }] : [])] : []),
+      { label: s.length > 1 ? 'Lay these out as a flow, downwards' : 'Lay out all that arrows join, downwards', run: () => this.layOut(false) }, { label: s.length > 1 ? 'Lay these out as a flow, to the right' : 'Lay out all that arrows join, to the right', run: () => this.layOut(true) },
       { label: 'Snap to other things and to the grid while moving', on: this.prefs.snap !== false, run: () => { this.prefs.snap = this.prefs.snap === false; this.savePrefs(); } }]);
+  }
+  /** Lay a diagram out by itself: what is chosen if that is more than one thing, else everything an arrow joins. */
+  private layOut(across: boolean) {
+    const edges = this.items.filter((i): i is Edge => i.t === 'edge'), joined = new Set(edges.flatMap(e => [e.from, e.to])), chosen = this.selected().filter(i => i.t !== 'edge' && i.t !== 'stroke');
+    const which = (chosen.length > 1 ? chosen : this.items.filter(i => joined.has(i.id))).filter(i => !i.fixed && i.t !== 'edge');
+    if (which.length < 2) { toast('There is nothing to lay out: join things with arrows first, or choose several.'); return; }
+    const ids = new Set(which.map(i => i.id)), boxes = new Map(which.map(i => [i.id, bounds(i)])), all = union([...boxes.values()])!;
+    const at = flow(which.map(i => ({ id: i.id, w: boxes.get(i.id)!.w, h: boxes.get(i.id)!.h })), edges.map(e => [e.from, e.to]), { across, x: all.x, y: all.y });
+    this.commit(this.items.map(i => { const to = at.get(i.id), b = boxes.get(i.id); return to && b ? translate(i, to.x - b.x, to.y - b.y) : i.t === 'edge' && i.via && ids.has(i.from) && ids.has(i.to) ? { ...i, via: undefined } : i; }));
+    this.sel = new Set(which.map(i => i.id)); this.redraw();
   }
   private shapeMenus(at: HTMLElement, what: 'shape' | 'fill' | 'line') {
     const s = this.selected().filter((i): i is Shape => i.t === 'shape'), one = s[0]; if (!one) return;
@@ -1025,6 +1131,7 @@ export class BoardView {
         edge && h('button', { type: 'button', title: 'Curved, straight or in right angles; dashed', onclick: (e: MouseEvent) => this.edgeMenus(e.currentTarget as HTMLElement, 'line', this.selected().find(i => i.t === 'edge') ?? {}, p => this.patchEdge(p)) }, 'Line'),
         edge && h('button', { type: 'button', title: 'Where the arrow heads are', onclick: (e: MouseEvent) => this.edgeMenus(e.currentTarget as HTMLElement, 'ends', this.selected().find(i => i.t === 'edge') ?? {}, p => this.patchEdge(p)) }, 'Ends'),
         edge && h('button', { type: 'button', title: 'Let the arrow point the other way', onclick: () => this.commit(this.items.map(i => (this.sel.has(i.id) && i.t === 'edge' ? { ...i, from: i.to, to: i.from, sa: i.sb, sb: i.sa } : i))) }, 'Turn round'),
+        edge && h('button', { type: 'button', title: 'Take out the points the arrow passes through', onclick: () => this.commit(this.items.map(i => (this.sel.has(i.id) && i.t === 'edge' && i.via ? { ...i, via: undefined } : i))) }, 'Straighten'),
         edge && iconBtn('label', 'Write on the arrow', () => this.captionSel()),
         !edge && iconBtn('label', pic?.t === 'shape' && pic.frame ? 'Name the frame' : 'Add a caption so search can find it', () => this.captionSel()),
         !edge && iconBtn('star', 'Marker', e => this.markSel(e.currentTarget as HTMLElement)),
@@ -1181,6 +1288,7 @@ export class BoardView {
       h('button', { type: 'button', cls: 'txt', title: 'Scribble over something with the pen to delete it', 'aria-pressed': String(p.scratch), onclick: () => { p.scratch = !p.scratch; this.savePrefs(); } }, 'Scratch out'));
     parts.push(sep(),
       iconBtn('undo', 'Undo (Ctrl+Z)', () => this.undo(), { disabled: !this.undos.length }), iconBtn('redo', 'Redo (Ctrl+Shift+Z)', () => this.undo(false), { disabled: !this.redos.length }),
+      iconBtn('copy', 'Layers', e => this.layersMenu(e.currentTarget as HTMLElement), { 'aria-pressed': String(!!this.board?.layers?.length) }),
       iconBtn('place', 'Remembered spots', e => this.placesMenu(e.currentTarget as HTMLElement)),
       iconBtn('paper', 'Paper', e => menu(e.currentTarget as HTMLElement, [...PAPERS.map(([k, label]) => ({ label, on: this.board?.paper === k, run: () => { this.board = { ...this.board, paper: k }; localStorage.setItem('inkmap.paper', k); this.emit(); this.redraw(); } })),
         { label: 'Page colour…', icon: 'fill', run: () => menu(this.bar, TINTS.map(([c, label]) => ({ label, on: this.board.tint === c, run: () => { this.board = { ...this.board, tint: c }; this.emit(); this.redraw(); } }))) },

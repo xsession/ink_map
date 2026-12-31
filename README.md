@@ -456,8 +456,27 @@ The canvas draws diagrams the way draw.io does, beside the ink.
   menu writes one. Ink is no part of that format and stays behind; a shape draw.io has and InkMap has not comes in
   as a box with its text.
 
-Not there: turning a shape, layers, several pages in one file, laying a diagram out by itself, and waypoints on
-arrows.
+- **Turning:** a chosen shape has a dot with a small arc below its left corner. Drag it round to turn the shape with
+  its text; near upright and quarter turns it comes to rest there, and Shift turns in steps of 15°. *Arrange* also
+  turns a quarter and stands a shape upright again. Arrows meet a turned shape at its outline.
+- **Points on an arrow:** choose an arrow and drag its line: a point appears there that the arrow passes through, and
+  more can follow. Drag a point to move it, double click it to take it out, and *Straighten* takes them all out. A
+  curved arrow runs smoothly through its points, the other kinds in straight pieces. When both ends of an arrow are
+  moved together its points go along.
+- **Laying out by itself:** *Arrange → Lay out as a flow*, downwards or to the right. With several things chosen it
+  orders those, otherwise everything that arrows join: what an arrow leaves stands before what it reaches, and things
+  of one rank stand so that arrows cross little. Arrows that close a circle are allowed. Points on the arrows between
+  them are taken out.
+- **Layers:** the layers button beside the remembered spots. *New layer…* makes one, and what you draw next goes into
+  it; a layer lies above the ones made before it. Each layer can be hidden, locked, renamed, moved up or down, or
+  removed, and what is chosen can be moved into it. What lies in a hidden layer is not exported either.
+
+Things to know: a turned shape goes into a PDF as a picture of itself. Locking or hiding a layer uses the same mark
+as *Fix in place*, so unlocking a layer also frees what was fixed in it one by one. Showing and hiding layers is not
+taken back by Undo. Cards and pictures are not turned. draw.io files carry turning and the points of arrows both
+ways; layers and several pages do not go across.
+
+Not there: several pages in one file, and layouts other than the flow.
 
 ### Arrows between things on the canvas
 

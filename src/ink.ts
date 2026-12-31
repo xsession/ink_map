@@ -59,6 +59,11 @@ export function bounds(i: Item): Box {
   if (isBox(i)) return { x: i.x, y: i.y, w: i.w, h: i.h };
   if (i.t === 'shape') {
     const p = i.sw / 2;
+    if (i.rot) {
+      // A turned shape takes the room of the upright box around it.
+      const a = (i.rot * Math.PI) / 180, w = Math.abs(i.w), h = Math.abs(i.h), bw = Math.abs(w * Math.cos(a)) + Math.abs(h * Math.sin(a)), bh = Math.abs(w * Math.sin(a)) + Math.abs(h * Math.cos(a));
+      return { x: r1(i.x + i.w / 2 - bw / 2 - p), y: r1(i.y + i.h / 2 - bh / 2 - p), w: r1(bw + i.sw), h: r1(bh + i.sw) };
+    }
     return { x: Math.min(i.x, i.x + i.w) - p, y: Math.min(i.y, i.y + i.h) - p, w: Math.abs(i.w) + i.sw, h: Math.abs(i.h) + i.sw };
   }
   let b = strokeBox.get(i);
@@ -88,10 +93,13 @@ function segDist(px: number, py: number, ax: number, ay: number, bx: number, by:
 }
 
 /** Points along a shape's outline, for hit tests and lasso. */
-function shapePoints(s: Shape): number[] {
+export function shapePoints(s: Shape): number[] {
   const { x, y, w, h } = s;
   if (s.kind === 'line' || s.kind === 'arrow') return [x, y, x + w / 2, y + h / 2, x + w, y + h];
-  return closedPoints(s);
+  const pts = closedPoints(s);
+  if (!s.rot) return pts;
+  const a = (s.rot * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a), cx = x + w / 2, cy = y + h / 2;
+  return pts.map((v, k) => (k % 2 === 0 ? cx + (v - cx) * cos - (pts[k + 1] - cy) * sin : cy + (pts[k - 1] - cx) * sin + (v - cy) * cos));
 }
 
 export function hit(i: Item, x: number, y: number, r: number): boolean {
@@ -242,7 +250,8 @@ export interface EdgeLine { d: string; start: [number, number]; startAngle: numb
  * line without given sides runs between the middles and is cut at the borders, or at the rim of an ellipse. The angles are those of arrow heads
  * that point into the boxes.
  */
-export function edgeCurve(a: Box, b: Box, o: { kind?: EdgeKind; sa?: Side; sb?: Side; /** The boxes are those of ellipses. */ ra?: boolean; rb?: boolean } = {}): EdgeLine {
+export function edgeCurve(a: Box, b: Box, o: { kind?: EdgeKind; sa?: Side; sb?: Side; /** The boxes are those of ellipses. */ ra?: boolean; rb?: boolean; /** Points to pass through. */ via?: [number, number][] } = {}): EdgeLine {
+  if (o.via?.length) return through(a, b, o as { kind?: EdgeKind; sa?: Side; sb?: Side; ra?: boolean; rb?: boolean; via: [number, number][] });
   const ca = [a.x + a.w / 2, a.y + a.h / 2], cb = [b.x + b.w / 2, b.y + b.h / 2];
   const dx = cb[0] - ca[0], dy = cb[1] - ca[1];
   const side = Math.abs(dx) - (a.w + b.w) / 2 > Math.abs(dy) - (a.h + b.h) / 2;
@@ -284,6 +293,46 @@ export function edgeCurve(a: Box, b: Box, o: { kind?: EdgeKind; sa?: Side; sb?: 
     left -= l;
   }
   return { d, start: [p[0], p[1]], startAngle, end: [q[0], q[1]], angle, pts, mid };
+}
+/** A line that passes through given points: straight from one to the next, or as one smooth curve through them all. */
+function through(a: Box, b: Box, o: { kind?: EdgeKind; sa?: Side; sb?: Side; ra?: boolean; rb?: boolean; via: [number, number][] }): EdgeLine {
+  const first = o.via[0], last = o.via.at(-1)!, p = o.sa ? sidePoint(a, o.sa) : leave(a, first[0], first[1], o.ra), q = o.sb ? sidePoint(b, o.sb) : leave(b, last[0], last[1], o.rb);
+  const stops: [number, number][] = [p, ...o.via, q];
+  let pts: number[] = [], d: string;
+  if (o.kind === 'straight' || o.kind === 'elbow') { pts = stops.flat(); d = 'M' + stops.map(s => `${r1(s[0])} ${r1(s[1])}`).join('L'); }
+  else {
+    // Through every point, leaving each the way it was come to: the curve of Catmull and Rom, as pieces of Bézier.
+    d = `M${r1(p[0])} ${r1(p[1])}`;
+    for (let k = 0; k + 1 < stops.length; k++) {
+      const p0 = stops[Math.max(0, k - 1)], p1 = stops[k], p2 = stops[k + 1], p3 = stops[Math.min(stops.length - 1, k + 2)];
+      const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6], c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+      d += `C${r1(c1[0])} ${r1(c1[1])} ${r1(c2[0])} ${r1(c2[1])} ${r1(p2[0])} ${r1(p2[1])}`;
+      for (let i = k ? 1 : 0; i <= 10; i++) { const t = i / 10, u = 1 - t; for (const j of [0, 1]) pts.push(u * u * u * p1[j] + 3 * u * u * t * c1[j] + 3 * u * t * t * c2[j] + t * t * t * p2[j]); }
+    }
+  }
+  const n = pts.length, dir = (x0: number, y0: number, x1: number, y1: number) => Math.atan2(y1 - y0, x1 - x0);
+  let len = 0; for (let k = 0; k + 3 < n; k += 2) len += Math.hypot(pts[k + 2] - pts[k], pts[k + 3] - pts[k + 1]);
+  let mid: [number, number] = [p[0], p[1]], left = len / 2;
+  for (let k = 0; k + 3 < n; k += 2) { const l = Math.hypot(pts[k + 2] - pts[k], pts[k + 3] - pts[k + 1]); if (left <= l) { const f = l ? left / l : 0; mid = [pts[k] + (pts[k + 2] - pts[k]) * f, pts[k + 1] + (pts[k + 3] - pts[k + 1]) * f]; break; } left -= l; }
+  return { d, start: [p[0], p[1]], startAngle: dir(pts[2], pts[3], pts[0], pts[1]), end: [q[0], q[1]], angle: dir(pts[n - 4], pts[n - 3], pts[n - 2], pts[n - 1]), pts, mid };
+}
+/**
+ * An arrow to a turned shape reaches the box around it; from there it goes on, straight towards the middle, until it
+ * meets the outline. `poly` holds the points around the shape, and `end` says which end of the line is meant.
+ */
+export function reach(l: EdgeLine, poly: number[], centre: [number, number], end: boolean): EdgeLine {
+  const from = end ? l.end : l.start, dx = centre[0] - from[0], dy = centre[1] - from[1];
+  let best = Infinity;
+  for (let k = 0; k + 3 < poly.length; k += 2) {
+    const ex = poly[k + 2] - poly[k], ey = poly[k + 3] - poly[k + 1], den = dx * ey - dy * ex;
+    if (Math.abs(den) < 1e-9) continue;
+    const t = ((poly[k] - from[0]) * ey - (poly[k + 1] - from[1]) * ex) / den, u = ((poly[k] - from[0]) * dy - (poly[k + 1] - from[1]) * dx) / den;
+    if (t >= 0 && t <= 1 && u >= 0 && u <= 1 && t < best) best = t;
+  }
+  if (!Number.isFinite(best) || best < 0.01) return l;
+  const at: [number, number] = [from[0] + dx * best, from[1] + dy * best], a = Math.atan2(dy, dx);
+  return end ? { ...l, d: `${l.d}L${r1(at[0])} ${r1(at[1])}`, end: at, angle: a, pts: [...l.pts, at[0], at[1]] }
+    : { ...l, d: `M${r1(at[0])} ${r1(at[1])}L${l.d.slice(1)}`, start: at, startAngle: a, pts: [at[0], at[1], ...l.pts] };
 }
 /** The arrow heads of a line, as one path: at its end, at both ends, or none. */
 export function edgeHeads(l: EdgeLine, heads?: 'both' | 'none', size = 11, look?: 'block' | 'diamond' | 'dot'): string {

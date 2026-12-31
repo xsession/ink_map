@@ -128,6 +128,8 @@ async function boxes(board: Board, live: Map<string, HTMLElement>, dark: boolean
 const tint = (i: BoxItem) => (i.t === 'card' ? i.c : 'ink');
 
 export async function exportSVG(board: Board, live: Map<string, HTMLElement>, o: { bare?: boolean } = {}): Promise<string> {
+  // What lies in a hidden layer is not exported.
+  if (board.items.some(i => i.off)) board = { ...board, items: board.items.filter(i => !i.off) };
   const box = contentBox(board.items) ?? { x: 0, y: 0, w: 100, h: 100 }, pad = o.bare ? 0 : 24, dark = !o.bare && isDark();
   const face = (family: string, src: string, range: string) => `@font-face{font-family:${family};font-weight:100 900;src:url(${src}) format('woff2');unicode-range:${range}}`;
   const out = [await boxes(board, live, dark)], at = themeAt(board.items, dark);
@@ -136,8 +138,10 @@ export async function exportSVG(board: Board, live: Map<string, HTMLElement>, o:
     if (!marker && i.mark && i.t !== 'edge') { const b = bounds(i); out.push(`<text x="${n(b.x - 5)}" y="${n(b.y + 15)}" text-anchor="end" font-family="sans-serif" font-size="17">${esc(i.mark)}</text>`); }
     if (i.t === 'shape' && !marker) {
       const ink = inkColor(i.c, at(bounds(i)));
+      if (i.rot) out.push(`<g transform="rotate(${n(i.rot)} ${n(i.x + i.w / 2)} ${n(i.y + i.h / 2)})">`);
       out.push(`<path d="${shapePath(i)}" fill="${i.fc ? inkColor(i.fc, at(bounds(i))) : i.fill ? ink : 'none'}" fill-opacity="${i.fc ? FILL : 0.18}" stroke="${ink}" stroke-width="${i.sw}" stroke-linecap="round" stroke-linejoin="round"${i.dash ? ' stroke-dasharray="8 6"' : ''}/>`);
       if (i.text && isClosed(i.kind)) out.push(`<text text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="500" fill="${ink}">${shapeLines(i, measure).map(l => `<tspan x="${n(l.x)}" y="${n(l.y + 5)}">${esc(l.text)}</tspan>`).join('')}</text>`);
+      if (i.rot) out.push('</g>');
     }
   }
   for (const { e, d, heads, mid } of edgesOf(board.items)) {
@@ -178,6 +182,8 @@ export function pageBreaks(boxes: Box[], top: number, bottom: number, tall: numb
   return [...out, bottom];
 }
 export async function exportPDF(board: Board, live: Map<string, HTMLElement>, sheet?: string): Promise<Blob> {
+  // What lies in a hidden layer is not exported.
+  if (board.items.some(i => i.off)) board = { ...board, items: board.items.filter(i => !i.off) };
   const { PDFDocument, concatTransformationMatrix, popGraphicsState, pushGraphicsState, rgb, LineCapStyle } = await import('@cantoo/pdf-lib');
   const out = await PDFDocument.create(), pages = board.items.filter((i): i is PdfPage => i.t === 'pdf'), sources = new Map<string, Awaited<ReturnType<typeof PDFDocument.load>>>();
   const color = (c: string) => { const v = parseInt(inkColor(c, false).slice(1), 16); return rgb((v >> 16) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255); };
@@ -193,7 +199,11 @@ export async function exportPDF(board: Board, live: Map<string, HTMLElement>, sh
     }
     for (const marker of [true, false]) for (const i of items) {
       if (i.t === 'stroke' && (i.tool === 'marker') === marker) page.drawSvgPath(pathData(outline(i)), { x: 0, y: 0, color: color(i.c), opacity: inkAlpha(i) });
-      if (i.t === 'shape' && !marker) {
+      if (i.t === 'shape' && !marker && i.rot) {
+        // A turned shape goes in as a picture of itself.
+        const b = bounds(i), png = await out.embedPng(await (await svgToPNG(await exportSVG({ ...board, items: [i] }, live, { bare: true }), 3)).arrayBuffer());
+        page.drawImage(png, { x: b.x, y: -b.y - b.h, width: b.w, height: b.h });
+      } else if (i.t === 'shape' && !marker) {
         page.drawSvgPath(shapePath(i), { x: 0, y: 0, borderColor: color(i.c), borderWidth: i.sw, borderLineCap: LineCapStyle.Round, ...(i.dash && { borderDashArray: [8, 6] }), ...(i.fc ? { color: color(i.fc), opacity: FILL } : i.fill ? { color: color(i.c), opacity: 0.18 } : {}) });
         // What is written in a shape goes in as a picture, so any script looks as it does on the canvas.
         if (i.text && isClosed(i.kind)) {

@@ -20,7 +20,7 @@ export function toDrawio(board: Board, color: (c: string) => string, name = 'Pag
   for (const i of board.items) {
     if (i.t === 'shape' && isClosed(i.kind)) {
       const x = Math.min(i.x, i.x + i.w), y = Math.min(i.y, i.y + i.h);
-      vertex(i.id, i.text ?? (i.frame ? i.label ?? '' : ''), `${KIND[i.kind]}strokeColor=${color(i.c)};fontColor=${color(i.c)};strokeWidth=${num(i.sw)};fillColor=${i.fc ? color(i.fc) : i.fill ? color(i.c) : 'none'};${i.fc || i.fill ? `fillOpacity=${i.fc ? 30 : 18};` : ''}${i.dash ? 'dashed=1;' : ''}${i.frame ? 'verticalAlign=top;' : ''}`, x, y, Math.abs(i.w), Math.abs(i.h));
+      vertex(i.id, i.text ?? (i.frame ? i.label ?? '' : ''), `${KIND[i.kind]}strokeColor=${color(i.c)};fontColor=${color(i.c)};strokeWidth=${num(i.sw)};fillColor=${i.fc ? color(i.fc) : i.fill ? color(i.c) : 'none'};${i.fc || i.fill ? `fillOpacity=${i.fc ? 30 : 18};` : ''}${i.dash ? 'dashed=1;' : ''}${i.frame ? 'verticalAlign=top;' : ''}${i.rot ? `rotation=${num(i.rot)};` : ''}`, x, y, Math.abs(i.w), Math.abs(i.h));
     } else if (isBox(i)) {
       const text = i.t === 'card' ? i.text : i.t === 'note' ? i.note : i.t === 'file' ? i.name : i.t === 'image' ? 'Picture' : i.t === 'pdf' ? `PDF page ${i.page}` : 'Page';
       vertex(i.id, text, `rounded=1;arcSize=8;strokeColor=#9a9a9f;fillColor=none;align=left;verticalAlign=top;spacing=8;`, i.x, i.y, i.w, i.h);
@@ -32,7 +32,7 @@ export function toDrawio(board: Board, color: (c: string) => string, name = 'Pag
     } else if (i.t === 'edge' && known.has(i.from) && known.has(i.to)) {
       const look = ARROW[i.head ?? 'open'], fill = i.head ? 1 : 0, at = (s: Side | undefined, how: 'exit' | 'entry') => (s ? `${how}X=${SIDE[s][0]};${how}Y=${SIDE[s][1]};${how}Dx=0;${how}Dy=0;` : '');
       const style = `${i.kind === 'elbow' ? 'edgeStyle=orthogonalEdgeStyle;rounded=0;' : i.kind === 'straight' ? '' : 'curved=1;'}html=0;strokeColor=${color(i.c)};fontColor=${color(i.c)};strokeWidth=2;endArrow=${i.heads === 'none' ? 'none' : look};endFill=${fill};startArrow=${i.heads === 'both' ? look : 'none'};startFill=${fill};${i.dash ? 'dashed=1;' : ''}${at(i.sa, 'exit')}${at(i.sb, 'entry')}`;
-      cells.push(`<mxCell id="${esc(i.id)}" value="${esc(i.label ?? '')}" style="${style}" edge="1" parent="1" source="${esc(i.from)}" target="${esc(i.to)}"><mxGeometry relative="1" as="geometry"/></mxCell>`);
+      cells.push(`<mxCell id="${esc(i.id)}" value="${esc(i.label ?? '')}" style="${style}" edge="1" parent="1" source="${esc(i.from)}" target="${esc(i.to)}"><mxGeometry relative="1" as="geometry">${i.via?.length ? `<Array as="points">${i.via.map(v => `<mxPoint x="${num(v[0])}" y="${num(v[1])}"/>`).join('')}</Array>` : ''}</mxGeometry></mxCell>`);
     }
   }
   return `<mxfile host="InkMap"><diagram name="${esc(name)}" id="${uid()}"><mxGraphModel grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" page="0" math="0" shadow="0"><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells.join('')}</root></mxGraphModel></diagram></mxfile>\n`;
@@ -57,18 +57,18 @@ function kindOf(st: Map<string, string>): ShapeKind {
   if (st.get('rounded') === '1') return Number(st.get('arcSize')) >= 40 ? 'pill' : 'round';
   return 'rect';
 }
-interface Cell { id: string; value: string; style: string; vertex: boolean; edge: boolean; parent: string; source: string; target: string; x: number; y: number; w: number; h: number; from?: [number, number]; to?: [number, number] }
+interface Cell { points?: [number, number][]; id: string; value: string; style: string; vertex: boolean; edge: boolean; parent: string; source: string; target: string; x: number; y: number; w: number; h: number; from?: [number, number]; to?: [number, number] }
 /**
  * The items of the first page of a draw.io file. The text is the XML of the file; a page that draw.io packed has to
  * be unpacked first (see `unpackDrawio`). What the canvas has no likeness for comes in as a box with its text.
  */
 export function fromDrawio(xml: string): Item[] {
   const page = /<diagram\b[^>]*>([\s\S]*?)<\/diagram>/.exec(xml)?.[1] ?? xml, cells: Cell[] = [];
-  let cur: Cell | null = null, wrap: { id: string; label: string } | null = null;
+  let cur: Cell | null = null, wrap: { id: string; label: string } | null = null, inPoints = false;
   for (const m of page.matchAll(/<(\/?)([\w:]+)((?:\s+[\w:.-]+\s*=\s*"[^"]*")*)\s*(\/?)>/g)) {
     const [, close, tag, raw, self] = m, a: Record<string, string> = {};
     for (const q of raw.matchAll(/([\w:.-]+)\s*=\s*"([^"]*)"/g)) a[q[1]] = unesc(q[2]);
-    if (close) { if (tag === 'mxCell') cur = null; else if (tag === 'object' || tag === 'UserObject') wrap = null; continue; }
+    if (close) { if (tag === 'Array') inPoints = false; if (tag === 'mxCell') cur = null; else if (tag === 'object' || tag === 'UserObject') wrap = null; continue; }
     if (tag === 'object' || tag === 'UserObject') { wrap = { id: a.id ?? '', label: a.label ?? '' }; continue; }
     if (tag === 'mxCell') {
       const c: Cell = { id: a.id ?? wrap?.id ?? '', value: a.value ?? wrap?.label ?? '', style: a.style ?? '', vertex: a.vertex === '1', edge: a.edge === '1', parent: a.parent ?? '', source: a.source ?? '', target: a.target ?? '', x: 0, y: 0, w: 0, h: 0 };
@@ -77,6 +77,8 @@ export function fromDrawio(xml: string): Item[] {
     }
     if (!cur) continue;
     if (tag === 'mxGeometry') { cur.x = Number(a.x) || 0; cur.y = Number(a.y) || 0; cur.w = Number(a.width) || 0; cur.h = Number(a.height) || 0; }
+    else if (tag === 'Array') inPoints = a.as === 'points' && !self;
+    else if (tag === 'mxPoint' && inPoints) (cur.points ??= []).push([Number(a.x) || 0, Number(a.y) || 0]);
     else if (tag === 'mxPoint' && (a.as === 'sourcePoint' || a.as === 'targetPoint')) { const p: [number, number] = [Number(a.x) || 0, Number(a.y) || 0]; if (a.as === 'sourcePoint') cur.from = p; else cur.to = p; }
   }
   const by = new Map(cells.map(c => [c.id, c])), ids = new Map<string, string>(), out: Item[] = [], edges: Item[] = [];
@@ -88,7 +90,7 @@ export function fromDrawio(xml: string): Item[] {
     const text = plain(c.value, st.get('html') === '1'), stroke = st.get('strokeColor'), fill = hex(st.get('fillColor'));
     const label = st.has('text') || stroke === 'none';
     const s: Shape = { id, t: 'shape', kind: label ? 'rect' : kindOf(st), x: c.x + ox, y: c.y + oy, w: c.w, h: c.h, c: hex(stroke) ?? hex(st.get('fontColor')) ?? 'ink', sw: label ? 0.01 : Math.max(0.5, Math.min(12, Number(st.get('strokeWidth')) || 1.5)),
-      ...(text && { text }), ...(fill && fill !== '#ffffff' && { fc: fill }), ...(st.get('dashed') === '1' && { dash: true as const }) };
+      ...(text && { text }), ...(fill && fill !== '#ffffff' && { fc: fill }), ...(st.get('dashed') === '1' && { dash: true as const }), ...(Number(st.get('rotation')) % 360 && { rot: ((Math.round(Number(st.get('rotation'))) + 540) % 360) - 180 }) };
     out.push(s);
   }
   const sideAt = (x?: string, y?: string): Side | undefined => (x === undefined || y === undefined ? undefined : (Object.entries(SIDE) as [Side, [number, number]][]).find(([, p]) => p[0] === Number(x) && p[1] === Number(y))?.[0]);
@@ -101,7 +103,8 @@ export function fromDrawio(xml: string): Item[] {
       const e: Edge = { id: uid(), t: 'edge', from: a, to: b, c: color, ...(st.get('curved') === '1' ? {} : /orthogonal|elbow|entityRelation/i.test(st.get('edgeStyle') ?? '') ? { kind: 'elbow' as const } : { kind: 'straight' as const }),
         ...(end === 'none' && start === 'none' ? { heads: 'none' as const } : start !== 'none' && end !== 'none' ? { heads: 'both' as const } : {}), ...(head && { head }), ...(st.get('dashed') === '1' && { dash: true as const }), ...(label && { label: label.replace(/\n/g, ' ').slice(0, 200) }) };
       // An arrow that only has a head at its start is turned round, so that it points the way it did.
-      if (end === 'none' && start !== 'none') { e.from = b; e.to = a; delete e.heads; }
+      if (c.points?.length) { const [ox, oy] = offset(c); e.via = c.points.slice(0, 40).map(v => [v[0] + ox, v[1] + oy]); }
+      if (end === 'none' && start !== 'none') { e.from = b; e.to = a; delete e.heads; e.via?.reverse(); }
       const sa = sideAt(st.get('exitX'), st.get('exitY')), sb = sideAt(st.get('entryX'), st.get('entryY'));
       if (e.from === a) { if (sa) e.sa = sa; if (sb) e.sb = sb; } else { if (sb) e.sa = sb; if (sa) e.sb = sa; }
       edges.push(e);

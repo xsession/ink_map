@@ -2,7 +2,7 @@ import { partText } from './parts.ts';
 import { usedFont } from './fonts.ts';
 import { pageText } from './links.ts';
 import { isClosed, textBox, wrap } from './shapes.ts';
-import { bounds, contains, edgeCurve, edgeHeads, inkAlpha, isBox, outline, overlaps, pathData, shapePath, union } from './ink.ts';
+import { bounds, contains, edgeCurve, edgeHeads, reach, shapePoints, inkAlpha, isBox, outline, overlaps, pathData, shapePath, union } from './ink.ts';
 import type { Board, Box, Item, Shape } from './types.ts';
 
 /** Inks are stored by name so drawings stay readable when the theme changes. */
@@ -37,13 +37,18 @@ export function shapeLines(s: Shape, width: (t: string) => number): { text: stri
   return lines.map((text, k) => ({ text, x: b.x + b.w / 2, y: top + k * SHAPE_LINE }));
 }
 export function edgesOf(items: Item[]) {
-  const boxes = new Map(items.filter(i => i.t !== 'edge').map(i => [i.id, i]));
+  // What lies in a hidden layer is not there, and neither are the arrows to it.
+  const boxes = new Map(items.filter(i => i.t !== 'edge' && !i.off).map(i => [i.id, i]));
   return items.flatMap(e => {
     if (e.t !== 'edge') return [];
     const a = boxes.get(e.from), b = boxes.get(e.to);
     if (!a || !b) return [];
-    const round = (i: Item) => i.t === 'shape' && i.kind === 'ellipse', l = edgeCurve(bounds(a), bounds(b), { kind: e.kind, sa: e.sa, sb: e.sb, ra: round(a), rb: round(b) });
-    return [{ e, ...l, heads: edgeHeads(l, e.heads, 11, e.head) }];
+    const round = (i: Item) => i.t === 'shape' && i.kind === 'ellipse', l = edgeCurve(bounds(a), bounds(b), { kind: e.kind, sa: e.sa, sb: e.sb, ra: round(a), rb: round(b), via: e.via });
+    // A turned shape is met at its outline, not at the box around it.
+    let line = l;
+    if (a.t === 'shape' && a.rot) line = reach(line, shapePoints(a), [a.x + a.w / 2, a.y + a.h / 2], false);
+    if (b.t === 'shape' && b.rot) line = reach(line, shapePoints(b), [b.x + b.w / 2, b.y + b.h / 2], true);
+    return [{ e, ...line, heads: edgeHeads(line, e.heads, 11, e.head) }];
   });
 }
 export function linkGroups(items: Item[]): { link: string; box: Box }[] {
@@ -69,16 +74,18 @@ export function drawInk(ctx: CanvasRenderingContext2D, items: Item[], view?: Box
   for (const pass of ['marker', 'rest']) for (const i of items) {
     if (i.t !== 'stroke' && i.t !== 'shape') continue;
     const marker = i.t === 'stroke' && i.tool === 'marker';
-    if (marker !== (pass === 'marker') || (view && !overlaps(bounds(i), view))) continue;
+    if (i.off || marker !== (pass === 'marker') || (view && !overlaps(bounds(i), view))) continue;
     const p = pathOf(i)!;
     ctx.globalAlpha = (i.t === 'stroke' ? inkAlpha(i) : 1) * (fade?.(i) ?? 1);
     if (!ctx.globalAlpha) continue;
     const color = inkColor(i.c, at(bounds(i)));
     if (i.t === 'stroke') { ctx.fillStyle = color; ctx.fill(p); }
     else { ctx.strokeStyle = color; ctx.lineWidth = i.sw;
+      const turned = i.rot ? (ctx.save(), ctx.translate(i.x + i.w / 2, i.y + i.h / 2), ctx.rotate((i.rot * Math.PI) / 180), ctx.translate(-i.x - i.w / 2, -i.y - i.h / 2), true) : false;
       if (i.fc || i.fill) { const a = ctx.globalAlpha; ctx.fillStyle = i.fc ? inkColor(i.fc, at(bounds(i))) : color; ctx.globalAlpha = a * (i.fc ? FILL : 0.18); ctx.fill(p); ctx.globalAlpha = a; }
       if (i.dash) ctx.setLineDash([8, 6]); ctx.stroke(p); ctx.setLineDash([]);
-      if (i.text && isClosed(i.kind)) { ctx.fillStyle = color; ctx.font = SHAPE_FONT; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; for (const l of shapeLines(i, t => ctx.measureText(t).width)) ctx.fillText(l.text, l.x, l.y); ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic'; } if (i.frame && i.label) { const b = bounds(i); ctx.fillStyle = color; ctx.font = '600 13px sans-serif'; ctx.fillText(i.label, b.x + 2, b.y - 7); } }
+      if (i.text && isClosed(i.kind)) { ctx.fillStyle = color; ctx.font = SHAPE_FONT; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; for (const l of shapeLines(i, t => ctx.measureText(t).width)) ctx.fillText(l.text, l.x, l.y); ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic'; }
+      if (turned) { const al = ctx.globalAlpha; ctx.restore(); ctx.globalAlpha = al; ctx.lineCap = ctx.lineJoin = 'round'; } if (i.frame && i.label) { const b = bounds(i); ctx.fillStyle = color; ctx.font = '600 13px sans-serif'; ctx.fillText(i.label, b.x + 2, b.y - 7); } }
   }
   ctx.globalAlpha = 1;
   ctx.lineWidth = 2;
@@ -98,7 +105,7 @@ export function drawInk(ctx: CanvasRenderingContext2D, items: Item[], view?: Box
   ctx.lineWidth = 2;
   ctx.fillStyle = ctx.strokeStyle = inkColor('blue', dark);
   ctx.font = '17px sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'top';
-  for (const i of items) if (i.mark && i.t !== 'edge') { const b = bounds(i); if (!view || overlaps({ x: b.x - 30, y: b.y, w: b.w + 30, h: 24 }, view)) ctx.fillText(i.mark, b.x - 5, b.y - 1); }
+  for (const i of items) if (i.mark && i.t !== 'edge' && !i.off) { const b = bounds(i); if (!view || overlaps({ x: b.x - 30, y: b.y, w: b.w + 30, h: 24 }, view)) ctx.fillText(i.mark, b.x - 5, b.y - 1); }
   ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
   for (const { box } of linkGroups(items)) {
     const y = box.y + box.h + 5;

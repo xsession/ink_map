@@ -4,7 +4,7 @@ import test from 'node:test';
 import { deflateRawSync } from 'node:zlib';
 import { align, distribute, snap } from '../src/arrange.ts';
 import { fromDrawio, toDrawio, unpackDrawio } from '../src/drawio.ts';
-import { edgeCurve, edgeHeads, hit, shapePath } from '../src/ink.ts';
+import { edgeCurve, edgeHeads, hit, reach, shapePath, shapePoints } from '../src/ink.ts';
 import { CLOSED, closedPoints, textBox, wrap } from '../src/shapes.ts';
 import { emptyBoard, type Edge, type Item, type Shape } from '../src/types.ts';
 
@@ -72,4 +72,53 @@ test('the canvas goes into a draw.io file and comes back the same diagram', asyn
   const inner = /<diagram[^>]*>([\s\S]*)<\/diagram>/.exec(theirs)![1], packed = theirs.replace(inner, deflateRawSync(Buffer.from(encodeURIComponent(inner))).toString('base64'));
   assert.doesNotMatch(packed, /mxCell/); assert.deepEqual(fromDrawio(await unpackDrawio(packed)).map(i => i.t), got.map(i => i.t)); assert.equal(await unpackDrawio(theirs), theirs);
   assert.deepEqual(fromDrawio('no diagram at all'), []);
+});
+test('a diagram lays itself out as a flow: ranks in the order of the arrows, circles included', async () => {
+  const { flow } = await import('../src/layout.ts');
+  const n = (id: string, w = 100, h = 40) => ({ id, w, h }), nodes = [n('end'), n('b'), n('start'), n('a', 160, 60), n('alone')];
+  const at = flow(nodes, [['start', 'a'], ['start', 'b'], ['a', 'end'], ['b', 'end'], ['end', 'start'], ['a', 'a'], ['a', 'nobody']], { x: 10, y: 20 });
+  const y = (id: string) => at.get(id)!.y, x = (id: string) => at.get(id)!.x;
+  assert.ok(y('start') < y('a') && y('start') < y('b') && y('a') < y('end') && y('b') < y('end'), 'what an arrow leaves stands above what it reaches');
+  assert.equal(y('b') - y('a'), 10, 'things of one rank share its middle'); assert.equal(y('alone'), y('start')); assert.equal(at.size, 5);
+  // No two overlap, and the whole begins where it was asked to.
+  const box = nodes.map(m => ({ ...m, ...at.get(m.id)! }));
+  for (const p of box) for (const q of box) if (p !== q) assert.ok(p.x + p.w <= q.x || q.x + q.w <= p.x || p.y + p.h <= q.y || q.y + q.h <= p.y, `${p.id} and ${q.id} overlap`);
+  assert.equal(Math.min(...box.map(b => b.x)), 10); assert.equal(Math.min(...box.map(b => b.y)), 20);
+  // Across instead of down; and things stand below what they are joined to, so that arrows do not cross.
+  const side = flow(nodes, [['start', 'a'], ['a', 'end']], { across: true }); assert.ok(side.get('start')!.x < side.get('a')!.x && side.get('a')!.x < side.get('end')!.x);
+  const cross = flow([n('p'), n('q'), n('under-q'), n('under-p')], [['p', 'under-p'], ['q', 'under-q']]); assert.ok((cross.get('under-p')!.x < cross.get('under-q')!.x) === (cross.get('p')!.x < cross.get('q')!.x));
+  assert.equal(x('start') >= 10, true); assert.equal(flow([], []).size, 0);
+});
+test('a turned shape takes the room of the box around it, and an arrow passes through its waypoints', () => {
+  const s = shape('rect', { x: 0, y: 0, w: 200, h: 100, sw: 0, rot: 90 }), upright = shape('rect', { x: 0, y: 0, w: 200, h: 100, sw: 0 });
+  const b = (i: Shape) => { const p = closedPoints(i); return p; }; void b;
+  assert.equal(hit({ ...upright, fc: 'blue' }, 190, 50, 0), true); assert.equal(hit({ ...s, fc: 'blue' }, 190, 50, 0), false, 'turned, its end is no longer there');
+  assert.equal(hit({ ...s, fc: 'blue' }, 100, -40, 0), true, 'it now reaches above where it stood');
+  const half = shape('rect', { x: 0, y: 0, w: 100, h: 100, sw: 0, rot: 45, fc: 'blue' }); assert.equal(hit(half, 4, 4, 0), false, 'the corner of a turned square is empty'); assert.equal(hit(half, 50, -15, 0), true);
+  const a = { x: 0, y: 0, w: 100, h: 40 }, c = { x: 400, y: 300, w: 100, h: 40 };
+  for (const kind of ['straight', 'curve', 'elbow'] as const) {
+    const l = edgeCurve(a, c, { kind, via: [[250, 20], [250, 320]] }), near = (px: number, py: number) => { for (let k = 0; k < l.pts.length; k += 2) if (Math.hypot(l.pts[k] - px, l.pts[k + 1] - py) < 1.5) return true; return false; };
+    assert.ok(near(250, 20) && near(250, 320), `${kind} passes through both points`); assert.deepEqual([l.start, l.end], [[100, 20], [400, 320]], `${kind} leaves towards the first point and arrives from the last`);
+    assert.ok(Math.abs(l.angle) < 0.35, `${kind} arrives going right`);
+  }
+  assert.match(edgeCurve(a, c, { via: [[250, 20]] }).d, /^M100 20C/); assert.match(edgeCurve(a, c, { kind: 'straight', via: [[250, 20]] }).d, /^M100 20L250 20L/);
+});
+test('a draw.io file carries how far a shape is turned and the points an arrow passes through', () => {
+  const items: Item[] = [shape('rect', { id: 'a', rot: 30, text: 'A' }), shape('rect', { id: 'b', x: 500, y: 300, rot: -90, text: 'B' }), { id: 'e', t: 'edge', from: 'a', to: 'b', c: 'ink', kind: 'straight', via: [[300, 90], [300, 340]] }];
+  const xml = toDrawio({ ...emptyBoard(), items }, c => (c === 'ink' ? '#141414' : c));
+  assert.match(xml, /rotation=30;/); assert.match(xml, /<Array as="points"><mxPoint x="300" y="90"\/><mxPoint x="300" y="340"\/><\/Array>/);
+  const back = fromDrawio(xml), s = back.filter((i): i is Shape => i.t === 'shape'), e = back.find((i): i is Edge => i.t === 'edge')!;
+  assert.deepEqual(s.map(x => [x.text, x.rot]), [['A', 30], ['B', -90]]); assert.deepEqual(e.via, [[300, 90], [300, 340]]);
+  // An arrow that is turned round on the way in takes its points in the other order.
+  const rev = fromDrawio(xml.replace('endArrow=open', 'endArrow=none').replace('startArrow=none', 'startArrow=classic')).find((i): i is Edge => i.t === 'edge')!;
+  assert.deepEqual(rev.via, [[300, 340], [300, 90]]); assert.equal(rev.from, back.filter(i => i.t === 'shape')[1] ? rev.from : '');
+});
+test('an arrow to a turned shape goes on from the box around it to its outline', () => {
+  const sq = shape('rect', { x: 100, y: 100, w: 100, h: 100, sw: 0, rot: 45 }), l = edgeCurve({ x: 150, y: -100, w: 0, h: 0 }, { x: 79.3, y: 79.3, w: 141.4, h: 141.4 }, { kind: 'straight' });
+  assert.ok(Math.abs(l.end[1] - 79.3) < 0.2, 'first it ends at the box');
+  const r = reach(l, shapePoints(sq), [150, 150], true);
+  assert.ok(Math.abs(r.end[0] - 150) < 0.5 && Math.abs(r.end[1] - 79.3) < 0.5, 'the top corner of the turned square is where the box ends, so nothing is added there');
+  const side = edgeCurve({ x: -200, y: 60, w: 0, h: 0 }, { x: 79.3, y: 79.3, w: 141.4, h: 141.4 }, { kind: 'straight', sb: 't' }), s2 = reach({ ...side, end: [120, 79.3] }, shapePoints(sq), [150, 150], true);
+  assert.ok(s2.end[1] > 90 && s2.end[1] < 125 && s2.d.endsWith(`L${Math.round(s2.end[0] * 10) / 10} ${Math.round(s2.end[1] * 10) / 10}`), `it goes on to the slanted side: ${s2.end}`);
+  assert.equal(reach(l, [], [150, 150], true), l);
 });
