@@ -457,7 +457,11 @@ export class BoardView {
   private wheel(e: WheelEvent) {
     e.preventDefault(); this.fitted = false;
     const k = e.deltaMode === 1 ? 16 : 1;
+    // The wheel zooms, at the place under the pointer. A pinch on a touchpad arrives as Ctrl+wheel and zooms faster.
+    // Shift turns the wheel into moving sideways and Alt into moving up and down; a swipe that goes sideways as well,
+    // as two fingers on a touchpad make it, moves the canvas too.
     if (e.ctrlKey || e.metaKey) { this.zoom(Math.exp(-e.deltaY * k * 0.0035), e.clientX, e.clientY); return; }
+    if (!e.shiftKey && !e.altKey && !e.deltaX) { this.zoom(Math.exp(-e.deltaY * k * 0.0016), e.clientX, e.clientY); return; }
     const [dx, dy] = e.shiftKey && !e.deltaX ? [e.deltaY, 0] : [e.deltaX, e.deltaY];
     this.view = { ...this.view, x: this.view.x + (dx * k) / this.view.z, y: this.view.y + (dy * k) / this.view.z };
     this.redraw();

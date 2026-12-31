@@ -1,0 +1,46 @@
+# How the Markdown in docs/ becomes the documentation site. Built and deployed by .github/workflows/docs.yml.
+site_name: InkMap
+site_description: Handwriting-first notes that live as plain files on your own disk
+repo_url: https://github.com/xsession/ink_map
+edit_uri: edit/main/docs/
+docs_dir: docs
+strict: true
+theme:
+  name: material
+  features: [navigation.sections, navigation.top, content.code.copy, search.highlight, toc.follow]
+  palette:
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: black
+      accent: amber
+      toggle: { icon: material/weather-sunny, name: Light }
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: black
+      accent: amber
+      toggle: { icon: material/weather-night, name: Dark }
+markdown_extensions:
+  - tables
+  - admonition
+  - attr_list
+  - toc: { permalink: true }
+  - pymdownx.superfences:
+      custom_fences:
+        - { name: mermaid, class: mermaid, format: !!python/name:pymdownx.superfences.fence_code_format }
+# The scripts that make the pictures are not pages.
+exclude_docs: |
+  record/*.mjs
+  record/*.sh
+  requirements.txt
+nav:
+  - Start: README.md
+  - Tutorial: tutorial.md
+  - Manual: manual.md
+  - How InkMap works: how-it-works.md
+  - Parts:
+      - A window of its own: desktop.md
+      - Phones and tablets: devices.md
+      - Assistant, skills and MCP: assistant.md
+      - Plugins: plugins.md
+  - Reference: reference.md
+  - How the pictures are made: record/README.md

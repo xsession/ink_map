@@ -35,7 +35,7 @@ Keys and settings are in `~/.local/share/inkmap/ai.json`, readable only by you. 
 
 ## Skills
 
-A skill is a short recipe the model reads before a task. Seven come with InkMap, in [`skills/inkmap`](../skills/inkmap).
+A skill is a short recipe the model reads before a task. Seven come with InkMap, in [`skills/inkmap`](https://github.com/xsession/ink_map/tree/main/skills/inkmap).
 Choose one with **Skills** or type `/draw-a-map` before your question.
 
 A note in the `Skills` folder is a skill of your own:

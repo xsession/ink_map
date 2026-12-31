@@ -1128,7 +1128,7 @@ function officeFiles(): { name: string; src: string }[] {
  */
 async function editOffice(name: string, src: string | null, app: Craft | null = craftFor(name)) {
   const note = cur; if (!note || !app) return;
-  if (!crafts[app]) { toast(`${CRAFT[app].name} is not built on the computer where InkMap runs. The README says how, under “Editors for office files”.`); return; }
+  if (!crafts[app]) { toast(`${CRAFT[app].name} is not built on the computer where InkMap runs. The manual says how, under “Editors for office files”.`); return; }
   if (readOnly) { toast('This device may only read.'); return; }
   board.finishEditing(); await flush();
   const bytes = src ? await (await fetch('/vault/' + src)).arrayBuffer() : null;

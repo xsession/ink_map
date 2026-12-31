@@ -72,7 +72,7 @@ Choose *Canvas*. The pen is ready.
 | Key | Tool | Key | |
 | --- | --- | --- | --- |
 | P | Pen | Space + drag | move around |
-| H | Highlighter | Ctrl + wheel | zoom |
+| H | Highlighter | wheel | zoom |
 | E | Eraser | 0 | show everything |
 | T | Text card | Ctrl+Z | undo |
 
@@ -210,4 +210,4 @@ Worth a look at first:
 - **Blog:** *Blog* in the sidebar, *Browse…* to the folder of your site, then write. *Commit…* and *Publish…* hand it to Git.
 - **Book:** *Book* in the sidebar, *Browse…* to the folder with `main.typ`. Write on the left, the pages follow on the right.
 
-What next? [How InkMap works](how-it-works.md) explains what happens behind all this, and the [README](../README.md) lists everything InkMap can do.
+What next? [How InkMap works](how-it-works.md) explains what happens behind all this, and the [manual](manual.md) lists everything InkMap can do.

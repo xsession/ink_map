@@ -2,7 +2,7 @@
 
 A plugin is a folder with two files. Put it in `~/.local/share/inkmap/plugins/my-plugin/` and turn it on
 in Settings → Plugins. The folder name has lower-case letters, numbers and hyphens. The two in
-[`plugins/`](../plugins) are complete examples.
+[`plugins/`](https://github.com/xsession/ink_map/tree/main/plugins) are complete examples.
 
 ```json
 { "name": "Word count", "version": "1.0.0", "description": "Counts words.", "permissions": ["read"] }

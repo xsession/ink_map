@@ -11,6 +11,7 @@ Two ways in. Take the one that fits what you want to know.
 
 ## Reference
 
-- [README](../README.md): everything InkMap can do, keys, files and limits
+- [Manual](manual.md): everything InkMap can do, part by part
+- [Reference](reference.md): the files InkMap keeps, and its limits
 - [Window of its own](desktop.md) · [Phones and tablets](devices.md) · [Assistant, skills and MCP](assistant.md) · [Plugins](plugins.md)
 - [How the pictures are made](record/README.md)
