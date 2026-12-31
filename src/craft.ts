@@ -3,7 +3,7 @@
  * for texts, GridCraft for tables, DeckCraft for slides, PdfCraft for PDFs. Each runs in a frame of its own. InkMap
  * hands it the file when it says it is ready, and stores what it saves: the messages are those of `craft-web-host`.
  */
-import { h, icon, toast } from './dom.ts';
+import { ask, h, icon, toast } from './dom.ts';
 
 export type Craft = 'wordcraft' | 'gridcraft' | 'deckcraft' | 'pdfcraft';
 export const CRAFT: Record<Craft, { name: string; what: string; exts: string[]; fresh: string }> = {
@@ -17,6 +17,12 @@ const ext = (name: string) => /\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase() ??
 export const craftFor = (name: string): Craft | null => (Object.keys(CRAFT) as Craft[]).find(a => CRAFT[a].exts.includes(ext(name))) ?? null;
 /** The name of a file as it is kept: the part after the last slash, without signs a file name cannot hold. */
 export const fileName = (name: unknown, fallback: string) => (typeof name === 'string' ? name.split(/[\\/]/).pop()!.replace(/[\x00-\x1f<>:"|?*]+/g, ' ').trim().slice(0, 120) : '') || fallback;
+
+/** The name typed for a Save As: a file name, with the ending of the file it was saved from unless it has one of its own. */
+export const saveAsName = (typed: string | null, from: string): string => {
+  const n = fileName(typed ?? '', '');
+  return !n ? '' : ext(n) ? n : ext(from) ? `${n}.${ext(from)}` : n;
+};
 
 export interface CraftJob {
   app: Craft;
@@ -55,9 +61,16 @@ export function openCraft(job: CraftJob): Promise<void> {
       else if (what === 'save') {
         const raw = d.bytes, bytes = raw instanceof ArrayBuffer ? raw : ArrayBuffer.isView(raw) ? (raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer) : null;
         if (!bytes) return;
-        const saved = fileName(d.name, name || about.fresh), copyOnly = d.export === true || (d.saveAs !== true && saved !== name);
-        state.textContent = 'Saving…';
-        void job.save(saved, bytes, !copyOnly).then(() => {
+        const given = fileName(d.name, name || about.fresh), copyOnly = d.export === true || (d.saveAs !== true && given !== name);
+        void (async () => {
+          // Save As leaves the name to whoever keeps the files, so it is asked for here.
+          const saved = d.saveAs === true && d.export !== true ? saveAsName(await ask({ title: 'Save as', value: given, placeholder: 'File name', ok: 'Save' }), given) : given;
+          if (!saved) { state.textContent = dirty ? 'Not saved yet' : ''; state.className = 'muted'; return; }
+          state.textContent = 'Saving…';
+          await job.save(saved, bytes, !copyOnly);
+          return saved;
+        })().then(saved => {
+          if (!saved) return;
           if (!copyOnly) { name = saved; title.textContent = saved; }
           // Some saves wait to hear that the file was stored.
           if (d.id !== undefined) say({ type: `${app}:saved`, id: d.id });

@@ -810,6 +810,12 @@ function drawPage() {
     const hit = r && el && !(e.target as HTMLElement).closest('a,input,button') && r.typed?.find(t => flat(t[1]) && flat(el.textContent ?? '').includes(flat(t[1])));
     if (r && hit) run(() => sound.play(r, Math.max(0, hit[0] - 3000)))();
   });
+  // A link to an office file or a PDF that an editor here opens: a click opens it in that editor, inside InkMap.
+  view.addEventListener('click', e => {
+    const a = (e.target as HTMLElement).closest<HTMLAnchorElement>('a[href]'); if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const src = /(?:^|\/)(assets\/[^?#]+)/.exec(decodeURIComponent(a.getAttribute('href') ?? ''))?.[1], f = src && officeFiles().find(x => x.src === src);
+    if (f) { e.preventDefault(); run(() => editOffice(f.name, f.src))(); }
+  });
   view.addEventListener('dblclick', e => { if (!(e.target as HTMLElement).closest('a,input')) setReading(false); });
   pageBody.replaceChildren(view);
 }
@@ -1012,28 +1018,49 @@ async function importZip(f: File): Promise<string | null> {
 async function importFiles(files: File[]) {
   board.finishEditing(); await flush();
   let last = '', left: string[] = [];
+  // A file that an editor here opens is kept as it is, linked in its note, and opened in that editor afterwards.
+  const kept: { path: string; name: string; src: string }[] = [];
+  const editable = (f: File) => { const a = craftFor(f.name); return !!a && !!crafts[a]; };
+  const link = async (f: File) => { const src = await api.attach(f); return { src, md: `\n\n[${f.name}](${src})\n` }; };
   for (const f of files) {
     const name = f.name.replace(/\.[^.]+$/, '').replace(/[\\:*?"<>|#^[\]/\x00-\x1f]+/g, ' ').trim().slice(0, 100).replace(/[. ]+$/, '') || 'Imported';
     if (/\.zip$/i.test(f.name)) { last = (await importZip(f)) ?? last; continue; }
     if (/\.(one|onepkg|onetoc2)$/i.test(f.name)) { left.push(f.name); continue; }
-    if (/\.pdf$/i.test(f.name)) { await make('Imported/' + name, { unique: true }); if (mode === 'page') setMode('canvas'); await board.addFiles([f], 0, 0); await hooks.flush(); last = cur?.path ?? last; continue; }
+    if (/\.pdf$/i.test(f.name)) {
+      await make('Imported/' + name, { unique: true }); if (mode === 'page') setMode('canvas'); await board.addFiles([f], 0, 0);
+      if (editable(f) && cur) { const l = await link(f); setMd(cur.md.replace(/\s*$/, '') + l.md); kept.push({ path: cur.path, name: f.name, src: l.src }); }
+      await hooks.flush(); last = cur?.path ?? last; continue;
+    }
+    // Without LibreOffice nothing reads the file into a note, but its editor still opens it.
+    if (editable(f) && !hasOffice && !/\.(docx|csv)$/i.test(f.name)) {
+      const l = await link(f); last = (await api.create('Imported/' + name, { md: `---\nsource: ${JSON.stringify(f.name)}\n---\n# ${name}${l.md}`, board: newBoard(), unique: true })).path;
+      kept.push({ path: last, name: f.name, src: l.src }); continue;
+    }
     // A spreadsheet comes in as a note with a table for each of its sheets; slides as a note with the slides on its canvas.
     if (/\.(xlsx?|ods|csv)$/i.test(f.name)) {
       if (!hasOffice && !/\.csv$/i.test(f.name)) { left.push(f.name); continue; }
       const sheets = /\.csv$/i.test(f.name) && !hasOffice ? [{ name: 'Sheet', csv: await f.text() }] : await api.officeSheets(f), body = sheetsToMarkdown(sheets);
       if (!body) { left.push(f.name); continue; }
-      last = (await api.create('Imported/' + name, { md: `---\nsource: ${JSON.stringify(f.name)}\n---\n# ${name}\n\n${body}`, board: newBoard(), unique: true })).path; continue;
+      const l = editable(f) ? await link(f) : null;
+      last = (await api.create('Imported/' + name, { md: `---\nsource: ${JSON.stringify(f.name)}\n---\n# ${name}\n\n${body}${l?.md ?? ''}`, board: newBoard(), unique: true })).path;
+      if (l) kept.push({ path: last, name: f.name, src: l.src }); continue;
     }
     if (/\.(pptx?|odp)$/i.test(f.name)) {
       if (!hasOffice) { left.push(f.name); continue; }
-      await make('Imported/' + name, { md: `---\nsource: ${JSON.stringify(f.name)}\n---\n`, unique: true }); if (mode === 'page') setMode('canvas'); await board.addFiles([f], 0, 0); await hooks.flush(); last = cur?.path ?? last; continue;
+      await make('Imported/' + name, { md: `---\nsource: ${JSON.stringify(f.name)}\n---\n`, unique: true }); if (mode === 'page') setMode('canvas'); await board.addFiles([f], 0, 0);
+      if (editable(f) && cur) { const l = await link(f); setMd(cur.md.replace(/\s*$/, '') + l.md); kept.push({ path: cur.path, name: f.name, src: l.src }); }
+      await hooks.flush(); last = cur?.path ?? last; continue;
     }
     const md = await fileToMarkdown(f);
     if (md === null) { left.push(f.name); continue; }
-    last = (await api.create('Imported/' + name, { md, board: newBoard(), unique: true })).path;
+    const l = editable(f) ? await link(f) : null;
+    last = (await api.create('Imported/' + name, { md: md.replace(/\s*$/, '') + (l?.md ?? '\n'), board: newBoard(), unique: true })).path;
+    if (l) kept.push({ path: last, name: f.name, src: l.src });
   }
   await refresh();
   if (last && cur?.path !== last) { if (mode === 'canvas') setMode('page'); setReading(true); await openNote(last); }
+  // One document brought in opens in its editor straight away; several are a click on their link away.
+  if (kept.length === 1 && !left.length) { const k = kept[0]; if (cur?.path !== k.path) await openNote(k.path); if (cur?.path === k.path) await editOffice(k.name, k.src); return; }
   if (left.length) await modal('Not imported', () => [h('p', {}, left.join(', ')), h('p', {}, 'InkMap reads .docx, .doc, .odt, .rtf, .xlsx, .xls, .ods, .csv, .pptx, .ppt, .odp, .mht, .html, .md, .txt and .pdf, and a .zip of notes. Office files need LibreOffice on the computer where InkMap runs. In OneNote for Windows, choose File, Export, and save a page or section as Word (.docx) to keep the text, or as PDF to keep handwriting as it looks.')]);
 }
 const importMenu = () => { const f = h('input', { type: 'file', multiple: true, onchange: () => run(importFiles)([...(f.files ?? [])]) }); f.click(); };
@@ -1089,18 +1116,20 @@ async function editOffice(name: string, src: string | null, app: Craft | null = 
   if (readOnly) { toast('This device may only read.'); return; }
   board.finishEditing(); await flush();
   const bytes = src ? await (await fetch('/vault/' + src)).arrayBuffer() : null;
-  let at = src;
+  let at = src, known = name;
   await openCraft({ app, name, bytes, author: localStorage.getItem('inkmap.me') ?? '',
     leave: () => confirmBox('Close without saving?', 'The last changes in the editor are not saved yet. Save in the editor first to keep them.', 'Close anyway'),
     save: async (saved, data, own) => {
       if (cur !== note) throw new Error('Another note is open now');
       const made = await api.attach(new File([data], saved));
-      if (own && at) {
+      // Saved under the name it has, the file takes the place of the one before. Under a new name (Save As) it is a
+      // file of its own beside it, and the editor goes on with that one.
+      if (own && at && saved === known) {
         // The note goes on pointing at the file, now the new one, wherever it stood: in the page and on the canvas.
         const inPage = note.md.includes(at), onCanvas = board.swapFile(at, made, saved, data.byteLength);
         if (inPage) setMd(note.md.split(at).join(made)); else if (!onCanvas) setMd(note.md.replace(/\s*$/, '') + `\n\n[${saved}](${made})\n`);
       } else setMd(note.md.replace(/\s*$/, '') + `\n\n[${saved}](${made})\n`);
-      if (own) at = made;
+      if (own) { at = made; known = saved; }
       await flush();
     } });
   await refresh();

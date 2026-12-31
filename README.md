@@ -479,10 +479,14 @@ data folder as `craft/wordcraft`, `craft/gridcraft`, `craft/deckcraft` or `craft
   the canvas has *Edit*.
 - **A new file** opens the editor on its own start page: choose a blank one or a template there. The first save
   puts it into the note under the name the editor gives it.
+- **Importing** a Word, Excel, PowerPoint or PDF file keeps the file itself with the note that is made from it, as a
+  link at the end of the page, and opens it in its editor straight away when it is the only file brought in. A
+  click on such a link in the reading view opens the editor again; with Ctrl or Shift the link is followed as usual.
 - **The editor** fills the window. InkMap hands it the file and tells it your name for comments. The line on top
   says when something is not saved yet.
 - **Saving** in the editor keeps the file in the notes folder as a new file, and the note points at that from then on,
-  in the page and on the canvas; the file as it was stays where it is. *Save As* does the same under the new name.
+  in the page and on the canvas; the file as it was stays where it is. *Save As* asks for a name in InkMap and keeps
+  the file under it beside the first, linked at the end of the page; the editor goes on with the new one.
   An export, such as a PDF of a table, is kept beside it and linked at the end of the page.
 - Which kinds each editor opens: WordCraft `.docx`, `.doc`, `.odt`, `.rtf`; GridCraft `.xlsx`; DeckCraft `.pptx`;
   PdfCraft `.pdf`.
