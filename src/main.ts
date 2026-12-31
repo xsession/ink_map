@@ -83,7 +83,7 @@ let mode: Mode = (localStorage.getItem('inkmap.mode' + OWN) as Mode) || (PANE ? 
 let reading = localStorage.getItem('inkmap.reading' + OWN) !== '0';
 let screen: 'note' | 'map' | 'tasks' | 'journal' | 'marked' | 'blog' | 'book' | 'katalog' | 'burn' | 'projects' = 'note';
 let hasOffice = false;
-let shelf: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [], searches: [], kinds: {}, projects: [] };
+let shelf: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [], searches: [], kinds: {}, projects: [], plan: [] };
 const marks = (): [string, string][] => [...MARKS, ...shelf.marks];
 async function setShelf(o: Partial<Shelf>) { shelf = await api.setShelf(o); drawSide(); }
 let hasModel = false;
@@ -1193,7 +1193,7 @@ const openBook = run(async () => { board.finishEditing(); await flush(); screen 
 const trackerView = new TrackerView({ notes: () => index.notes, projects: () => shelf.projects, save: async p => { await setShelf({ projects: p }); },
   create: async (path, md) => { await flushAll(); await api.create(path, { md, board: newBoard() }); await refresh(); }, edit: editNote, open: p => void run(async (path: string) => { await openNote(path); openProps(); })(p),
   folders: () => [...new Set(index.notes.map(n => n.path.slice(0, n.path.lastIndexOf('/'))).filter(Boolean))].sort(), fail: e => fail(e),
-  me: () => localStorage.getItem('inkmap.me') ?? '', setMe: n => localStorage.setItem('inkmap.me', n.slice(0, 60)), seen: () => seenNotes(), spent: keys => api.spent(keys) });
+  me: () => localStorage.getItem('inkmap.me') ?? '', setMe: n => localStorage.setItem('inkmap.me', n.slice(0, 60)), seen: () => seenNotes(), spent: keys => api.spent(keys), githubSync: async key => { await flushAll(); const r = await api.githubSync(key); await refresh(); await beside()?.reload(); return r; }, plan: () => shelf.plan, savePlan: async b => { await setShelf({ plan: b }); }, tasks: () => api.tasks() });
 const openProjects = run(async () => { board.finishEditing(); await flush(); screen = 'projects'; layout(); drawSide(); trackerView.show(); });
 const katalogView = new KatalogView(e => fail(e));
 const openKatalog = run(async () => { board.finishEditing(); await flush(); screen = 'katalog'; layout(); drawSide(); await katalogView.load(); });

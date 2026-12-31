@@ -193,6 +193,44 @@ sprint rewrites the property in its issues; a project's key and notebook stay as
 - **Contents:** a line that holds only `[toc]` shows the headings of the page as a list in the reading view; a click
   goes to the heading.
 
+### Planner
+
+The *Planner* tab under **Projects** shows a week with the days side by side and sets time aside for work.
+
+- **To plan** lists the open issues of every project and the tasks that have a day. Drag one onto a day and an hour is
+  set aside for it where you let go. A double click on a free hour sets time aside for anything else.
+- Drag a block to another time or day, and its lower edge to make it longer or shorter; it moves in quarters of an
+  hour. A click offers its note, *Carried out*, a length, a new name and *Remove*.
+- The list above chooses whose time is shown: yours, another person's or everyone's. A block made while a person is
+  chosen is theirs; one made from an issue belongs to whoever the issue is given to.
+- Each day says how much is planned, and an issue says how much time is set aside for it in all.
+
+The plan is kept with the notes folder, so whoever shares the folder shares the calendar. It reminds of nothing and
+is not written into any other calendar.
+
+### Issues in step with GitHub
+
+A project can keep its issues in step with the issues of a repository on GitHub.
+
+1. On the computer where InkMap runs, give a token under Settings → Notes → *GitHub*: a fine-grained token for the
+   repository with the right to read and write Issues. It is kept in a file only you can read, outside the notes
+   folder, and is sent to GitHub and nowhere else.
+2. Under *Project…* name the repository as `owner/name`, and tick whether issues made here are also sent there.
+3. The button *GitHub* on the project brings both sides in step, when you press it. Nothing happens on its own.
+
+What goes across:
+
+- An issue on GitHub that is not here yet becomes an issue here, with its text, its first assignee and, from the
+  labels `bug`, `epic`, `story`, `enhancement` or `feature`, its type. Pull requests are left out.
+- An issue made here goes to GitHub with the text of its note, if you ticked that. Its number there is the property
+  `github`.
+- After that, the name and whether it is open go both ways: closing on GitHub moves the issue to the first finished
+  column, finishing it here closes it there, and the other way round for opening again. If both sides changed the
+  same thing differently, what is here is kept and sent, and the message says how many such cases there were.
+
+What does not: the text after the issue was first made, comments, labels, milestones, sprints, assignees after the
+first time, and attachments. An issue that was deleted on one side is not deleted on the other.
+
 ### Time tracking with ActivityWatch
 
 [ActivityWatch](https://activitywatch.net) is a free program that records on your own computer what you spend time on.

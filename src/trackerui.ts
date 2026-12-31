@@ -2,9 +2,11 @@
 import { ask, h, icon, menu, toast } from './dom.ts';
 import { setProp } from './props.ts';
 import { confirmBox, modal } from './settings.ts';
-import { backlog, blockers, burndown, byUrgency, columns, completeSprint, daysTo, filterIssues, issuesOf, KEY, keyFrom, moved, moveRefused, newIssue, newProject, nextNumber, PRIORITIES, progress, rankBetween, tally, TYPES, velocity, type Issue, type IssueFilter, type Project, type Sprint } from './tracker.ts';
+import { backlog, blockers, burndown, byUrgency, columns, completeSprint, daysTo, filterIssues, issuesOf, KEY, keyFrom, REPO, moved, moveRefused, newIssue, newProject, nextNumber, PRIORITIES, progress, rankBetween, tally, TYPES, velocity, type Issue, type IssueFilter, type Project, type Sprint } from './tracker.ts';
 import { changedFor, mentioning } from './people.ts';
-import type { NoteInfo, PropValue } from './types.ts';
+import { PlannerView } from './plannerui.ts';
+import type { Block } from './planner.ts';
+import type { NoteInfo, PropValue, Task } from './types.ts';
 
 export interface TrackerHooks {
   notes(): NoteInfo[]; projects(): Project[]; save(p: Project[]): Promise<void>;
@@ -16,11 +18,15 @@ export interface TrackerHooks {
   folders(): string[]; fail(e: unknown): void;
   /** The name of whoever uses this device, '' if not said yet; and when each note was last opened here. */
   me(): string; setMe(name: string): void; seen(): Record<string, number>;
+  /** Bring the issues of a project in step with its repository on GitHub. */
+  githubSync(key: string): Promise<{ made: number; sent: number; pulled: number; pushed: number; conflicts: number; missing: number; errors: string[] }>;
+  /** The time set aside in the planner, and the open tasks of all notes. */
+  plan(): Block[]; savePlan(b: Block[]): Promise<void>; tasks(): Promise<Task[]>;
   /** Seconds spent on issues lately, as ActivityWatch recorded them; `on` is false where it is not used. */
   spent(keys: string[]): Promise<{ on: boolean; own: Record<string, number>; other: Record<string, number> }>;
 }
-type Tab = 'board' | 'backlog' | 'list' | 'reports' | 'pages' | 'me';
-const TABS: [Tab, string][] = [['board', 'Board'], ['backlog', 'Backlog'], ['list', 'List'], ['reports', 'Reports'], ['pages', 'Pages'], ['me', 'For me']];
+type Tab = 'board' | 'backlog' | 'list' | 'reports' | 'pages' | 'plan' | 'me';
+const TABS: [Tab, string][] = [['board', 'Board'], ['backlog', 'Backlog'], ['list', 'List'], ['reports', 'Reports'], ['pages', 'Pages'], ['plan', 'Planner'], ['me', 'For me']];
 /** Seconds as hours and minutes. */
 export const span = (sec: number) => { const m = Math.round(sec / 60); return m < 1 ? 'under a minute' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`; };
 const when = (ms: number) => new Date(ms).toLocaleDateString([], { dateStyle: 'medium' });
@@ -47,7 +53,16 @@ export class TrackerView {
   /** Time spent on the issues of the shown project, asked for once a minute. */
   private time: { key: string; at: number; on: boolean; own: Record<string, number>; other: Record<string, number> } = { key: '', at: 0, on: false, own: {}, other: {} };
   private timeOf(i: Issue) { return (this.time.own[i.key] ?? 0) + (this.time.other[i.key] ?? 0); }
-  constructor(k: TrackerHooks) { this.k = k; }
+  private planner: PlannerView;
+  constructor(k: TrackerHooks) {
+    this.k = k;
+    this.planner = new PlannerView({ blocks: () => k.plan(), save: b => k.savePlan(b), open: p => k.open(p), me: () => k.me(), fail: e => k.fail(e),
+      people: () => [...new Set(k.projects().flatMap(p => [...p.people, ...issuesOf(p, k.notes()).map(i => i.assignee)]).filter(Boolean))],
+      // Open issues of every project in their order, then the tasks that have a day.
+      items: async () => { const notes = k.notes(), tasks = await k.tasks().catch(() => [] as Task[]);
+        return [...k.projects().flatMap(p => issuesOf(p, notes).filter(i => !p.done.includes(i.status) && i.type !== 'epic').sort(byUrgency).map(i => ({ title: i.title, note: i.path, key: i.key, who: i.assignee || undefined, due: i.due || undefined, hint: i.status }))),
+          ...tasks.filter(t => !t.done && t.due).sort((a, b) => a.due!.localeCompare(b.due!)).slice(0, 60).map(t => ({ title: t.text.replace(/\s@\S+.*$/, '').slice(0, 120) || 'Task', note: t.path, due: t.due!.slice(0, 10), hint: 'Task' }))]; } });
+  }
   private get project(): Project | undefined { const all = this.k.projects(); return all.find(p => p.key === this.key) ?? all[0]; }
   show() { this.draw(); }
   /** Notes have changed: show them, unless something is being typed here. */
@@ -58,6 +73,15 @@ export class TrackerView {
     if (this.busy) return;
     this.busy = true;
     try { await f(); } catch (e) { this.k.fail(e); } finally { this.busy = false; this.draw(); }
+  }
+  private github(p: Project) {
+    toast(`Looking at ${p.github!.repo} on GitHub…`);
+    return this.run(async () => {
+      const r = await this.k.githubSync(p.key), n = (k: number, one: string, many: string) => (k ? `${k} ${k === 1 ? one : many}` : '');
+      const said = [n(r.made, 'issue came in', 'issues came in'), n(r.sent, 'issue was sent', 'issues were sent'), n(r.pulled, 'change came in', 'changes came in'), n(r.pushed, 'change was sent', 'changes were sent'),
+        n(r.conflicts, 'issue was changed on both sides; what is here was kept', 'issues were changed on both sides; what is here was kept'), n(r.missing, 'issue here is no longer on GitHub', 'issues here are no longer on GitHub')].filter(Boolean);
+      toast(r.errors.length ? `GitHub: ${r.errors.length} of the steps failed. ${r.errors[0]}` : said.length ? `GitHub: ${said.join(', ')}.` : 'GitHub and this project are in step.');
+    });
   }
   private saveProject(p: Project, was = p.key) { return this.k.save(this.k.projects().map(x => (x.key === was ? p : x))); }
   private set(i: Issue, key: string, value: PropValue | undefined) { return this.run(() => this.k.edit(i.path, md => setProp(md, key, value === '' ? undefined : value))); }
@@ -129,6 +153,7 @@ export class TrackerView {
       select([['', 'Every type'], ...TYPES.map((t): [string, string] => [t, cap(t)])], this.f.type ?? '', v => { this.f.type = v; this.draw(); }, 'Type'),
       epics.length ? select([['', 'Every epic'], ...epics.map((e): [string, string] => [e.key, `${e.key} ${e.title}`.slice(0, 40)])], this.f.epic ?? '', v => { this.f.epic = v; this.draw(); }, 'Epic') : null,
       h('button', { type: 'button', cls: 'primary', onclick: () => void this.issueDialog(p, people, epics) }, icon('plus'), 'New issue…'),
+      p.github ? h('button', { type: 'button', cls: 'txt', disabled: this.busy, title: `Bring the issues here and those of ${p.github.repo} on GitHub in step`, onclick: () => void this.github(p) }, icon('sync'), 'GitHub') : null,
       h('button', { type: 'button', cls: 'txt', title: 'Name, columns and people of this project', onclick: () => void this.projectDialog(p) }, icon('gear'), 'Project…'));
     this.body = h('div', { cls: 'tracker-body' });
     this.el.replaceChildren(bar, this.body);
@@ -138,6 +163,7 @@ export class TrackerView {
   private drawBody(p: Project, issues: Issue[], people: string[], epics: Issue[], shown = filterIssues(issues, this.f)) {
     if (this.tab === 'pages') { this.body.replaceChildren(...this.pages(p, issues)); return; }
     if (this.tab === 'me') { this.body.replaceChildren(...this.forMe()); return; }
+    if (this.tab === 'plan') { this.body.replaceChildren(this.planner.el); this.planner.show(); return; }
     const kids = this.tab === 'board' ? this.board(p, shown, epics, issues) : this.tab === 'backlog' ? this.backlogView(p, shown, epics, issues) : this.tab === 'reports' ? this.reports(p, shown) : this.listView(p, shown, people);
     const none = !issues.length ? h('p', { cls: 'muted tracker-note' }, `No issues yet. “New issue…” makes the first one, ${p.key}-${nextNumber(p, issues)}, as a note in the notebook “${p.folder}”.`) : !shown.length ? h('p', { cls: 'muted tracker-note' }, 'No issue matches what is chosen above.') : null;
     this.body.replaceChildren(...(none ? [none] : []), ...kids);
@@ -319,8 +345,12 @@ export class TrackerView {
         h('label', { cls: 'tracker-check' }, (() => { const c = h('input', { type: 'checkbox', checked: !!v.hold, onchange: () => { v.hold = c.checked ? true : undefined; } }); return c; })(), 'An issue that another open issue blocks cannot be finished'));
       drawRules();
       const people = h('input', { type: 'text', value: v.people.join(', '), placeholder: 'Names, with commas between', oninput: () => { v.people = list(people.value); } });
+      const repo = h('input', { type: 'text', value: v.github?.repo ?? '', placeholder: 'owner/name, for example acme/website', spellcheck: 'false', autocomplete: 'off', oninput: () => { const r = repo.value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$|\/+$/g, ''); v.github = r ? { ...v.github, repo: r } : undefined; } });
+      const send = h('input', { type: 'checkbox', checked: !!v.github?.push, onchange: () => { if (v.github) v.github = { ...v.github, push: send.checked ? true : undefined }; } });
       const save = async () => {
         error.textContent = '';
+        if (v.github && !REPO.test(v.github.repo)) { error.textContent = 'Name the repository as GitHub does: owner/name, such as acme/website.'; return; }
+        if (v.github) v.github = { ...v.github, push: send.checked ? true : undefined };
         if (!v.name.trim()) { error.textContent = 'Give the project a name.'; return; }
         if (!KEY.test(v.key)) { error.textContent = 'The key is two to ten capital letters or digits and begins with a letter, such as INK.'; return; }
         if (!old && this.k.projects().some(p => p.key === v.key)) { error.textContent = `Another project has the key ${v.key} already.`; return; }
@@ -339,6 +369,8 @@ export class TrackerView {
         field('Name', name), h('div', { cls: 'tracker-fields' }, field('Key', key), field('Notebook for the issues', folder)),
         old ? h('p', { cls: 'muted' }, 'The key and the notebook stay as they are, because every issue carries them.') : h('p', { cls: 'muted' }, 'The key stands before the number of every issue, as in INK-12. The notebook is made with the first issue.'),
         field('Columns of the board, in order, with commas between', statuses), h('div', { cls: 'field' }, h('span', {}, 'Columns that mean “finished”'), doneBox), field('People work can be given to', people), h('div', { cls: 'field' }, h('span', {}, 'Rules'), rules),
+        field('Repository on GitHub whose issues are kept in step with this project', repo), h('label', { cls: 'tracker-check' }, send, 'Also send the issues that are made here to GitHub'),
+        h('p', { cls: 'muted' }, 'The button “GitHub” on the project then brings both sides in step. The token for it is given once in Settings, Notes, GitHub, on the computer where InkMap runs.'),
         error, h('div', { cls: 'row' }, drop || null, h('span', { cls: 'grow' }), h('button', { type: 'button', onclick: close }, 'Cancel'), h('button', { type: 'button', cls: 'primary', onclick: () => void save() }, old ? 'Save' : 'Create'))];
     });
   }

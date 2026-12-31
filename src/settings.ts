@@ -168,7 +168,7 @@ export async function syncNow(k: Pick<SettingsHooks, 'flush' | 'changed'>): Prom
 const GROUPS: { name: string; has: Record<string, string> }[] = [
   { name: 'Look', has: { 'look-set': 'colour color dark mode night zoom bigger smaller typeface margin column compact', 'date-set': 'calendar format clock hour first day monday', 'focus-set': 'sidebar adhd distraction calm' } },
   { name: 'Writing', has: { 'spell-set': 'spelling grammar dictionary proofread language autocorrect', 'dictation-set': 'speech voice microphone talk recognition parakeet', 'handwriting-set': 'ocr recognition ink pen', 'markers-set': 'emoji icon tag', 'shortcuts-set': 'keyboard hotkey key binding' } },
-  { name: 'Notes', has: { 'folder-set': 'vault git repository location path directory storage', 'backup-set': 'zip export restore copy', 'folders-set': 'path directory disk space room disc image iso temporary work folder storage full', 'activity-set': 'activitywatch time tracking hours spent issue project timer watcher', 'sync-set': 'webdav nextcloud cloud', 'encryption-set': 'password lock security recovery key privacy' } },
+  { name: 'Notes', has: { 'folder-set': 'vault git repository location path directory storage', 'backup-set': 'zip export restore copy', 'folders-set': 'path directory disk space room disc image iso temporary work folder storage full', 'activity-set': 'activitywatch time tracking hours spent issue project timer watcher', 'github-set': 'github token issues repository sync projects tracker', 'sync-set': 'webdav nextcloud cloud', 'encryption-set': 'password lock security recovery key privacy' } },
   { name: 'Devices', has: { 'lan-set': 'phone tablet network pair qr code wifi mobile', 'prefs-set': 'export import transfer move preferences json', 'reminders-set': 'notification alert due', 'clip-set': 'browser bookmark web page save' } },
   { name: 'QR copies', has: { 'qr-set': 'qr code repo2qr paper print sheet error correction chunk size square module disc', 'qr-note-set': 'page canvas ink properties front matter paper disc copy', 'qr-repo-set': 'repo2qr repository git folder archive zip bundle history files' } },
   { name: 'Visual editor', has: { 'visual-set': 'wysiwyg rich text markdown word processor vscode-markdown-wysiwyg', 'visual-write-set': 'wysiwyg markdown italic bullet list table autoformat paste office word tags links colour' } },
@@ -236,7 +236,8 @@ export async function settings(k: SettingsHooks, at = '') {
       h('section', { cls: 'prefs-set' }, h('h3', {}, 'Settings as a file'), ...prefs()),
       h('section', { cls: 'backup-set' }, h('h3', {}, 'Backups'), ...backups()),
       h('section', { cls: 'folders-set' }, h('h3', {}, 'Folders for large files'), ...folders()),
-      h('section', { cls: 'activity-set' }, h('h3', {}, 'Time tracking with ActivityWatch'), ...tracking()));
+      h('section', { cls: 'activity-set' }, h('h3', {}, 'Time tracking with ActivityWatch'), ...tracking()),
+      h('section', { cls: 'github-set' }, h('h3', {}, 'GitHub'), ...githubSet()));
     sort();
   };
   const pickFolder = () => modal('Choose a notes folder', close => {
@@ -397,6 +398,14 @@ export async function settings(k: SettingsHooks, at = '') {
       h('p', { cls: work.free >= 0 && work.free < 5e9 ? 'error' : 'muted' }, `Disc tracks and images have 800 MB for a CD, 4.7 GB for a DVD and 25 GB for a Blu-ray. The disk of this folder has ${gb(work.free)} free${work.free >= 0 && work.free < 5e9 ? ', which is not enough for a DVD image' : ''}. InkMap looks at the room before it writes one, and refuses when it would not fit.`),
       form('Save', [withBrowse(dir, { title: 'Folder for disc images', about: 'Disc copies start here when they ask for a folder, and what a burn needs for a while is written here. Leave it empty for InkMap’s own folder.' }, true)], async () => { try { work = await api.setWorkFolder(dir.input.value.trim()); localStorage.removeItem('inkmap.disc.dir'); } finally { draw(); } }),
       h('p', { cls: 'muted' }, 'The other folders are set where they are used: the notes folder and the daily backups in this group, the speech model under Writing, the blog, the book and the catalogs each in their own view.')];
+  };
+  let gh = await api.github().catch(() => null);
+  const githubSet = (): Child[] => {
+    const about = h('p', { cls: 'muted' }, 'A project under Projects can keep its issues in step with the issues of a repository on GitHub. For that InkMap needs a token: on github.com under Settings, Developer settings, make a fine-grained token for the repository with the right to read and write Issues. It is kept on this computer in a file only you can read, outside the notes folder, and is sent to GitHub and nowhere else.');
+    if (!s.near) return [about, h('p', { cls: 'muted' }, gh?.token ? 'A token is given. It is set on the computer where InkMap runs.' : 'The token is given on the computer where InkMap runs.')];
+    const token = field(gh?.token ? 'A new token, to replace the one that is kept' : 'Token', 'password', { autocomplete: 'off', spellcheck: 'false', placeholder: gh?.token ? 'A token is kept' : 'github_pat_…' });
+    return [about, form(gh?.token ? 'Replace' : 'Save', [token.el], async () => { try { gh = await api.setGithubToken(token.input.value.trim()); toast('The token is kept.'); } finally { draw(); } }),
+      gh?.token ? h('div', { cls: 'row-left' }, h('button', { type: 'button', cls: 'txt', onclick: async () => { try { gh = await api.setGithubToken(''); } catch (x) { toast((x as Error).message); } draw(); } }, 'Forget the token')) : null];
   };
   let act = await api.activity().catch(() => null);
   const tracking = (): Child[] => {

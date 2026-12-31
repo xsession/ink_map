@@ -108,7 +108,9 @@ export interface Shelf { pins: string[]; order: Record<string, string[]>; colors
   /** Kinds chosen for properties. */
   kinds: Record<string, PropKind>;
   /** Projects whose issues are tracked. */
-  projects: import('./tracker.ts').Project[] }
+  projects: import('./tracker.ts').Project[];
+  /** Time set aside in the planner. */
+  plan: import('./planner.ts').Block[] }
 /** A marked paragraph, card or drawing. `line` is its line on the page, `item` its id on the canvas. */
 export interface Marked { path: string; icon: string; text: string; line?: number; item?: string }
 /** A recording whose window was closed before it was saved. */

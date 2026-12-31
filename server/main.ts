@@ -18,6 +18,7 @@ import { DiscWriter } from './disc.ts';
 import { repoLook, repoZip } from './qrrepo.ts';
 import { foldersState, loadFolders, setWork } from './folders.ts';
 import { Activity } from './activity.ts';
+import { GitHub } from './github.ts';
 import { Katalog } from './katalog.ts';
 import { Burner } from './burn.ts';
 import { Idle } from './idle.ts';
@@ -56,6 +57,7 @@ async function enter(root: string) {
 }
 await loadFolders();
 const activity = new Activity(); await activity.load();
+const github = new GitHub(); await github.load();
 let { vault, sync, assistant, idle, backups, seat } = await enter(place.root);
 if (!opt['no-examples'] && place.from !== 'saved' && (await vault.state()) === 'plain') await seed(vault);
 let moving = false;
@@ -217,6 +219,9 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean, me: { per
     case 'GET /api/lan': here(); return lan.state();
     case 'PUT /api/lan': here(); if (typeof b.tools === 'boolean') await lan.setTools(b.tools); if (typeof b.on === 'boolean') await lan.set(b.on); return lan.state();
     case 'POST /api/lan/code': here(); return lan.newCode();
+    case 'GET /api/github': return github.state();
+    case 'PUT /api/github': here(); return github.setToken(b.token);
+    case 'POST /api/github/sync': return github.sync(vault, b.key);
     case 'GET /api/activity': return activity.state();
     case 'PUT /api/activity': here(); return activity.set(b);
     case 'POST /api/activity/beat': return activity.beat(b);

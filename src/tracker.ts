@@ -24,6 +24,8 @@ export interface Project {
   limits?: Record<string, number>;
   /** An issue that another open issue blocks cannot be finished. */
   hold?: true;
+  /** The GitHub repository its issues are kept in step with, as owner/name; `push` also sends issues made here. `api` is set for GitHub Enterprise only. */
+  github?: { repo: string; push?: true; api?: string };
 }
 export const TYPES = ['task', 'bug', 'story', 'epic'] as const;
 export const PRIORITIES = ['highest', 'high', 'medium', 'low', 'lowest'] as const;
@@ -36,8 +38,12 @@ export interface Issue {
   blocks: string[]; relates: string[];
   /** The days it was made and finished, where known. */
   made: string; finished: string;
+  /** Its number on GitHub, 0 if it is not there. */
+  github: number;
 }
 export const KEY = /^[A-Z][A-Z0-9]{1,9}$/;
+/** A repository as GitHub names it: owner/name. */
+export const REPO = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
 const text = (v: PropValue | undefined) => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : Array.isArray(v) ? String(v[0] ?? '') : '');
 const base = (p: string) => p.slice(p.lastIndexOf('/') + 1);
 const keys = (v: PropValue | undefined) => (Array.isArray(v) ? v.map(String) : typeof v === 'string' && v ? v.split(/[\s,]+/) : []).filter(k => /^[A-Z][A-Z0-9]{1,9}-\d+$/.test(k));
@@ -74,6 +80,7 @@ export function cleanProjects(v: unknown): Project[] {
     if (Object.keys(flow).length) made.flow = flow;
     if (Object.keys(limits).length) made.limits = limits as Record<string, number>;
     if (p.hold === true) made.hold = true;
+    if (p.github && typeof p.github.repo === 'string' && REPO.test(p.github.repo)) made.github = { repo: p.github.repo, ...(p.github.push === true && { push: true as const }), ...(typeof p.github.api === 'string' && /^https?:\/\/[\w.:[\]-]+(\/[\w./-]*)?$/.test(p.github.api) && { api: p.github.api.replace(/\/+$/, '') }) };
     if (out.length >= 100) break;
   }
   return out;
@@ -91,7 +98,8 @@ export function issuesOf(p: Project, notes: Iterable<NoteInfo>): Issue[] {
       status: p.statuses.includes(status) ? status : p.statuses[0], priority: text(n.props?.priority) || 'medium', assignee: text(n.props?.assignee), sprint: text(n.props?.sprint), epic: text(n.props?.epic),
       due: text(n.props?.due).slice(0, 10), estimate: typeof est === 'number' && est > 0 ? est : 0, changed: n.mtime,
       rank: typeof n.props?.rank === 'number' ? n.props.rank : Number(m[1]) * 1000, blocks: keys(n.props?.blocks), relates: keys(n.props?.relates),
-      made: DAY.test(text(n.props?.created).slice(0, 10)) ? text(n.props?.created).slice(0, 10) : '', finished: DAY.test(text(n.props?.finished).slice(0, 10)) ? text(n.props?.finished).slice(0, 10) : '' });
+      made: DAY.test(text(n.props?.created).slice(0, 10)) ? text(n.props?.created).slice(0, 10) : '', finished: DAY.test(text(n.props?.finished).slice(0, 10)) ? text(n.props?.finished).slice(0, 10) : '',
+      github: typeof n.props?.github === 'number' && Number.isInteger(n.props.github) && n.props.github > 0 ? n.props.github : 0 });
   }
   return out.sort((a, b) => a.n - b.n);
 }
@@ -99,9 +107,11 @@ export function issuesOf(p: Project, notes: Iterable<NoteInfo>): Issue[] {
 export const nextNumber = (p: Project, issues: Issue[]) => Math.max(p.next, ...issues.map(i => i.n + 1));
 
 const SAFE = /[\\/:*?"<>|#^[\]\x00-\x1f]+/g;
+/** A name as it can stand in the name of a note. */
+export const issueTitle = (t: string) => t.replace(SAFE, ' ').replace(/\s+/g, ' ').trim().slice(0, 120).replace(/[. ]+$/, '') || 'Untitled';
 /** The note of a new issue: its path and its text, with the properties at the top. */
 export function newIssue(p: Project, n: number, o: { title: string; type?: string; status?: string; priority?: string; assignee?: string; sprint?: string; epic?: string; text?: string }, today = dayOf(new Date())): { path: string; md: string; key: string } {
-  const key = `${p.key}-${n}`, title = o.title.replace(SAFE, ' ').replace(/\s+/g, ' ').trim().slice(0, 120).replace(/[. ]+$/, '') || 'Untitled';
+  const key = `${p.key}-${n}`, title = issueTitle(o.title);
   let md = o.text ? o.text.replace(/\s*$/, '\n') : '';
   const props: [string, PropValue | undefined][] = [['key', key], ['type', o.type || 'task'], ['status', o.status && p.statuses.includes(o.status) ? o.status : p.statuses[0]], ['priority', o.priority || 'medium'],
     ['assignee', o.assignee || undefined], ['sprint', o.sprint || undefined], ['epic', o.epic || undefined], ['created', today], ['aliases', [key]]];
