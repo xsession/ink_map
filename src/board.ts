@@ -14,7 +14,7 @@ import { unpackEntry } from './drawio.ts';
 import { builtIn, component, fromFile, matches, place, thumb, toFile, type Component, type Library } from './library.ts';
 import { CLOSED, isClosed, SHAPE_NAMES, shapeIcon, textBox } from './shapes.ts';
 import { momentOf } from './sound.ts';
-import { emptyBoard, uid, type Board, type Box, type BoxItem, type Card, type Doc, type Edge, type Layer, type Sheet, type EdgeKind, type Item, type Nib, type Paper, type Recording, type PdfPage, type Place, type Shape, type ShapeKind, type Side, type Stroke } from './types.ts';
+import { emptyBoard, uid, type Board, type Box, type BoxItem, type Card, type Attachment, type Doc, type Edge, type Layer, type Sheet, type EdgeKind, type Item, type Nib, type Paper, type Recording, type PdfPage, type Place, type Shape, type ShapeKind, type Side, type Stroke } from './types.ts';
 
 export type Tool = 'select' | 'pen' | 'marker' | 'eraser' | 'shape' | 'card' | 'connect' | 'pan' | 'room' | 'laser';
 export interface Hooks {
@@ -28,6 +28,8 @@ export interface Hooks {
   caption(current: string): Promise<string | null>;
   /** The user's own libraries of components, and a way to keep them and to save a file. */
   libraries(): Library[]; saveLibraries(l: Library[]): Promise<void>; saveAs(file: Blob, name: string): void;
+  /** Whether a file of this name can be edited inside InkMap, and the way to do so. */
+  canEdit(name: string): boolean; editFile(i: Attachment): void;
   /** Ask for the name of a layer; null if cancelled. */
   layerName(current: string): Promise<string | null>;
   extract(items: Item[]): Promise<string | null>;
@@ -1291,6 +1293,7 @@ export class BoardView {
       const shapes = s.length > 0 && s.every(i => i.t === 'shape' && !i.frame), closed = shapes && s.every(i => i.t === 'shape' && isClosed(i.kind));
       this.selBar.replaceChildren(...[
         heard && h('button', { type: 'button', onclick: () => this.sayWhen() }, icon('play'), 'Hear this'),
+        pic?.t === 'file' && this.hooks.canEdit(pic.name) && h('button', { type: 'button', title: 'Open this file in its editor, inside InkMap', onclick: () => this.hooks.editFile(pic) }, icon('doc'), 'Edit'),
         pic?.t === 'file' && h('button', { type: 'button', onclick: () => this.saveFile(pic) }, icon('keep'), 'Save file'),
         link && h('button', { type: 'button', onclick: () => this.hooks.open(link) }, icon('open'), `Open ${link.split('/').pop()}`),
         !edge && (linked ? h('button', { type: 'button', onclick: () => this.patch({ link: undefined, lg: undefined }) }, 'Unlink') : h('button', { type: 'button', onclick: () => this.linkSel() }, icon('links'), 'Link')),
@@ -1487,6 +1490,11 @@ export class BoardView {
   /** Store recordings without adding an undo step, so undoing ink never drops one. */
   setAudio(audio: Recording[]) { this.board = { ...this.board, audio: audio.length ? audio : undefined }; this.emit(); }
   setWatchers(w: string[]) { this.board = { ...this.board, watchers: w.length ? w : undefined }; this.emit(); }
+  /** A file on the canvas was saved anew by its editor: its cards show the new one. Returns whether any did. */
+  swapFile(from: string, to: string, name: string, size: number): boolean {
+    if (!this.items.some(i => i.t === 'file' && i.src === from)) return false;
+    this.commit(this.items.map(i => (i.t === 'file' && i.src === from ? { ...i, src: to, name, size } : i))); return true;
+  }
   setComments(comments: Board['comments']) { this.board = { ...this.board, comments: comments?.length ? comments : undefined }; this.emit(); }
   /** Store recognised text without adding an undo step. */
   setOcr(ocr: Board['ocr']) { this.board = { ...this.board, ocr }; this.emit(); }

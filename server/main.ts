@@ -4,6 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { createReadStream } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { seed } from './seed.ts';
@@ -19,6 +20,7 @@ import { repoLook, repoZip } from './qrrepo.ts';
 import { foldersState, loadFolders, setWork } from './folders.ts';
 import { Activity } from './activity.ts';
 import { GitHub } from './github.ts';
+import { CRAFT_CSP, craftFile, craftState } from './craft.ts';
 import { Push } from './push.ts';
 import { Chat } from './chat.ts';
 import { Live } from './live.ts';
@@ -89,7 +91,7 @@ const pdfjs = path.join(path.dirname(fileURLToPath(import.meta.resolve('pdfjs-di
 
 const MIME: Record<string, string> = {
   html: 'text/html; charset=utf-8', js: 'text/javascript', mjs: 'text/javascript', wasm: 'application/wasm', pdf: 'application/pdf', css: 'text/css', svg: 'image/svg+xml', json: 'application/json',
-  webmanifest: 'application/manifest+json', woff2: 'font/woff2', woff: 'font/woff',
+  webmanifest: 'application/manifest+json', woff2: 'font/woff2', woff: 'font/woff', ttf: 'font/ttf', otf: 'font/otf', ico: 'image/x-icon', txt: 'text/plain; charset=utf-8',
   weba: 'audio/webm', ogg: 'audio/ogg', m4a: 'audio/mp4',
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif',
 };
@@ -236,6 +238,7 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean, me: { per
     case 'GET /api/lan': here(); return lan.state();
     case 'PUT /api/lan': here(); if (typeof b.tools === 'boolean') await lan.setTools(b.tools); if (typeof b.on === 'boolean') await lan.set(b.on); return lan.state();
     case 'POST /api/lan/code': here(); return lan.newCode();
+    case 'GET /api/craft': return craftState();
     case 'GET /api/github': return github.state();
     case 'PUT /api/github': here(); return github.setToken(b.token);
     case 'POST /api/github/sync': return github.sync(vault, b.key);
@@ -362,6 +365,14 @@ const answer = (near: boolean): http.RequestListener => async (req, res) => {
       let o: unknown; try { o = JSON.parse(url.searchParams.get('o') ?? '{}'); } catch { o = {}; }
       const most = Math.min(10000, Math.max(1, Number(url.searchParams.get('max')) || 100)) * 1e6;
       res.writeHead(200, { 'content-type': 'application/zip', 'cache-control': 'no-store' }).end(await repoZip(url.searchParams.get('dir'), o, most)); return;
+    }
+    const craft = /^\/craft\/([a-z]+)\/(.*)$/.exec(p);
+    if (craft) {
+      // An editor of the Craft family, for the frame InkMap opens it in.
+      const f = await craftFile(craft[1], craft[2]);
+      if (!f) throw new VaultError(404, 'This editor is not built on the computer where InkMap runs');
+      res.writeHead(200, { 'content-type': MIME[f.ext] ?? 'application/octet-stream', 'content-security-policy': CRAFT_CSP, 'cache-control': f.ext === 'html' ? 'no-store' : 'private, max-age=3600' });
+      await pipeline(createReadStream(f.file), res); return;
     }
     if (p === '/events') {
       // One open line for each window: what happens is told down it.

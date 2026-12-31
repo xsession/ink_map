@@ -662,3 +662,7 @@ html[data-readonly] .pagebar .add { display: none; } @media (max-width: 760px) {
 .lib-head .fold { display: inline-flex; transition: transform .12s; } .lib-head .fold.open { transform: rotate(90deg); }
 @container (max-width: 470px) { .board .toolbar .lib-open { font-size: 0; gap: 0; padding: 5px; } }
 .lib-head .fold svg { width: 14px; height: 14px; stroke: currentColor; }
+/* An editor of the Craft family, over the whole window. */
+dialog.craft { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--bg); color: var(--text); display: none; flex-direction: column; } dialog.craft[open] { display: flex; }
+dialog.craft > header { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 13px; } dialog.craft > header svg { width: 16px; height: 16px; } dialog.craft .grow { flex: 1; } dialog.craft .craft-app { color: var(--muted); } dialog.craft .txt { padding: 4px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.craft-frame { flex: 1; width: 100%; border: 0; background: #fff; }

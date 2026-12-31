@@ -457,6 +457,38 @@ headers and footers, comments and tracked changes of a text; formulas (their res
 formats, charts and several sheets of a table, and more than 2000 rows of one sheet; and of slides everything that
 makes them editable, since they come in and go out as pictures of themselves. Macros are never run.
 
+### Editors for office files
+
+Word, Excel, PowerPoint and PDF files can be edited inside InkMap, as the files they are, in four editors of the
+[Craft family](https://getartcraft.com/apps) (Apache-2.0, source at `github.com/storytold`): **WordCraft**,
+**GridCraft**, **DeckCraft** and **PdfCraft**. They are part of this repository as submodules under `externals/`,
+and each has to be built once before InkMap offers it:
+
+```sh
+git submodule update --init externals/wordcraft externals/gridcraft externals/deckcraft externals/pdfcraft
+rustup target add wasm32-unknown-unknown && cargo install trunk --locked
+scripts/build-editors.sh            # or: scripts/build-editors.sh gridcraft
+```
+
+A build made elsewhere works too: put the folder of an editor's web build, the one with `index.html`, into InkMap's
+data folder as `craft/wordcraft`, `craft/gridcraft`, `craft/deckcraft` or `craft/pdfcraft`.
+
+- **Open a file:** *Office files and PDFs: edit or begin one…* in the note menu lists the files attached to the note
+  that an editor opens, offers a new text, table or presentation, and takes a file from this device. A file card on
+  the canvas has *Edit*.
+- **The editor** fills the window. InkMap hands it the file and tells it your name for comments. The line on top
+  says when something is not saved yet.
+- **Saving** in the editor keeps the file in the notes folder as a new file, and the note points at that from then on,
+  in the page and on the canvas; the file as it was stays where it is. *Save As* does the same under the new name.
+  An export, such as a PDF of a table, is kept beside it and linked at the end of the page.
+- Which kinds each editor opens: WordCraft `.docx`, `.doc`, `.odt`, `.rtf`; GridCraft `.xlsx`; DeckCraft `.pptx`;
+  PdfCraft `.pdf`.
+
+Things to know: the editors are programs of their own makers, in development, and run in a frame of InkMap's own
+page with the rights that page has. They are built from the source that is pinned here, as InkMap's other parts
+are. They draw with WebGPU or WebGL2, which the browser or the app window has to offer. A PDF page on the canvas
+is not changed by editing its file; only links and file cards follow.
+
 ### Diagrams on the canvas
 
 The canvas draws diagrams the way draw.io does, beside the ink.

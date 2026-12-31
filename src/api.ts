@@ -152,6 +152,8 @@ export const api = {
   setLanTools: (tools: boolean) => call<LanState>('PUT', '/api/lan', { tools }),
   lanCode: () => call<{ code: string; until: number }>('POST', '/api/lan/code', {}),
   dropDevice: (id: string) => call<LanState>('POST', '/api/lan/remove', { id }),
+  /** Which editors of the Craft family are built on the computer where InkMap runs. */
+  craft: () => call<Record<string, boolean>>('GET', '/api/craft'),
   github: () => call<{ token: boolean }>('GET', '/api/github'),
   setGithubToken: (token: string) => call<{ token: boolean }>('PUT', '/api/github', { token }),
   githubSync: (key: string) => call<{ made: number; sent: number; pulled: number; pushed: number; conflicts: number; missing: number; errors: string[] }>('POST', '/api/github/sync', { key }),

@@ -49,6 +49,7 @@ import { BlogView } from './blog.ts';
 import { BookView } from './book.ts';
 import { KatalogView } from './katalogui.ts';
 import { TrackerView } from './trackerui.ts';
+import { CRAFT, craftFor, openCraft, type Craft } from './craft.ts';
 import { noteHtml, sheetsToMarkdown, tablesHtml, tablesOf } from './office.ts';
 import { ChatView } from './chatui.ts';
 import { LiveClient } from './liveclient.ts';
@@ -665,6 +666,7 @@ const board = new BoardView({
   open: t => openTarget(t), openPage: () => { setMode('both'); }, pick: t => pick(t).catch(e => { fail(e); return null; }),
   caption: v => ask({ title: 'Caption for search', value: v, placeholder: 'What does this say?' }),
   libraries: () => shelf.libraries, saveLibraries: async l => { await setShelf({ libraries: l }); }, saveAs: (file, name) => download(file, name),
+  canEdit: name => { const a = craftFor(name); return !!a && !!crafts[a]; }, editFile: i => void run(() => editOffice(i.name, i.src))(),
   layerName: v => ask({ title: v ? 'Name of the layer' : 'New layer', value: v, placeholder: 'For example: Notes, Wiring, Sketch', ok: v ? 'Rename' : 'Create' }),
   extract: async items => {
     const name = await ask({ title: 'Move to a new note', placeholder: 'Note name', ok: 'Move' });
@@ -938,6 +940,10 @@ function noteMenu(at: HTMLElement) {
     ...(cur.board.items.some(i => i.t === 'stroke') ? [{ label: 'Replay the drawing', icon: 'play', run: () => { if (mode === 'page') setMode('canvas'); setTimeout(() => board.replay(), 60); } }] : []),
     ...(__APP__ ? [] : [{ label: cur.secret ? 'Remove the password' : 'Lock with a password…', icon: 'lock', run: run(cur.secret ? unlockNote : lockNote) }]),
     ...(cur.path.startsWith(FOLDER) ? [{ label: 'New note from this template', icon: 'template', run: run(() => fromTemplate(cur!.path)) }, { label: 'Use for new notes in…', icon: 'template', run: run(assignTemplate) }] : []),
+    ...(Object.values(crafts).some(Boolean) ? [{ label: 'Office files and PDFs: edit or begin one…', icon: 'doc', run: () => menu(at, [
+      ...officeFiles().map(f => ({ label: `Edit “${f.name}” in ${CRAFT[craftFor(f.name)!].name}`, icon: 'doc', run: run(() => editOffice(f.name, f.src)) })),
+      ...(['wordcraft', 'gridcraft', 'deckcraft'] as const).filter(a => crafts[a]).map(a => ({ label: `New ${CRAFT[a].what} in ${CRAFT[a].name}`, icon: 'plus', run: run(() => editOffice(CRAFT[a].fresh, null, a)) })),
+      { label: 'A file from this device…', icon: 'import', run: () => { const f = h('input', { type: 'file', accept: Object.values(CRAFT).flatMap(c => c.exts.map(e => '.' + e)).join(','), onchange: run(async () => { const file = f.files?.[0]; if (!file || !cur) return; if (!craftFor(file.name)) { toast('No editor here opens this kind of file.'); return; } const src = await api.attach(file); setMd(cur.md.replace(/\s*$/, '') + `\n\n[${file.name}](${src})\n`); await flush(); await editOffice(file.name, src); }) }); f.click(); } }]) }] : []),
     ...(hasOffice ? [{ label: 'Export as an office file…', icon: 'doc', run: () => menu(at, [
       ...([['docx', 'Word (.docx)'], ['odt', 'OpenDocument text (.odt)'], ['rtf', 'Rich text (.rtf)'], ['doc', 'Word 97 (.doc)']] as const).map(([to, label]) => ({ label: `The page as ${label}`, icon: 'doc', run: run(() => exportOffice('text', to)) })),
       ...([['xlsx', 'Excel (.xlsx)'], ['ods', 'OpenDocument table (.ods)'], ['csv', 'CSV (.csv)']] as const).map(([to, label]) => ({ label: `The tables as ${label}`, icon: 'table', run: run(() => exportOffice('sheet', to)) })),
@@ -1063,6 +1069,42 @@ const paperRestore = run(async (disc?: { dev?: string; file?: string }) => (awai
   },
 }, disc));
 function download(blob: Blob, name: string) { saveBlob(blob, name).catch(e => toast(`It could not be saved: ${(e as Error)?.message ?? e}`)); }
+/** Which editors of the Craft family this InkMap can open, asked once at the start. */
+let crafts: Record<string, boolean> = {};
+/** The files attached to the open note that an editor opens: those linked in its page and those on its canvas. */
+function officeFiles(): { name: string; src: string }[] {
+  if (!cur) return [];
+  const out = new Map<string, string>();
+  for (const m of cur.md.matchAll(/\[([^\]\n]*)\]\((assets\/[^)\s]+)\)/g)) { const src = m[2], ext = /\.[a-z0-9]+$/i.exec(src)?.[0] ?? ''; out.set(src, /\.[a-z0-9]+$/i.test(m[1]) ? m[1] : (m[1] || 'File') + ext); }
+  for (const i of everyPage(cur.board).items) if (i.t === 'file') out.set(i.src, i.name);
+  return [...out].map(([src, name]) => ({ src, name })).filter(f => { const a = craftFor(f.name); return !!a && !!crafts[a]; });
+}
+/**
+ * Edit a file of the open note in its editor, or begin a new one. What the editor saves is kept as a new file of the
+ * notes folder, and the note points at it from then on; the file as it was stays where it is, for the history.
+ */
+async function editOffice(name: string, src: string | null, app: Craft | null = craftFor(name)) {
+  const note = cur; if (!note || !app) return;
+  if (!crafts[app]) { toast(`${CRAFT[app].name} is not built on the computer where InkMap runs. The README says how, under “Editors for office files”.`); return; }
+  if (readOnly) { toast('This device may only read.'); return; }
+  board.finishEditing(); await flush();
+  const bytes = src ? await (await fetch('/vault/' + src)).arrayBuffer() : null;
+  let at = src;
+  await openCraft({ app, name, bytes, author: localStorage.getItem('inkmap.me') ?? '',
+    leave: () => confirmBox('Close without saving?', 'The last changes in the editor are not saved yet. Save in the editor first to keep them.', 'Close anyway'),
+    save: async (saved, data, own) => {
+      if (cur !== note) throw new Error('Another note is open now');
+      const made = await api.attach(new File([data], saved));
+      if (own && at) {
+        // The note goes on pointing at the file, now the new one, wherever it stood: in the page and on the canvas.
+        const inPage = note.md.includes(at), onCanvas = board.swapFile(at, made, saved, data.byteLength);
+        if (inPage) setMd(note.md.split(at).join(made)); else if (!onCanvas) setMd(note.md.replace(/\s*$/, '') + `\n\n[${saved}](${made})\n`);
+      } else setMd(note.md.replace(/\s*$/, '') + `\n\n[${saved}](${made})\n`);
+      if (own) at = made;
+      await flush();
+    } });
+  await refresh();
+}
 /** Write the open note as an office file: its page as a text, its tables as a spreadsheet, or its canvas as slides. LibreOffice on the computer where InkMap runs does the writing. */
 async function exportOffice(what: 'text' | 'sheet' | 'slides', to: string) {
   if (!cur) return;
@@ -1772,7 +1814,7 @@ if (!PANE) void matchSpelling().catch(() => {});
 async function start() {
   const st = await api.status();
   // A paired device is told who uses it, and whether it may only read: then nothing here offers to change a note.
-  loadTracking(); void live.start();
+  loadTracking(); void live.start(); void api.craft().then(c => { crafts = c; }, () => {});
   if (st.me?.person) localStorage.setItem('inkmap.me', st.me.person);
   if (st.me?.read) { readOnly = true; document.documentElement.dataset.readonly = '1'; reading = true; }
   hasVisual = await Visual.there(); hasModel = st.model; hasOffice = st.office;

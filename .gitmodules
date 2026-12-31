@@ -1,3 +1,15 @@
 [submodule "externals/vscode-markdown-wysiwyg"]
 	path = externals/vscode-markdown-wysiwyg
 	url = https://github.com/xsession/vscode-markdown-wysiwyg
+[submodule "externals/wordcraft"]
+	path = externals/wordcraft
+	url = https://github.com/storytold/wordcraft.git
+[submodule "externals/deckcraft"]
+	path = externals/deckcraft
+	url = https://github.com/storytold/deckcraft.git
+[submodule "externals/gridcraft"]
+	path = externals/gridcraft
+	url = https://github.com/storytold/gridcraft.git
+[submodule "externals/pdfcraft"]
+	path = externals/pdfcraft
+	url = https://github.com/storytold/pdfcraft.git
