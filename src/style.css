@@ -710,3 +710,8 @@ dialog.craft > header { display: flex; align-items: center; gap: 10px; padding: 
 .panel .idea.done > span { color: var(--muted); text-decoration: line-through; } .panel .idea > button { flex: none; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border-radius: 5px; color: var(--muted); opacity: 0; } .panel .idea:hover > button, .panel .idea > button:focus-visible { opacity: 1; } .panel .idea > button:hover { color: var(--accent); background: none; }
 .panel .idea > button svg { width: 14px; height: 14px; } .panel .ideas-all { color: var(--muted); font-size: 12px; padding: 3px 8px; } @media (hover: none) { .panel .idea > button { opacity: 1; } }
 [data-look=dense] .panel :is(.idea-new, .idea, .idea > button) { border-radius: 2px; } [data-look=dense] .panel .idea-new { padding: 3px 6px; }
+/* Page and canvas side by side: the line between them is always there, strong enough to tell the two apart, with its knob. */
+main > .page + .sizer.up:not(.shut) { width: 9px; margin: 0; background: var(--bg); }
+main > .page + .sizer.up:not(.shut)::before { inset: 0 3px; border-radius: 0; background: color-mix(in srgb, var(--text) 34%, var(--line)); }
+main > .page + .sizer.up:not(.shut):is(:hover, :focus-visible)::before, .sizing main > .page + .sizer.up:active::before { inset: 0 2px; background: var(--accent); }
+main > .page + .sizer.up > button { opacity: 1; }
