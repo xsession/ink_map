@@ -9,7 +9,7 @@ import { isPrivate, newAuthority, newLeaf, type Authority } from './cert.ts';
 import { VaultError, writeAtomic } from './store.ts';
 import type { LanState } from '../src/types.ts';
 
-interface Device { id: string; name: string; hash: string; made: number; seen: number }
+interface Device { id: string; name: string; hash: string; made: number; seen: number; /** Who uses it, to sign what they write. */ person?: string; /** It may look but not change. */ read?: true }
 interface Saved { on: boolean; devices: Device[]; /** Paired devices may use what reaches beyond the notes: blog, book, catalogs, disc writer, and the folders of this computer. */ tools?: boolean }
 const DAY = 864e5, CODE_LIFE = 10 * 60_000, TRIES = 10;
 /** Without characters that are easily taken for one another. */
@@ -95,7 +95,7 @@ export class Lan {
   async state(): Promise<LanState> {
     const list = this.running ? [...addresses(), localName()] : [];
     return { tools: this.tools, on: this.saved.on || this.forced, running: this.running, forced: this.forced, error: this.error, port: this.port, hosts: list, fingerprint: this.running ? new X509Certificate((await this.authority()).root).fingerprint256 : '',
-      devices: this.saved.devices.map(({ id, name, made, seen }) => ({ id, name, made, seen })) };
+      devices: this.saved.devices.map(({ id, name, made, seen, person, read }) => ({ id, name, made, seen, ...(person && { person }), ...(read && { read }) })) };
   }
   async root(): Promise<Buffer> { return new X509Certificate((await this.authority()).root).raw; }
   allows(host: string) { return host === localName() || isPrivate(host); }
@@ -120,11 +120,24 @@ export class Lan {
   private cookie(token: string) { return `${this.cookieName}=${token}; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=34560000`; }
   /** Whether this request comes from a paired device; once a day its cookie is made to last longer. */
   known(req: http.IncomingMessage, res: http.ServerResponse): boolean {
-    const token = (req.headers.cookie ?? '').split(/; */).find(c => c.startsWith(this.cookieName + '='))?.slice(this.cookieName.length + 1);
-    const d = token && this.saved.devices.find(x => x.hash === hash(token));
+    const token = this.token(req), d = token && this.saved.devices.find(x => x.hash === hash(token));
     if (!d) return false;
     if (Date.now() - d.seen > DAY) { d.seen = Date.now(); res.setHeader('set-cookie', this.cookie(token)); void this.save().catch(e => console.error(e)); }
     return true;
+  }
+  private token(req: http.IncomingMessage) { return (req.headers.cookie ?? '').split(/; */).find(c => c.startsWith(this.cookieName + '='))?.slice(this.cookieName.length + 1); }
+  /** The paired device a request comes from: who uses it, and whether it may only read. */
+  who(req: http.IncomingMessage): { person: string; read: boolean } | null {
+    const token = this.token(req), d = token && this.saved.devices.find(x => x.hash === hash(token));
+    return d ? { person: d.person ?? '', read: d.read === true } : null;
+  }
+  /** Say who uses a device, and whether it may change anything. */
+  async setDevice(id: string, o: { person?: unknown; read?: unknown }) {
+    const d = this.saved.devices.find(x => x.id === id);
+    if (!d) throw new VaultError(404, 'This device is not paired any more');
+    if (typeof o.person === 'string') { const p = o.person.replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, 60); if (p) d.person = p; else delete d.person; }
+    if (typeof o.read === 'boolean') { if (o.read) d.read = true; else delete d.read; }
+    await this.save();
   }
   async remove(id: string) { this.saved.devices = this.saved.devices.filter(d => d.id !== id); await this.save(); for (const s of this.socks) s.destroy(); }
 

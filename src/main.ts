@@ -196,9 +196,21 @@ let saveFail = '';
 function touch(wait = 500) { status.textContent = 'Saving…'; clearTimeout(timer); timer = window.setTimeout(() => void flush().catch(() => {}), wait); }
 
 /** Write pending changes. Rejects if they could not be saved. */
+/** This device may look and not change: set once the server says so. */
+let readOnly = false;
+/** Whether the open note is reported to ActivityWatch, as set on the computer where InkMap runs. */
+let tracking = false;
+const loadTracking = () => void api.activity().then(a => { tracking = a.on; }, () => { tracking = false; });
+// A report every half minute while a note is open, this window is in front and someone is at it.
+setInterval(() => {
+  if (!tracking || readOnly || screen !== 'note' || !cur || cur.secret || document.hidden || !document.hasFocus() || Date.now() - lastUse > 120_000) return;
+  const p = cur.path, key = info(p)?.props?.key, project = shelf.projects.find(x => p.startsWith(x.folder + '/'));
+  void api.beat({ path: p, title: baseName(p), project: project?.name ?? (p.includes('/') ? p.slice(0, p.indexOf('/')) : ''), ...(typeof key === 'string' && /^[A-Z][A-Z0-9]{1,9}-\d+$/.test(key) && { issue: key }) }).catch(() => {});
+}, 30_000);
 async function flush(): Promise<void> {
   visual.settle();
   clearTimeout(timer);
+  if (readOnly) { if (cur) cur.mdDirty = cur.inkDirty = false; return; }
   while (saving) await saving.catch(() => {});
   const n = cur;
   if (!n || !dirty()) return;
@@ -246,7 +258,7 @@ addEventListener('beforeunload', e => {
 
 let refreshTimer = 0;
 function refreshSoon() { clearTimeout(refreshTimer); refreshTimer = window.setTimeout(() => void refresh().catch(() => {}), 400); }
-async function refresh() { [index, shelf] = await Promise.all([api.index(), api.shelf()]); board.memory = memory(); if (!PANE) { tabs.prune(p => !!info(p)); drawTabs(); } drawSide(); drawPanel(); redrawViews(); if (screen === 'projects') trackerView.refresh(); if (!PANE && nowBar.on) void nowBar.draw(); if (cur && info(cur.path)?.unread?.some(x => !triedPictures.has(x))) readSoon(); }
+async function refresh() { [index, shelf] = await Promise.all([api.index(), api.shelf()]); board.memory = memory(); if (!PANE) { tabs.prune(p => !!info(p)); drawTabs(); } if (cur) markSeen(cur.path); drawSide(); drawPanel(); redrawViews(); if (screen === 'projects') trackerView.refresh(); if (!PANE && nowBar.on) void nowBar.draw(); if (cur && info(cur.path)?.unread?.some(x => !triedPictures.has(x))) readSoon(); }
 /** Pick up edits made by other programs or devices. */
 addEventListener('focus', () => void (async () => {
   if (locked || document.querySelector('dialog[open]')) return;
@@ -323,7 +335,14 @@ async function jot(text: string): Promise<string> {
 const thought = run(async () => { const t = await ask({ title: 'Keep a thought for later', placeholder: 'Write it and go on', ok: 'Keep' }); if (t) { await jot(t); toast('Kept in Thoughts.', { label: 'Open', run: () => run(openNote)(THOUGHTS, 'tab') }); } });
 const nowBar = new NowBar({ memory, tasks: () => api.tasks(), read: async p => { if (cur?.path === p) return cur.md; const n = await api.read(p); return n.locked ? null : n.md; }, edit: editNote, jot, run: f => run(f)(), plain: t => { const e = render(t); return e.querySelector('p') ?? e; },
   open: (p, text) => run(async () => { await openNote(p, 'here'); if (cur?.path !== p) return; const at = cur.md.split('\n').findIndex(l => l.includes(text)); if (at >= 0) goLine(at, text); })() });
+/** When each note was last opened or changed on this device, so that “For me” can tell what changed since. */
+function seenNotes(): Record<string, number> { try { return JSON.parse(localStorage.getItem('inkmap.seen') ?? '{}') ?? {}; } catch { return {}; } }
+function markSeen(path: string) {
+  const all = seenNotes(), keep = Object.entries({ ...all, [path]: Date.now() }).sort((a, b) => b[1] - a[1]).slice(0, 600);
+  try { localStorage.setItem('inkmap.seen', JSON.stringify(Object.fromEntries(keep))); } catch { /* storage is full; nothing depends on it */ }
+}
 function show(n: { path: string; md: string; board: Board; rev: Rev }, secret?: string, fresh = false) {
+  markSeen(n.path);
   if (!PANE) toTab(n.path, fresh);
   if (cur) keepPlace();
   const moved = cur?.path !== n.path;
@@ -1173,7 +1192,8 @@ const bookView = new BookView({ fail: e => fail(e), save: (f, name) => download(
 const openBook = run(async () => { board.finishEditing(); await flush(); screen = 'book'; layout(); drawSide(); await bookView.load(); });
 const trackerView = new TrackerView({ notes: () => index.notes, projects: () => shelf.projects, save: async p => { await setShelf({ projects: p }); },
   create: async (path, md) => { await flushAll(); await api.create(path, { md, board: newBoard() }); await refresh(); }, edit: editNote, open: p => void run(async (path: string) => { await openNote(path); openProps(); })(p),
-  folders: () => [...new Set(index.notes.map(n => n.path.slice(0, n.path.lastIndexOf('/'))).filter(Boolean))].sort(), fail: e => fail(e) });
+  folders: () => [...new Set(index.notes.map(n => n.path.slice(0, n.path.lastIndexOf('/'))).filter(Boolean))].sort(), fail: e => fail(e),
+  me: () => localStorage.getItem('inkmap.me') ?? '', setMe: n => localStorage.setItem('inkmap.me', n.slice(0, 60)), seen: () => seenNotes(), spent: keys => api.spent(keys) });
 const openProjects = run(async () => { board.finishEditing(); await flush(); screen = 'projects'; layout(); drawSide(); trackerView.show(); });
 const katalogView = new KatalogView(e => fail(e));
 const openKatalog = run(async () => { board.finishEditing(); await flush(); screen = 'katalog'; layout(); drawSide(); await katalogView.load(); });
@@ -1222,6 +1242,7 @@ async function reload() {
 }
 const SEATED = ['inkmap.last', 'inkmap.tabs', 'inkmap.now', 'inkmap.beside', 'inkmap.last.beside', 'inkmap.closed'];
 const hooks: SettingsHooks = {
+  activityChanged: () => loadTracking(),
   flush: () => flushAll(),
   lock: async () => { await flushAll(); await api.lock(); showLock(); },
   changed: async what => {
@@ -1435,14 +1456,34 @@ function commentsOf(all: Remark[]): Node[] {
     const text = say.value.trim(); if (!text) return;
     let who = localStorage.getItem('inkmap.me') ?? '';
     if (!who) { who = (await ask({ title: 'Your name, to sign comments with', placeholder: 'Name', ok: 'Use this name' }))?.trim().slice(0, 60) ?? ''; if (!who) return; localStorage.setItem('inkmap.me', who); }
-    set([...(cur?.board.comments ?? []), { id: uid(), who, at: Date.now(), text: text.slice(0, 4000) }]);
+    set([...(cur?.board.comments ?? []), { id: uid(), who, at: Date.now(), text: text.slice(0, 4000), ...takeQuote() }]);
   }) }, 'Add comment');
-  const open = all.filter(c => !c.done).length;
-  return [h('h2', {}, all.length ? `Comments (${open} open${all.length > open ? `, ${all.length - open} settled` : ''})` : 'Comments'),
-    ...all.map(c => h('div', { cls: `remark${c.done ? ' done' : ''}` }, h('small', {}, `${c.who} · ${new Date(c.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`), h('p', {}, c.text),
+  const open = all.filter(c => !c.done).length, me = localStorage.getItem('inkmap.me') ?? '', watchers = cur?.board.watchers ?? [], watching = !!me && watchers.includes(me);
+  const watch = h('button', { type: 'button', cls: 'watch', 'aria-pressed': String(watching), title: watchers.length ? `Watched by ${watchers.join(', ')}` : 'Nobody watches this note yet', onclick: run(async () => {
+    let who = me; if (!who) { who = (await ask({ title: 'Your name', placeholder: 'Name', ok: 'Use this name' }))?.trim().slice(0, 60) ?? ''; if (!who) return; localStorage.setItem('inkmap.me', who); }
+    board.setWatchers(watching ? watchers.filter(w => w !== who) : [...watchers, who]); drawPanel();
+  }) }, icon('bell'), watching ? 'Watching' : 'Watch');
+  // A comment may be about a passage: what is selected on the page when the field is entered is taken along.
+  let quote = '';
+  const about = h('p', { cls: 'remark-quote', hidden: true });
+  say.addEventListener('pointerdown', () => { const sel = getSelection(), t = sel && !sel.isCollapsed && sel.anchorNode && pageBody.contains(sel.anchorNode) ? sel.toString().replace(/\s+/g, ' ').trim() : ''; if (t) { quote = t.slice(0, 300); about.hidden = false; about.replaceChildren(`On: “${quote.slice(0, 80)}${quote.length > 80 ? '…' : ''}” `, h('button', { type: 'button', title: 'Comment on the whole note instead', onclick: () => { quote = ''; about.hidden = true; } }, '×')); } });
+  takeQuote = () => (quote ? { quote } : {});
+  return [h('h2', {}, all.length ? `Comments (${open} open${all.length > open ? `, ${all.length - open} settled` : ''})` : 'Comments'), watch,
+    ...all.map(c => h('div', { cls: `remark${c.done ? ' done' : ''}` }, h('small', {}, `${c.who} · ${new Date(c.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`),
+      c.quote ? h('button', { type: 'button', cls: 'remark-quote', title: 'Show this passage on the page', onclick: () => showPassage(c.quote!) }, `“${c.quote.slice(0, 120)}${c.quote.length > 120 ? '…' : ''}”`) : null, h('p', {}, c.text),
       h('div', { cls: 'remark-do' }, h('button', { type: 'button', onclick: () => set(all.map(x => (x.id === c.id ? { ...x, done: x.done ? undefined : true } : x))) }, c.done ? 'Open again' : 'Settle'),
         h('button', { type: 'button', onclick: run(async () => { if (await confirmBox('Remove this comment?', c.text.slice(0, 200), 'Remove')) set(all.filter(x => x.id !== c.id)); }) }, 'Remove')))),
-    h('div', { cls: 'remark-new' }, say, add)];
+    h('div', { cls: 'remark-new' }, about, say, add)];
+}
+let takeQuote: () => { quote?: string } = () => ({});
+/** Find a passage on the page as it is shown, scroll to it and light it up for a moment. */
+function showPassage(quote: string) {
+  const norm = (t: string) => t.replace(/\s+/g, ' ');
+  const blocks = [...pageBody.querySelectorAll<HTMLElement>('p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, pre')], want = norm(quote);
+  // The whole passage if one block holds it, else the block where it begins.
+  const hit = blocks.findLast(b => norm(b.textContent ?? '').includes(want)) ?? blocks.find(b => { const t = norm(b.textContent ?? '').trim(); return t.length > 12 && want.startsWith(t.slice(0, Math.min(t.length, 60))); });
+  if (!hit) { toast('This passage is not on the page as it is shown now. It may have been changed.'); return; }
+  hit.scrollIntoView({ behavior: 'smooth', block: 'center' }); hit.classList.add('remarked'); setTimeout(() => hit.classList.remove('remarked'), 2600);
 }
 
 // ---- a look at a linked note ----
@@ -1640,6 +1681,10 @@ layout();
 if (!PANE) void matchSpelling().catch(() => {});
 async function start() {
   const st = await api.status();
+  // A paired device is told who uses it, and whether it may only read: then nothing here offers to change a note.
+  loadTracking();
+  if (st.me?.person) localStorage.setItem('inkmap.me', st.me.person);
+  if (st.me?.read) { readOnly = true; document.documentElement.dataset.readonly = '1'; reading = true; }
   hasVisual = await Visual.there(); hasModel = st.model; hasOffice = st.office;
   if (st.state === 'locked') { showLock(); return; }
   if (unsaved) {

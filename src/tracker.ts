@@ -18,16 +18,31 @@ export interface Project {
   next: number; sprints: Sprint[];
   /** Who work can be given to. */
   people: string[];
+  /** Where an issue may move from each column; a column that is not named here may move anywhere. */
+  flow?: Record<string, string[]>;
+  /** The most issues a column should hold at a time. */
+  limits?: Record<string, number>;
+  /** An issue that another open issue blocks cannot be finished. */
+  hold?: true;
 }
 export const TYPES = ['task', 'bug', 'story', 'epic'] as const;
 export const PRIORITIES = ['highest', 'high', 'medium', 'low', 'lowest'] as const;
 export interface Issue {
   path: string; key: string; n: number; title: string; type: string; status: string; priority: string;
   assignee: string; sprint: string; epic: string; due: string; estimate: number; changed: number;
+  /** Its place among the others, set by hand: the lower the earlier. */
+  rank: number;
+  /** Keys of the issues it blocks, and of those it has to do with. */
+  blocks: string[]; relates: string[];
+  /** The days it was made and finished, where known. */
+  made: string; finished: string;
 }
 export const KEY = /^[A-Z][A-Z0-9]{1,9}$/;
 const text = (v: PropValue | undefined) => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : Array.isArray(v) ? String(v[0] ?? '') : '');
 const base = (p: string) => p.slice(p.lastIndexOf('/') + 1);
+const keys = (v: PropValue | undefined) => (Array.isArray(v) ? v.map(String) : typeof v === 'string' && v ? v.split(/[\s,]+/) : []).filter(k => /^[A-Z][A-Z0-9]{1,9}-\d+$/.test(k));
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+export const dayOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 /** A key made from a name: its first letters, or the start of its one word. */
 export function keyFrom(name: string): string {
@@ -53,6 +68,12 @@ export function cleanProjects(v: unknown): Project[] {
     const all = statuses.length ? statuses : ['To do', 'In progress', 'Done'], done = texts(p.done, 12).filter(s => all.includes(s));
     out.push({ key: p.key, name: String(p.name ?? p.key).trim().slice(0, 80) || p.key, folder: p.folder.trim().replace(/^\/+|\/+$/g, ''), statuses: all, done: done.length ? done : [all.at(-1)!],
       next: Number.isInteger(p.next) && p.next > 0 ? p.next : 1, sprints: sprints.slice(0, 200), people: texts(p.people, 100) });
+    const made = out.at(-1)!, obj = (x: unknown) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.entries(x) : []);
+    const flow = Object.fromEntries(obj(p.flow).filter(([k]) => all.includes(k)).map(([k, v]) => [k, texts(v, 12).filter(x => all.includes(x) && x !== k)]));
+    const limits = Object.fromEntries(obj(p.limits).filter(([k, v]) => all.includes(k) && Number.isInteger(v) && v > 0 && v < 1000));
+    if (Object.keys(flow).length) made.flow = flow;
+    if (Object.keys(limits).length) made.limits = limits as Record<string, number>;
+    if (p.hold === true) made.hold = true;
     if (out.length >= 100) break;
   }
   return out;
@@ -68,7 +89,9 @@ export function issuesOf(p: Project, notes: Iterable<NoteInfo>): Issue[] {
     const name = base(n.path), status = text(n.props?.status), est = n.props?.estimate;
     out.push({ path: n.path, key, n: Number(m[1]), title: name.startsWith(key + ' ') ? name.slice(key.length + 1) : name, type: text(n.props?.type) || 'task',
       status: p.statuses.includes(status) ? status : p.statuses[0], priority: text(n.props?.priority) || 'medium', assignee: text(n.props?.assignee), sprint: text(n.props?.sprint), epic: text(n.props?.epic),
-      due: text(n.props?.due).slice(0, 10), estimate: typeof est === 'number' && est > 0 ? est : 0, changed: n.mtime });
+      due: text(n.props?.due).slice(0, 10), estimate: typeof est === 'number' && est > 0 ? est : 0, changed: n.mtime,
+      rank: typeof n.props?.rank === 'number' ? n.props.rank : Number(m[1]) * 1000, blocks: keys(n.props?.blocks), relates: keys(n.props?.relates),
+      made: DAY.test(text(n.props?.created).slice(0, 10)) ? text(n.props?.created).slice(0, 10) : '', finished: DAY.test(text(n.props?.finished).slice(0, 10)) ? text(n.props?.finished).slice(0, 10) : '' });
   }
   return out.sort((a, b) => a.n - b.n);
 }
@@ -77,11 +100,11 @@ export const nextNumber = (p: Project, issues: Issue[]) => Math.max(p.next, ...i
 
 const SAFE = /[\\/:*?"<>|#^[\]\x00-\x1f]+/g;
 /** The note of a new issue: its path and its text, with the properties at the top. */
-export function newIssue(p: Project, n: number, o: { title: string; type?: string; status?: string; priority?: string; assignee?: string; sprint?: string; epic?: string; text?: string }): { path: string; md: string; key: string } {
+export function newIssue(p: Project, n: number, o: { title: string; type?: string; status?: string; priority?: string; assignee?: string; sprint?: string; epic?: string; text?: string }, today = dayOf(new Date())): { path: string; md: string; key: string } {
   const key = `${p.key}-${n}`, title = o.title.replace(SAFE, ' ').replace(/\s+/g, ' ').trim().slice(0, 120).replace(/[. ]+$/, '') || 'Untitled';
   let md = o.text ? o.text.replace(/\s*$/, '\n') : '';
   const props: [string, PropValue | undefined][] = [['key', key], ['type', o.type || 'task'], ['status', o.status && p.statuses.includes(o.status) ? o.status : p.statuses[0]], ['priority', o.priority || 'medium'],
-    ['assignee', o.assignee || undefined], ['sprint', o.sprint || undefined], ['epic', o.epic || undefined], ['aliases', [key]]];
+    ['assignee', o.assignee || undefined], ['sprint', o.sprint || undefined], ['epic', o.epic || undefined], ['created', today], ['aliases', [key]]];
   for (const [k, v] of props) if (v !== undefined) md = setProp(md, k, v);
   return { path: `${p.folder}/${key} ${title}`, md, key };
 }
@@ -93,10 +116,27 @@ export function filterIssues(issues: Issue[], f: IssueFilter): Issue[] {
   return issues.filter(i => (!f.assignee || (f.assignee === '-' ? !i.assignee : i.assignee === f.assignee)) && (!f.type || i.type === f.type) && (!f.epic || i.epic === f.epic || i.key === f.epic) && (!f.priority || i.priority === f.priority)
     && words.every(w => fold(`${i.key} ${i.title} ${i.assignee}`).includes(w)));
 }
-const rank = (i: Issue) => { const k = (PRIORITIES as readonly string[]).indexOf(i.priority); return k < 0 ? 2 : k; };
-/** The most pressing first, and among equals the oldest. */
-export const byUrgency = (a: Issue, b: Issue) => rank(a) - rank(b) || a.n - b.n;
-/** The board: one column for each status, the most pressing issue on top. */
+/** The order set by hand; an issue that was never moved stands where its number puts it. */
+export const byUrgency = (a: Issue, b: Issue) => a.rank - b.rank || a.n - b.n;
+/** The rank of an issue put between two others, of which either may be missing at an end of the list. */
+export function rankBetween(before?: number, after?: number): number {
+  return before !== undefined && after !== undefined ? (before + after) / 2 : before !== undefined ? before + 1000 : after !== undefined ? after - 1000 : 0;
+}
+/** The open issues that block this one. */
+export const blockers = (p: Project, i: Issue, all: Issue[]) => all.filter(x => x.blocks.includes(i.key) && !p.done.includes(x.status));
+/** Why an issue may not move to a column, or '' if it may. */
+export function moveRefused(p: Project, i: Issue, to: string, all: Issue[]): string {
+  if (i.status === to) return '';
+  const may = p.flow?.[i.status];
+  if (may && !may.includes(to)) return `From “${i.status}” an issue moves to ${may.length ? may.map(s => `“${s}”`).join(' or ') : 'no other column'}, as set for this project.`;
+  const held = p.hold && p.done.includes(to) ? blockers(p, i, all) : [];
+  return held.length ? `${i.key} is blocked by ${held.map(x => x.key).join(', ')}, which ${held.length === 1 ? 'is' : 'are'} not finished.` : '';
+}
+/** The text of an issue after a move: its status, and the day it was finished while it stands in a finished column. */
+export function moved(p: Project, md: string, to: string, today = dayOf(new Date())): string {
+  return setProp(setProp(md, 'status', to), 'finished', p.done.includes(to) ? today : undefined);
+}
+/** The board: one column for each status, in the order set by hand. */
 export function columns(p: Project, issues: Issue[]): { status: string; done: boolean; issues: Issue[] }[] {
   return p.statuses.map(status => ({ status, done: p.done.includes(status), issues: issues.filter(i => i.status === status).sort(byUrgency) }));
 }
@@ -121,4 +161,31 @@ export function daysTo(day: string, now = new Date()): number | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
   const [y, m, d] = day.split('-').map(Number);
   return Math.round((new Date(y, m - 1, d).getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86400000);
+}
+
+/** The day an issue was finished: as written in it, or for an older one the day it last changed. */
+const finishedOn = (p: Project, i: Issue) => (!p.done.includes(i.status) ? '' : i.finished || dayOf(new Date(i.changed)));
+const addDays = (day: string, n: number) => { const [y, m, d] = day.split('-').map(Number); return dayOf(new Date(y, m - 1, d + n)); };
+/**
+ * What is left of a sprint day by day, in points where its issues have estimates and in issues otherwise, with the
+ * straight line from all to nothing beside it. Days that have not come yet have no value. Issues that joined or left
+ * the sprint on the way are counted as if they had always been where they are now.
+ */
+export function burndown(p: Project, sprint: Sprint, issues: Issue[], today = dayOf(new Date())): { days: string[]; left: (number | null)[]; ideal: number[]; unit: 'points' | 'issues'; total: number } | null {
+  const mine = issues.filter(i => i.sprint === sprint.name && i.type !== 'epic');
+  if (!sprint.from || !sprint.to || sprint.to < sprint.from || !mine.length) return null;
+  const unit = mine.some(i => i.estimate > 0) ? 'points' : 'issues', size = (i: Issue) => (unit === 'points' ? i.estimate : 1), total = mine.reduce((s, i) => s + size(i), 0);
+  const days: string[] = []; for (let d = sprint.from; d <= sprint.to && days.length < 120; d = addDays(d, 1)) days.push(d);
+  return { days, unit, total, ideal: days.map((_, k) => (days.length > 1 ? total * (1 - k / (days.length - 1)) : 0)),
+    left: days.map(d => (d > today ? null : mine.reduce((s, i) => { const f = finishedOn(p, i); return s + (f && f <= d ? 0 : size(i)); }, 0))) };
+}
+/** What each finished sprint got done, oldest first. */
+export function velocity(p: Project, issues: Issue[]): { sprint: string; issues: number; points: number }[] {
+  return p.sprints.filter(s => s.state === 'done').map(s => { const fin = issues.filter(i => i.sprint === s.name && p.done.includes(i.status)); return { sprint: s.name, issues: fin.length, points: fin.reduce((x, i) => x + i.estimate, 0) }; });
+}
+/** How many issues there are of each value of a field, the most first. */
+export function tally(issues: Issue[], by: 'status' | 'assignee' | 'type' | 'priority', order: readonly string[] = []): [string, number][] {
+  const m = new Map<string, number>(order.map(o => [o, 0]));
+  for (const i of issues) m.set(i[by], (m.get(i[by]) ?? 0) + 1);
+  return order.length ? [...m] : [...m].sort((a, b) => b[1] - a[1]);
 }

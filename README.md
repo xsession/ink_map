@@ -148,7 +148,7 @@ computer is off: the note waits on the device and is sent the next time you open
 - An **issue** is a note in that notebook with properties: `key` (`INK-12`), `type` (task, bug, story, epic), `status`,
   `priority`, `assignee`, `sprint`, `epic`, `due` and `estimate`. So an issue is written, drawn on, linked, searched and
   kept in history like any note. Its key is also an alias: `[[INK-12]]` links to it and Ctrl+K finds it.
-- **Board:** one column for each status, the most pressing issue on top. Drag a card to another column, or type into
+- **Board:** one column for each status, in the order you gave the issues. Drag a card to another column, or type into
   *+ Add an issue* at the foot of a column. The board shows all issues, one sprint, or those in no sprint.
 - **Backlog:** the sprints that are not over, then what is in none. Drag an issue into a sprint or choose it in its row.
   *Start sprint* sets its dates to two weeks from today unless you gave others; one sprint runs at a time. *Complete
@@ -157,17 +157,55 @@ computer is off: the note waits on the device and is sent the next time you open
   and estimate in place.
 - Above them: find by words, by person, type and epic. An issue opens as its page, with the properties on top.
 
-Things to know: issues are ordered by priority and then by age, not by hand. There are no accounts or permissions: the
-people of a project are names. Renaming a sprint rewrites the property in its issues; a project's key and notebook stay
-as first set.
+- **Order:** issues stand in the order you give them. Drag a card or a row onto another to stand before it, or choose
+  *Move to the top* in its menu (the three dots, or a right click). A new issue goes to the end.
+- **Links between issues:** the same menu has *Blocks…*, *Is blocked by…* and *Has to do with…*. They are the
+  properties `blocks` and `relates`, lists of keys. A blocked issue says so on its card.
+- **Rules:** *Project…* sets for each column how many issues it should hold at most (the count turns red beyond it),
+  and, if you limit the moves, where an issue may go from each column. An issue can also be kept from being finished
+  while another open issue blocks it. A move that is not allowed is refused with the reason.
+- **Reports:** how a sprint burns down, in the points of the estimates or, without estimates, in issues, beside the
+  even line; what each finished sprint got done; and counts by status, person and type. The day an issue is finished
+  is written into it as `finished` when it reaches a finished column, and `created` when it is made.
+- **Pages:** the notes of the project's notebook that are not issues, as the tree they are kept in, with the number
+  of open comments and what changed lately. *New page…* makes one; `Guides/Setting up` puts it in a part.
+- **For me:** the open issues given to you in every project, the notes that name you, and the notes you watch that
+  changed since you last opened them. It asks once for your name.
 
-### Comments and contents
+Things to know: the burndown counts issues as if they had always been in the sprint they are in now. Renaming a
+sprint rewrites the property in its issues; a project's key and notebook stay as first set.
 
-- **Comments:** the *Links and backlinks* panel of a note ends with its comments. Each carries a name, asked for once on
-  each device, and the time; it can be settled, opened again or removed. Comments are kept with the note, so they sync
-  and are found by search.
+### People, comments and contents
+
+- **Who you are:** a name, asked for once on each device. On the computer where InkMap runs, Settings → Devices gives
+  each paired device the name of who uses it, which then signs what is written there.
+- **Read only:** the same place has *May only read* for a device. Such a device opens and searches everything and
+  changes nothing: the server refuses it, and the device shows no tools for editing. This is all there is of
+  permissions: there are no accounts or passwords for people, and no rights for single notebooks.
+- **Comments:** the *Links and backlinks* panel of a note ends with its comments. Each carries a name and the time,
+  and can be settled, opened again or removed. Select words on the page before you click into the field, and the
+  comment is about that passage; a click on the passage in the comment shows it on the page. Comments are kept with
+  the note, so they sync and are found by search.
+- **Naming someone:** `@Anna` in a note or a comment names a person by the first word of their name, `@Anna.Kovacs`
+  by all of it. The note then stands under *For me* for that person.
+- **Watching:** *Watch* above the comments adds you to those who watch the note. InkMap sends no messages: what you
+  are named in and what changed is shown under *For me*, on each device since it last opened the note.
 - **Contents:** a line that holds only `[toc]` shows the headings of the page as a list in the reading view; a click
   goes to the heading.
+
+### Time tracking with ActivityWatch
+
+[ActivityWatch](https://activitywatch.net) is a free program that records on your own computer what you spend time on.
+Settings → Notes → *Time tracking with ActivityWatch* turns the link on, on the computer where InkMap runs.
+
+- While a note is open, InkMap's window is in front and you are at it, InkMap reports the note every half minute to
+  the bucket `aw-watcher-inkmap_<computer>`, as an editor does: the note as `file`, the project, and for an issue its
+  key. Notes with their own password are not reported.
+- **Projects** then shows the time of the last 30 days on each issue and under *Reports*: the time its note was open
+  in InkMap, plus the time in windows of other programs whose title names its key, such as `INK-12` in an editor, a
+  terminal or a browser tab.
+- Only an ActivityWatch on the same computer is spoken to (`http://127.0.0.1:5600` unless you give another local
+  address), and nothing is sent anywhere else.
 
 ### Search filters
 

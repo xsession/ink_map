@@ -104,6 +104,16 @@ test('other devices get in only when paired', async t => {
   s.p.kill(); await new Promise(r => { s.p.once('close', r); }); s = run(); await until(() => s.out().includes('Devices'));
   assert.equal((await sec('GET', '/api/index')).status, 200);
   const list = (await near('GET', '/api/lan')).body.devices; assert.equal(list.length, 1); assert.equal(list[0].name, 'My tablet');
+  // A device is told who uses it. One that may only read looks and searches, and changes nothing; it cannot lift that itself.
+  assert.equal((await sec('POST', '/api/lan/device', { id: list[0].id, read: false })).status, 403);
+  let now = (await near('POST', '/api/lan/device', { id: list[0].id, person: ' Anna\n Kovács ', read: true })).body.devices[0]; assert.deepEqual([now.person, now.read], ['Anna Kovács', true]);
+  assert.deepEqual(JSON.parse((await sec('GET', '/api/status')).body).me, { person: 'Anna Kovács', read: true });
+  for (const [m, p, b] of [['POST', '/api/note', { path: 'From the tablet', md: 'x' }], ['PUT', '/api/shelf', { pins: ['Secret plan'] }], ['POST', '/api/trash', { path: 'Secret plan' }], ['POST', '/api/rename', { from: 'Secret plan', to: 'Open plan' }]] as const) {
+    const r = await sec(m, p, b); assert.equal(r.status, 403, p); assert.match(r.body, /may only read/);
+  }
+  assert.match((await sec('GET', '/api/index')).body, /Secret plan/); assert.doesNotMatch((await sec('GET', '/api/index')).body, /From the tablet|Open plan/); assert.equal((await sec('POST', '/api/ping', {})).status, 200);
+  now = (await near('POST', '/api/lan/device', { id: list[0].id, read: false })).body.devices[0]; assert.deepEqual([now.person, now.read], ['Anna Kovács', undefined]);
+  assert.equal((await sec('POST', '/api/note', { path: 'From the tablet', md: 'x' })).status, 200); assert.equal((await near('POST', '/api/lan/device', { id: 'nobody', read: true })).status, 404);
   await near('POST', '/api/lan/remove', { id: list[0].id }); assert.equal((await sec('GET', '/api/index')).status, 401);
   await near('PUT', '/api/lan', { on: false }); await assert.rejects(sec('GET', '/'));
   await near('PUT', '/api/lan', { on: true }); assert.equal((await sec('GET', '/')).status, 302);

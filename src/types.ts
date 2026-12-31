@@ -56,13 +56,15 @@ export interface Recording { id: string; src: string; at: number; ms: number; na
   gaps?: [ms: number, len: number][];
   /** Lines typed meanwhile: how far into the sound, and their text. */
   typed?: [ms: number, line: string][] }
-/** A comment on a note: who wrote it and when; `done` once it is settled. */
-export interface Remark { id: string; who: string; at: number; text: string; done?: true }
+/** A comment on a note, or on a passage of it: who wrote it and when; `done` once it is settled. */
+export interface Remark { id: string; who: string; at: number; text: string; done?: true; /** The passage of the page it is about. */ quote?: string }
 export interface Board { version: 1; paper: Paper; items: Item[]; docHidden?: boolean;
   /** Parts of the page that are not shown on the canvas. */
   partsOff?: string[]; ocr?: InkLine[]; places?: Place[]; audio?: Recording[];
   /** What was said about the note, oldest first. */
   comments?: Remark[];
+  /** The names of those who watch the note. */
+  watchers?: string[];
   /** Ink name that tints the page. */
   tint?: string }
 export interface Box { x: number; y: number; w: number; h: number }
@@ -76,6 +78,10 @@ export interface NoteData { path: string; md: string; board: Board; rev: Rev;
 export interface NoteInfo {
   path: string; mtime: number; tags: string[]; links: string[];
   strokes: number; items: number; sound: number; excerpt: string; done: number; tasks: number;
+  /** Names written after an @ in the note or in its comments, in small letters. */
+  mentions?: string[];
+  /** Who wants to hear of changes, and how many comments are not settled. */
+  watchers?: string[]; comments?: number;
   /** For a template: the notebooks whose new notes start from it. */
   uses?: string[];
   locked?: true;
@@ -120,6 +126,8 @@ export interface FolderList { path: string; up: string; git: GitState | null; /*
   /** Files directly in it, where they were asked for. */
   files?: { name: string; size: number }[] }
 export interface Status { vault: string;
+  /** On a paired device: who uses it, and whether it may only read. */
+  me?: { person: string; read: boolean };
   /** Names the open folder, so that a page of another one cannot write into it. */
   seat: string;
   folder: { git: GitState | null; recent: string[]; /** Named when InkMap was started, which counts more than the choice in Settings. */ given: boolean };
@@ -134,7 +142,7 @@ export interface Status { vault: string;
   tools: boolean }
 /** Dictation. `able` is false where the recogniser has no build for the system; `local` tells whether the assistant's model runs here. */
 export interface SpeechState { able: boolean; ready: boolean; dir: string; size: number; busy: { done: number; of: number } | null; error: string; local?: boolean }
-export interface LanState { /** Paired devices may use the blog, the book, the catalogs and the disc writer. */ tools: boolean; on: boolean; running: boolean; forced: boolean; error: string; port: number; hosts: string[]; fingerprint: string; devices: { id: string; name: string; made: number; seen: number }[] }
+export interface LanState { /** Paired devices may use the blog, the book, the catalogs and the disc writer. */ tools: boolean; on: boolean; running: boolean; forced: boolean; error: string; port: number; hosts: string[]; fingerprint: string; devices: { id: string; name: string; made: number; seen: number; person?: string; read?: boolean }[] }
 export interface SyncResult { sent: number; received: number; removed: number; merged: number; conflicts: string[] }
 export interface Hit { path: string; snippet: string }
 export type MapLayout = Record<string, [number, number]>;
@@ -192,3 +200,5 @@ export interface KatalogState { dir: string; catalogs: (import('./katalog.ts').C
 /** A task of the disc writer. `at` and `of` count its steps; `progress` is how far the running step is, from 0 to 1, or null where it does not tell. */
 export interface BurnJob { state: 'idle' | 'working' | 'done' | 'failed'; title: string; step: string; at: number; of: number; progress: number | null; log: string[]; error?: string }
 export interface BurnState { /** Discs can be written here: on Linux and on Windows. */ able: boolean; os: import('./burnplan.ts').Os; /** The burning programs of Linux, and whether each is installed. */ tools: Record<string, boolean>; drives: import('./burnplan.ts').Drive[]; job: BurnJob }
+/** Time tracking through an ActivityWatch on the computer where InkMap runs. */
+export interface ActivityState { on: boolean; url: string; reachable: boolean; version: string; error: string }

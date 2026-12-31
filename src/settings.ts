@@ -102,6 +102,8 @@ export function lockScreen(open: () => Promise<void>): HTMLElement {
 
 export interface SettingsHooks {
   flush(): Promise<void>;
+  /** Time tracking was turned on or off. */
+  activityChanged?(): void;
   /** Encryption was switched on or off, or notes came in from a sync. */
   changed(what: 'encrypted' | 'decrypted' | 'files'): Promise<void>;
   lock(): Promise<void>;
@@ -166,7 +168,7 @@ export async function syncNow(k: Pick<SettingsHooks, 'flush' | 'changed'>): Prom
 const GROUPS: { name: string; has: Record<string, string> }[] = [
   { name: 'Look', has: { 'look-set': 'colour color dark mode night zoom bigger smaller typeface margin column compact', 'date-set': 'calendar format clock hour first day monday', 'focus-set': 'sidebar adhd distraction calm' } },
   { name: 'Writing', has: { 'spell-set': 'spelling grammar dictionary proofread language autocorrect', 'dictation-set': 'speech voice microphone talk recognition parakeet', 'handwriting-set': 'ocr recognition ink pen', 'markers-set': 'emoji icon tag', 'shortcuts-set': 'keyboard hotkey key binding' } },
-  { name: 'Notes', has: { 'folder-set': 'vault git repository location path directory storage', 'backup-set': 'zip export restore copy', 'folders-set': 'path directory disk space room disc image iso temporary work folder storage full', 'sync-set': 'webdav nextcloud cloud', 'encryption-set': 'password lock security recovery key privacy' } },
+  { name: 'Notes', has: { 'folder-set': 'vault git repository location path directory storage', 'backup-set': 'zip export restore copy', 'folders-set': 'path directory disk space room disc image iso temporary work folder storage full', 'activity-set': 'activitywatch time tracking hours spent issue project timer watcher', 'sync-set': 'webdav nextcloud cloud', 'encryption-set': 'password lock security recovery key privacy' } },
   { name: 'Devices', has: { 'lan-set': 'phone tablet network pair qr code wifi mobile', 'prefs-set': 'export import transfer move preferences json', 'reminders-set': 'notification alert due', 'clip-set': 'browser bookmark web page save' } },
   { name: 'QR copies', has: { 'qr-set': 'qr code repo2qr paper print sheet error correction chunk size square module disc', 'qr-note-set': 'page canvas ink properties front matter paper disc copy', 'qr-repo-set': 'repo2qr repository git folder archive zip bundle history files' } },
   { name: 'Visual editor', has: { 'visual-set': 'wysiwyg rich text markdown word processor vscode-markdown-wysiwyg', 'visual-write-set': 'wysiwyg markdown italic bullet list table autoformat paste office word tags links colour' } },
@@ -233,7 +235,8 @@ export async function settings(k: SettingsHooks, at = '') {
       h('section', { cls: 'clip-set' }, h('h3', {}, 'Web clipper'), ...clipper()),
       h('section', { cls: 'prefs-set' }, h('h3', {}, 'Settings as a file'), ...prefs()),
       h('section', { cls: 'backup-set' }, h('h3', {}, 'Backups'), ...backups()),
-      h('section', { cls: 'folders-set' }, h('h3', {}, 'Folders for large files'), ...folders()));
+      h('section', { cls: 'folders-set' }, h('h3', {}, 'Folders for large files'), ...folders()),
+      h('section', { cls: 'activity-set' }, h('h3', {}, 'Time tracking with ActivityWatch'), ...tracking()));
     sort();
   };
   const pickFolder = () => modal('Choose a notes folder', close => {
@@ -355,7 +358,10 @@ export async function settings(k: SettingsHooks, at = '') {
       h('details', {}, h('summary', {}, '1. Trust this computer, once for each device'), h('div', { cls: 'pair-code' }, qr(`http://${web}/`, 'Link to the setup page'), h('div', {}, h('p', {}, 'Scan this, or open ', h('b', {}, `http://${web}`), ', and follow the steps. You can pair without this, but then the browser warns, and InkMap cannot be installed as an app.'),
         h('p', {}, 'The certificate on the device must show this SHA-256 fingerprint:'), h('code', {}, l.fingerprint), h('p', {}, h('a', { href: '/inkmap.crt', download: 'inkmap.crt' }, 'Save the certificate here'), ' to carry it over another way.')))),
       h('div', { cls: 'pair-step' }, h('p', {}, h('b', {}, '2. Pair the device')), pair, code),
-      ...(l.devices.length ? [h('p', {}, h('b', {}, 'Paired devices')), ...l.devices.map(d => h('div', { cls: 'mark-row' }, h('span', {}, d.name, h('small', { cls: 'muted' }, ` paired ${day(d.made)}, last used ${day(d.seen)}`)), h('button', { type: 'button', cls: 'txt', 'aria-label': `Remove ${d.name}`, onclick: async () => { if (await confirmBox(`Remove “${d.name}”?`, 'It can no longer open your notes and has to be paired again.', 'Remove')) { lan = await api.dropDevice(d.id); draw(); } } }, 'Remove')))] : []));
+      ...(l.devices.length ? [h('p', {}, h('b', {}, 'Paired devices')), ...l.devices.map(d => h('div', { cls: 'mark-row device-row' }, h('span', {}, d.name, h('small', { cls: 'muted' }, ` paired ${day(d.made)}, last used ${day(d.seen)}`)),
+        (() => { const i = h('input', { type: 'text', maxLength: 60, value: d.person ?? '', placeholder: 'Who uses it', 'aria-label': `Who uses ${d.name}`, title: 'This name signs the comments written on that device, and is who issues are given to', onchange: async () => { try { lan = await api.setDevice(d.id, { person: i.value }); } catch (x) { toast((x as Error).message); } } }); return i; })(),
+        h('label', { cls: 'check', title: 'It can open and search everything, and change nothing' }, h('input', { type: 'checkbox', checked: !!d.read, onchange: async (e: Event) => { try { lan = await api.setDevice(d.id, { read: (e.target as HTMLInputElement).checked }); } catch (x) { toast((x as Error).message); } draw(); } }), 'May only read'),
+        h('button', { type: 'button', cls: 'txt', 'aria-label': `Remove ${d.name}`, onclick: async () => { if (await confirmBox(`Remove “${d.name}”?`, 'It can no longer open your notes and has to be paired again.', 'Remove')) { lan = await api.dropDevice(d.id); draw(); } } }, 'Remove')))] : []));
     return out;
   };
   const markers = () => {
@@ -391,6 +397,17 @@ export async function settings(k: SettingsHooks, at = '') {
       h('p', { cls: work.free >= 0 && work.free < 5e9 ? 'error' : 'muted' }, `Disc tracks and images have 800 MB for a CD, 4.7 GB for a DVD and 25 GB for a Blu-ray. The disk of this folder has ${gb(work.free)} free${work.free >= 0 && work.free < 5e9 ? ', which is not enough for a DVD image' : ''}. InkMap looks at the room before it writes one, and refuses when it would not fit.`),
       form('Save', [withBrowse(dir, { title: 'Folder for disc images', about: 'Disc copies start here when they ask for a folder, and what a burn needs for a while is written here. Leave it empty for InkMap’s own folder.' }, true)], async () => { try { work = await api.setWorkFolder(dir.input.value.trim()); localStorage.removeItem('inkmap.disc.dir'); } finally { draw(); } }),
       h('p', { cls: 'muted' }, 'The other folders are set where they are used: the notes folder and the daily backups in this group, the speech model under Writing, the blog, the book and the catalogs each in their own view.')];
+  };
+  let act = await api.activity().catch(() => null);
+  const tracking = (): Child[] => {
+    const about = h('p', { cls: 'muted' }, 'ActivityWatch is a free program that records on your own computer what you spend time on. With this on, InkMap tells it which note is open while you work in it, and Projects shows how long each issue took: in InkMap, and in other windows whose title names the key of the issue, such as INK-12 in an editor or a browser. Nothing leaves this computer.');
+    if (!act) return [about, h('p', { cls: 'muted' }, 'It could not be asked about just now.')];
+    if (!s.near) return [about, h('p', { cls: 'muted' }, act.on ? 'It is on. It is set on the computer where InkMap runs.' : 'It is turned on at the computer where InkMap runs.')];
+    const url = field('Address of ActivityWatch', 'text', { value: act.url, spellcheck: 'false', autocomplete: 'off' });
+    const set = async (o: { on?: boolean; url?: string }) => { try { act = await api.setActivity(o); k.activityChanged?.(); } catch (x) { toast((x as Error).message); } draw(); };
+    return [about, h('label', { cls: 'check' }, h('input', { type: 'checkbox', checked: act.on, onchange: (e: Event) => void set({ on: (e.target as HTMLInputElement).checked }) }), 'Report the open note to ActivityWatch, and show the time spent on issues'),
+      act.on ? h('p', { cls: act.reachable ? 'muted' : 'error', role: 'status' }, act.reachable ? `ActivityWatch ${act.version} answers at ${act.url}.` : `${act.error} It is free at activitywatch.net.`) : null,
+      form('Save', [url.el], () => set({ url: url.input.value.trim() }))];
   };
   let hear: SpeechState | null = null;
   const dictation = (): HTMLElement[] => {

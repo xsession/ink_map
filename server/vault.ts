@@ -14,6 +14,7 @@ export { VaultError };
 
 const hash = (s: string | null) => (s === null ? '' : createHash('sha256').update(s).digest('hex').slice(0, 20));
 import { cleanProjects } from '../src/tracker.ts';
+import { mentionsIn } from '../src/people.ts';
 const INK = '.ink.json', KEYS = '.inkmap/vault.json', LAYOUT = '.inkmap/map.json', SHELF = '.inkmap/shelf.json', SOUND = '.inkmap/recording', HISTORY = '.inkmap/history', PLUGINS = '.inkmap/plugins';
 const SNAP_EVERY = 10 * 60_000, SNAP_KEEP = 60;
 const EMPTY_KEY = Buffer.alloc(0);
@@ -436,9 +437,11 @@ export class Vault {
       const body = md ?? '', props = propsOf(body), aliases = frontList(body, 'aliases'), holds = [...(board.items.some(i => i.t === 'image') || /!\[/.test(body) ? ['picture'] : []), ...(board.items.some(i => i.t === 'pdf') ? ['pdf'] : []), ...(board.items.some(i => i.t === 'file') || /(?<!!)\[[^\]]*\]\(assets\//.test(body) ? ['file'] : [])], typed = boardText(board), files = [...new Set(board.items.flatMap(i => (i.t === 'pdf' || i.t === 'image' ? [i.src] : [])).concat([...body.matchAll(/assets\/[0-9a-f]{16}\.(?:png|jpg|webp|gif|avif)/g)].map(m => m[0])))];
       const texts = await Promise.all(files.map(p => this.text(p + '.txt'))), pdfText = texts.filter(Boolean).join('\n'), unread = files.filter((_, k) => texts[k] === null);
       const written = (board.ocr ?? []).map(l => l.text).join('\n'), tasks = parseTasks(body, id);
-      next.set(id, { stamp, tasks, text: `${body}\n${typed}\n${(board.audio ?? []).map(r => r.name ?? '').join('\n')}\n${(Array.isArray(board.comments) ? board.comments : []).map(c => (typeof c?.text === 'string' ? c.text : '')).join('\n')}\n${pdfText}`, ink: written, info: {
+      const said = (Array.isArray(board.comments) ? board.comments : []).filter(c => typeof c?.text === 'string'), mentions = mentionsIn(`${pageText(body)}\n${typed}\n${said.map(c => c.text).join('\n')}`);
+      const watchers = (Array.isArray(board.watchers) ? board.watchers : []).filter((w): w is string => typeof w === 'string' && !!w.trim()).slice(0, 100), openSaid = said.filter(c => !c.done).length;
+      next.set(id, { stamp, tasks, text: `${body}\n${typed}\n${(board.audio ?? []).map(r => r.name ?? '').join('\n')}\n${said.map(c => c.text).join('\n')}\n${pdfText}`, ink: written, info: {
         path: id, mtime, tags: parseTags(`${body}\n${typed}`), links: [...new Set([...parseLinks(body), ...boardLinks(board)])],
-        ...(locked && { locked }), ...(Object.keys(props).length && { props }), ...(aliases.length && { aliases }), ...(holds.length && { holds }), ...(unread.length && { unread }), sound: board.audio?.length ?? 0, strokes: board.items.filter(i => i.t === 'stroke').length, items: board.items.length,
+        ...(locked && { locked }), ...(Object.keys(props).length && { props }), ...(aliases.length && { aliases }), ...(holds.length && { holds }), ...(unread.length && { unread }), ...(mentions.length && { mentions }), ...(watchers.length && { watchers }), ...(openSaid && { comments: openSaid }), sound: board.audio?.length ?? 0, strokes: board.items.filter(i => i.t === 'stroke').length, items: board.items.length,
         excerpt: (pageText(body).trim() || typed || written).slice(0, 280), ...(id.startsWith(FOLDER) && { uses: templateUses(body) }),
         tasks: tasks.length, done: tasks.filter(t => t.done).length } });
     }

@@ -1,4 +1,4 @@
-import type { AiShown, Board, Change, Clash, Hit, Index, LanState, MapLayout, Marked, ModelRow, NoteData, PluginInfo, Replace, Rev, Settle, Shelf, Skill, SpeechState, Status, SyncResult, Talk, Task, Trashed, Unfinished, Version, FolderList, BlogState, BookState, BookResult, DiscJob, KatalogState, BurnJob, BurnState } from './types.ts';
+import type { ActivityState, AiShown, Board, Change, Clash, Hit, Index, LanState, MapLayout, Marked, ModelRow, NoteData, PluginInfo, Replace, Rev, Settle, Shelf, Skill, SpeechState, Status, SyncResult, Talk, Task, Trashed, Unfinished, Version, FolderList, BlogState, BookState, BookResult, DiscJob, KatalogState, BurnJob, BurnState } from './types.ts';
 import type { Media } from './burnplan.ts';
 import type { Criteria, Found, Level, Stats } from './katalog.ts';
 
@@ -152,6 +152,11 @@ export const api = {
   setLanTools: (tools: boolean) => call<LanState>('PUT', '/api/lan', { tools }),
   lanCode: () => call<{ code: string; until: number }>('POST', '/api/lan/code', {}),
   dropDevice: (id: string) => call<LanState>('POST', '/api/lan/remove', { id }),
+  activity: () => call<ActivityState>('GET', '/api/activity'),
+  setActivity: (o: { on?: boolean; url?: string }) => call<ActivityState>('PUT', '/api/activity', o),
+  beat: (b: { path: string; title?: string; issue?: string; project?: string }) => call<{ sent: boolean }>('POST', '/api/activity/beat', b),
+  spent: (keys: string[], days = 30) => call<{ on: boolean; own: Record<string, number>; other: Record<string, number> }>('POST', '/api/activity/spent', { keys, days }),
+  setDevice: (id: string, o: { person?: string; read?: boolean }) => call<LanState>('POST', '/api/lan/device', { id, ...o }),
   shelf: () => call<Shelf>('GET', '/api/shelf'),
   setShelf: (o: Partial<Shelf>) => call<Shelf>('PUT', '/api/shelf', o),
   marked: () => call<Marked[]>('GET', '/api/marked'),

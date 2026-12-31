@@ -17,6 +17,7 @@ import { Book } from './book.ts';
 import { DiscWriter } from './disc.ts';
 import { repoLook, repoZip } from './qrrepo.ts';
 import { foldersState, loadFolders, setWork } from './folders.ts';
+import { Activity } from './activity.ts';
 import { Katalog } from './katalog.ts';
 import { Burner } from './burn.ts';
 import { Idle } from './idle.ts';
@@ -54,6 +55,7 @@ async function enter(root: string) {
   return { vault, sync, assistant, idle, backups, seat: createHash('sha256').update(root).digest('hex').slice(0, 16) };
 }
 await loadFolders();
+const activity = new Activity(); await activity.load();
 let { vault, sync, assistant, idle, backups, seat } = await enter(place.root);
 if (!opt['no-examples'] && place.from !== 'saved' && (await vault.state()) === 'plain') await seed(vault);
 let moving = false;
@@ -103,8 +105,10 @@ async function file(res: http.ServerResponse, abs: string, cache: string) {
   res.end(data);
 }
 
+/** What a device that may only read may still send: it asks for something and changes nothing. */
+const READS = /^\/api\/(ping|activity\/spent|unlock|note-open|proof|katalog\/(search|differences|explore|statistics)|disc\/room|burn\/(look|preview)|qr\/repo)$/;
 /** `near` is true for requests from this computer. */
-async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<unknown> {
+async function api(req: http.IncomingMessage, url: URL, near: boolean, me: { person: string; read: boolean } | null = null): Promise<unknown> {
   const here = () => { if (!near) throw new VaultError(403, 'Change this on the computer where InkMap runs'); };
   // Blog, book, catalogs and disc writer reach files outside the notes. A paired phone or tablet may use them only where that was turned on here.
   const local = () => { if (!near && !lan.tools) throw new VaultError(403, 'On the computer where InkMap runs, turn on “Blog, book, catalogs and disc writer on paired devices” in Settings, Devices'); };
@@ -213,6 +217,11 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
     case 'GET /api/lan': here(); return lan.state();
     case 'PUT /api/lan': here(); if (typeof b.tools === 'boolean') await lan.setTools(b.tools); if (typeof b.on === 'boolean') await lan.set(b.on); return lan.state();
     case 'POST /api/lan/code': here(); return lan.newCode();
+    case 'GET /api/activity': return activity.state();
+    case 'PUT /api/activity': here(); return activity.set(b);
+    case 'POST /api/activity/beat': return activity.beat(b);
+    case 'POST /api/activity/spent': return activity.spent(b.keys, Number(b.days) > 0 && Number(b.days) <= 366 ? Number(b.days) : 30);
+    case 'POST /api/lan/device': here(); await lan.setDevice(String(b.id), b); return lan.state();
     case 'POST /api/lan/remove': here(); await lan.remove(String(b.id)); return lan.state();
     case 'GET /api/burn': local(); return burner.state();
     case 'GET /api/burn/media': local(); return burner.media(q('dev'));
@@ -253,7 +262,7 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean): Promise<
     case 'GET /api/folders': local(); return listFolder(q('path'), q('files') === '1');
     case 'PUT /api/folder': here(); await moveTo(b.path, b.make === true); return {};
     case 'GET /api/folders': local(); return foldersState();
-    case 'GET /api/status': return { tools: near || lan.tools, near, vault: vault.root, seat, folder: { git: near ? await gitOf(vault.root) : null, recent: near ? recentFolders(vault.root) : [], given: place.from === 'given' }, state: await vault.state(), model: await modelReady(), office: await officeReady(), backup: backups.state, sync: sync.state(), recovery: !!(await vault.keyFile())?.recovery, autoLock: idle.minutes };
+    case 'GET /api/status': return { ...(me && { me }), tools: near || lan.tools, near, vault: vault.root, seat, folder: { git: near ? await gitOf(vault.root) : null, recent: near ? recentFolders(vault.root) : [], given: place.from === 'given' }, state: await vault.state(), model: await modelReady(), office: await officeReady(), backup: backups.state, sync: sync.state(), recovery: !!(await vault.keyFile())?.recovery, autoLock: idle.minutes };
     case 'POST /api/unlock': await vault.unlock(String(b.password)); return {};
     case 'POST /api/lock': vault.forget(); await assistant.clear(); return {};
     case 'POST /api/encrypt': await vault.encrypt(b.password); await sync.forgetBase(); return {};
@@ -280,6 +289,7 @@ const answer = (near: boolean): http.RequestListener => async (req, res) => {
     const host = (req.headers.host ?? '').replace(/:\d+$/, '');
     if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(host) && !(!near && lan.allows(host))) throw new VaultError(403, 'Unknown host');
     const url = new URL(req.url ?? '/', 'http://localhost');
+    let me: { person: string; read: boolean } | null = null;
     if (!near) {
       if (url.pathname === '/api/pair') {
         if (req.method !== 'POST' || req.headers['x-inkmap'] !== '1') throw new VaultError(403, 'Forbidden');
@@ -292,9 +302,12 @@ const answer = (near: boolean): http.RequestListener => async (req, res) => {
         if (url.pathname === '/' || url.pathname === '/clip') { res.writeHead(302, { location: '/pair.html', 'cache-control': 'no-store' }).end(); return; }
         res.setHeader('x-inkmap-pair', '1'); throw new VaultError(401, 'This device is not paired with InkMap');
       }
+      // A device that may only read asks and looks, and changes nothing.
+      me = lan.who(req);
+      if (me?.read && req.method !== 'GET' && req.method !== 'HEAD' && !READS.test(url.pathname)) throw new VaultError(403, 'This device may only read. That is changed on the computer where InkMap runs, under Settings, Devices.');
     } else if (url.pathname === '/inkmap.crt') { res.writeHead(200, { 'content-type': 'application/x-x509-ca-cert', 'content-disposition': 'attachment; filename="inkmap.crt"', 'cache-control': 'no-store' }).end(await lan.root()); return; }
     if (url.pathname.startsWith('/api/')) {
-      const out = JSON.stringify(await api(req, url, near));
+      const out = JSON.stringify(await api(req, url, near, me));
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(out);
       return;
     }
