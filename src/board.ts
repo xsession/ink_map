@@ -120,7 +120,7 @@ export class BoardView {
     const on = <K extends keyof HTMLElementEventMap>(k: K, f: (e: HTMLElementEventMap[K]) => void) => this.live.addEventListener(k, f, { passive: false });
     on('pointerdown', e => this.down(e)); on('pointermove', e => this.moved(e));
     on('pointerup', e => this.upped(e)); on('pointercancel', e => this.cancelled(e));
-    on('contextmenu', e => e.preventDefault());
+    on('contextmenu', e => { e.preventDefault(); this.context(e); });
     this.live.addEventListener('wheel', e => this.wheel(e), { passive: false });
     this.el.addEventListener('dragover', e => e.preventDefault());
     this.el.addEventListener('drop', e => {
@@ -203,6 +203,52 @@ export class BoardView {
     this.sync(); this.emit(); this.drawBar(); this.redraw();
   }
   private add(...items: Item[]) { this.commit([...this.items, ...items]); }
+  // ---- the menu of the right mouse button --------------------------------------------------------
+  /** A point on the screen that menus open at: the place of the last right click. */
+  private ctxAt = h('i', { cls: 'ctx-at' });
+  private pasteAt(text: string, x: number, y: number) {
+    if (text.startsWith(CLIP)) { try { const items: Item[] = JSON.parse(text.slice(CLIP.length)), b = contentBox(items); if (b) { this.setTool('select'); this.insert(this.clone(items, x - b.x - b.w / 2, y - b.y - b.h / 2)); } } catch { /* not ours after all */ } }
+    else if (text.trim()) this.insert([{ id: uid(), t: 'card', x: x - 130, y: y - 40, w: 260, h: 60, text: text.slice(0, 20000), c: 'ink' }]);
+  }
+  /** What can be done where the right button was pressed: with what is chosen there, or with the empty canvas. */
+  private context(e: MouseEvent) {
+    if (this.prefs.tool !== 'select' && this.prefs.tool !== 'shape' && this.prefs.tool !== 'card' && this.prefs.tool !== 'connect') this.setTool('select');
+    const [x, y] = this.at(e), r = 10 / this.view.z, at = this.ctxAt;
+    at.style.cssText = `position:fixed;left:${e.clientX}px;top:${e.clientY}px;width:1px;height:1px;pointer-events:none`; if (!at.isConnected) document.body.append(at);
+    const under = this.thing(x, y), line = under ? undefined : edgesOf(this.items).find(c => nearCurve(c.pts, x, y, r));
+    // The right button takes hold of what it is pressed on, unless that is part of what is chosen already.
+    if (under && !under.fixed && !this.sel.has(under.id)) { this.sel = new Set([under.id]); this.whole(); } else if (line && !this.sel.has(line.e.id)) this.sel = new Set([line.e.id]); else if (!under && !line) this.sel.clear();
+    this.drawBar(); this.redraw();
+    const s = this.selected(), one = s.length === 1 ? s[0] : undefined, edges = s.length > 0 && s.every(i => i.t === 'edge'), shapes = s.length > 0 && s.every(i => i.t === 'shape' && !i.frame), closed = shapes && s.every(i => i.t === 'shape' && isClosed(i.kind));
+    const copy = () => { void navigator.clipboard.writeText(CLIP + JSON.stringify(this.withEdges())).then(() => {}, () => toast('The clipboard is not available here. Ctrl+C copies as well.')); };
+    const paste = { label: 'Paste here', icon: 'clip', run: () => { void navigator.clipboard.readText().then(t => { if (t) this.pasteAt(t, x, y); else toast('There is nothing to paste.'); }, () => toast('The clipboard cannot be read here. Ctrl+V pastes as well.')); } };
+    if (!s.length) {
+      const kind = this.prefs.shape.kind;
+      menu(at, [{ label: 'Text card here', icon: 'card', run: () => this.addCard(x, y) },
+        { label: `${SHAPE_NAMES[isClosed(kind) ? kind : 'round']} here`, icon: 'shape', run: () => { const k = isClosed(kind) ? kind : 'round', made: Shape = { id: uid(), t: 'shape', kind: k, x: x - 70, y: y - 35, w: 140, h: 70, c: this.prefs.shape.c, sw: this.prefs.shape.w }; this.add(made); this.setTool('select'); this.sel = new Set([made.id]); this.redraw(); this.editShape(made.id); } },
+        { label: 'Components…', icon: 'catalog', run: () => this.setLib({ open: true }) }, paste,
+        { label: 'Choose everything', run: () => { this.setTool('select'); this.sel = new Set(this.items.filter(i => i.t !== 'edge' && !i.fixed).map(i => i.id)); this.drawBar(); this.redraw(); } },
+        { label: 'Fit everything', icon: 'fit', run: () => this.fit() }, { label: 'Layers…', icon: 'copy', run: () => this.layersMenu(at) }, { label: 'A new page of the canvas', icon: 'doc', run: () => this.addPage() }]);
+      return;
+    }
+    if (edges) {
+      const now = (s[0] as Edge);
+      menu(at, [{ label: 'Write on the arrow', icon: 'label', run: () => void this.captionSel() }, { label: 'Line: curved, straight, right angles, dashed…', run: () => this.edgeMenus(at, 'line', now, p => this.patchEdge(p)) }, { label: 'Ends and heads…', run: () => this.edgeMenus(at, 'ends', now, p => this.patchEdge(p)) },
+        { label: 'Turn round', run: () => this.commit(this.items.map(i => (this.sel.has(i.id) && i.t === 'edge' ? { ...i, from: i.to, to: i.from, sa: i.sb, sb: i.sa, via: i.via ? [...i.via].reverse() : undefined } : i))) },
+        ...(s.some(i => i.t === 'edge' && i.via) ? [{ label: 'Straighten', run: () => this.commit(this.items.map(i => (this.sel.has(i.id) && i.t === 'edge' ? { ...i, via: undefined } : i))) }] : []),
+        { label: 'Delete', icon: 'trash', run: () => this.remove() }]);
+      return;
+    }
+    menu(at, [...(one?.t === 'shape' && isClosed(one.kind) && !one.frame ? [{ label: 'Write in it', icon: 'text', run: () => this.editShape(one.id) }] : []), ...(one?.t === 'card' || one?.t === 'doc' ? [{ label: 'Edit the text', icon: 'text', run: () => this.edit(one.id) }] : []),
+      ...(one?.t === 'note' ? [{ label: `Open ${one.note.split('/').pop()}`, icon: 'open', run: () => this.hooks.open(one.note) }] : []),
+      { label: 'Copy', icon: 'copy', run: copy }, { label: 'Cut', run: () => { copy(); this.remove(); } }, { label: 'Duplicate', run: () => this.duplicate() }, paste,
+      ...(closed ? [{ label: 'Shape…', run: () => this.shapeMenus(at, 'shape') }, { label: 'Fill…', run: () => this.shapeMenus(at, 'fill') }] : []), ...(shapes ? [{ label: 'Line…', run: () => this.shapeMenus(at, 'line') }] : []),
+      ...(s.filter(i => i.t !== 'edge').length > 1 && new Set(s.map(i => i.grp ?? i.id)).size > 1 ? [{ label: 'Group (Ctrl+G)', run: () => { const g = uid(), ids = new Set(s.filter(i => i.t !== 'edge').map(i => i.id)); this.commit(this.items.map(i => (ids.has(i.id) ? { ...i, grp: g } : i))); } }] : []),
+      ...(s.some(i => i.grp) ? [{ label: 'Ungroup (Ctrl+Shift+G)', run: () => { const gs = new Set(s.map(i => i.grp).filter(Boolean)); this.commit(this.items.map(i => (i.grp && gs.has(i.grp) ? { ...i, grp: undefined } : i))); } }] : []),
+      { label: 'Arrange: order, align, group, lay out…', run: () => this.arrangeMenu(at) }, ...(this.board.layers?.length ? [{ label: 'Layers…', icon: 'copy', run: () => this.layersMenu(at) }] : []),
+      { label: s.some(i => i.link) ? 'Remove the link to a note' : 'Link to a note…', icon: 'links', run: () => (s.some(i => i.link) ? this.patch({ link: undefined, lg: undefined }) : void this.linkSel()) },
+      { label: 'Keep as a component…', icon: 'catalog', run: () => void this.keepPart() }, { label: 'Delete', icon: 'trash', run: () => this.remove() }]);
+  }
   // ---- pages ----------------------------------------------------------------------------------
   private pageBar = h('nav', { cls: 'pagebar', 'aria-label': 'Pages of the canvas', hidden: true });
   /** The id of the page that is shown; '' while the canvas is one page. */
@@ -279,7 +325,7 @@ export class BoardView {
         { label: 'Rename…', run: async () => { const n = (await ask({ title: 'Name of the library', value: lib.name, ok: 'Rename' }))?.trim(); if (n) void this.saveLibs(own.map(l => (l.id === lib.id ? { ...l, name: n.slice(0, 60) } : l))); } },
         { label: 'Save as a file, also for draw.io', run: () => this.hooks.saveAs(new Blob([toFile(lib, c => inkColor(c, false))], { type: 'application/xml' }), `${lib.name}.xml`) },
         { label: 'Remove the library', icon: 'trash', run: () => void this.saveLibs(own.filter(l => l.id !== lib.id)) }]) }, icon('more')) : null;
-      const head = h('div', { cls: 'lib-head' }, h('button', { type: 'button', 'aria-expanded': String(!shut), onclick: () => this.setLib({ folded: shut ? [...folded].filter(x => x !== lib.id) : [...folded, lib.id] }) }, icon(shut ? 'next' : 'more'), lib.name, h('small', {}, String(lib.parts.length))), more);
+      const head = h('div', { cls: 'lib-head' }, h('button', { type: 'button', 'aria-expanded': String(!shut), onclick: () => this.setLib({ folded: shut ? [...folded].filter(x => x !== lib.id) : [...folded, lib.id] }) }, h('span', { cls: `fold${shut ? '' : ' open'}` }, icon('next')), lib.name, h('small', {}, String(lib.parts.length))), more);
       const grid = shut ? null : h('div', { cls: 'lib-grid' }, ...shown.map(({ c, k }) => {
         const img = h('img', { alt: '', draggable: 'false', src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(thumb(c).replaceAll('currentColor', ink)) });
         const b = h('button', { type: 'button', cls: 'lib-item', title: `${c.name}: click to put it in the middle, or drag it onto the canvas`, draggable: 'true',
@@ -529,6 +575,7 @@ export class BoardView {
     if (e.key === ' ') { this.space = true; this.el.classList.add('panning'); return true; }
     if (mod && k === 'z') { this.undo(!e.shiftKey); return true; }
     if (mod && k === 'y') { this.undo(false); return true; }
+    if (mod && k === 'g') { const s = this.selected().filter(i => i.t !== 'edge'); if (e.shiftKey) { const gs = new Set(s.map(i => i.grp).filter(Boolean)); if (gs.size) this.commit(this.items.map(i => (i.grp && gs.has(i.grp) ? { ...i, grp: undefined } : i))); } else if (s.length > 1) { const g = uid(), ids = new Set(s.map(i => i.id)); this.commit(this.items.map(i => (ids.has(i.id) ? { ...i, grp: g } : i))); toast('These are one group now. Ctrl+Shift+G takes it apart.'); } return true; }
     if (mod && k === 'a') { this.setTool('select'); this.sel = new Set(this.items.filter(i => i.t !== 'edge' && !i.fixed).map(i => i.id)); this.redraw(); return true; }
     const act = this.hooks.keys.action(e), t = act === 'room' || act === 'laser' ? act : TOOLS.find(t => t[0] === act)?.[0];
     if (act === 'duplicate') { this.duplicate(); return true; }
@@ -895,18 +942,18 @@ export class BoardView {
         up: () => { if (this.items !== before) this.commit(this.items, before); }, cancel: revert,
       };
     }
-    // Ctrl+click follows a link straight away.
-    const link = linkGroups(this.items).find(g => contains(g.box, x, y, r))?.link;
-    if ((e.ctrlKey || e.metaKey) && link) { return { move() {}, cancel() {}, up: () => this.hooks.open(link) }; }
+    // Ctrl or Shift with a click adds a thing to what is chosen, or takes it out again. A link is followed by a double click, or with Ctrl+Alt.
+    const link = linkGroups(this.items).find(g => contains(g.box, x, y, r))?.link, more = e.shiftKey || e.ctrlKey || e.metaKey;
+    if ((e.ctrlKey || e.metaKey) && e.altKey && link) { return { move() {}, cancel() {}, up: () => this.hooks.open(link) }; }
     const hitAt = this.hitItem(x, y), page = hitAt?.t === 'pdf' && !this.sel.has(hitAt.id) ? hitAt : null;
     // A PDF page is background: dragging on it circles ink, a click picks the page.
-    const target = page ? null : hitAt, inside = box && contains(box, x, y, r) && !e.shiftKey;
+    const target = page ? null : hitAt, inside = box && contains(box, x, y, r) && !more;
     if (target || inside) {
       let moved = false, carry: Set<string> | undefined;
       if (target && !this.sel.has(target.id) && !inside) {
-        if (!e.shiftKey) this.sel.clear();
+        if (!more) this.sel.clear();
         for (const i of this.items) if (i.id === target.id || (target.lg && i.lg === target.lg) || (target.grp && i.grp === target.grp)) this.sel.add(i.id);
-      } else if (target && e.shiftKey) this.sel.delete(target.id);
+      } else if (target && more) { this.sel.delete(target.id); if (target.grp) for (const i of this.items) if (i.grp === target.grp) this.sel.delete(i.id); }
       this.redraw();
       return {
         move: (e, px, py) => {
@@ -928,7 +975,7 @@ export class BoardView {
         up: () => {
           if (moved) return this.commit(this.items, before);
           if (this.doubleTap(tapAt)) { if (target) this.activate(target, e); return; }
-          if (inside && target && !e.shiftKey) { this.sel = new Set(this.items.filter(i => i.id === target.id || (target.lg && i.lg === target.lg)).map(i => i.id)); }
+          if (inside && target && !more) { this.sel = new Set(this.items.filter(i => i.id === target.id || (target.lg && i.lg === target.lg)).map(i => i.id)); }
           else if (inside && !target) this.sel.clear();
           this.followIn(e);
         }, cancel: revert,
@@ -936,6 +983,21 @@ export class BoardView {
     }
     const edge = edgesOf(this.items).find(c => nearCurve(c.pts, x, y, r));
     if (edge) { return { move() {}, cancel() {}, up: () => { if (e.shiftKey) this.sel.add(edge.e.id); else this.sel = new Set([edge.e.id]); this.drawBar(); if (this.doubleTap(tapAt)) void this.captionSel(); } }; }
+    // With the mouse a frame is drawn, and what it touches is chosen; with Alt, or with a pen or a finger, a free line is drawn around things.
+    if (e.pointerType === 'mouse' && !e.altKey) {
+      let to = [x, y];
+      this.overlay = () => { const g = this.g, z = this.view.z; g.fillStyle = g.strokeStyle = inkColor('blue'); g.globalAlpha = 0.08; g.fillRect(x, y, to[0] - x, to[1] - y); g.globalAlpha = 1; g.lineWidth = 1.5 / z; g.setLineDash([4 / z, 4 / z]); g.strokeRect(x, y, to[0] - x, to[1] - y); g.setLineDash([]); };
+      return {
+        move: (_, px, py) => { to = [px, py]; this.redraw(); }, cancel: () => { this.overlay = null; },
+        up: () => {
+          if (!more) this.sel.clear();
+          const x0 = Math.min(x, to[0]), y0 = Math.min(y, to[1]), w = Math.abs(to[0] - x), hh = Math.abs(to[1] - y);
+          if (w < 5 / this.view.z && hh < 5 / this.view.z) { if (this.doubleTap(tapAt)) { const sh = this.thing(x, y); if (sh?.t === 'shape' && isClosed(sh.kind)) { this.sel = new Set([sh.id]); this.editShape(sh.id); } else this.addCard(x, y); } else if (page) for (const i of this.items) { const b = bounds(i); if (i === page || (i.t !== 'edge' && i.t !== 'pdf' && contains(page, b.x + b.w / 2, b.y + b.h / 2))) this.sel.add(i.id); } this.drawBar(); return; }
+          for (const i of this.items) { if (i.fixed || i.t === 'edge' || i.t === 'pdf') continue; const b = bounds(i); if (b.x < x0 + w && b.x + b.w > x0 && b.y < y0 + hh && b.y + b.h > y0) this.sel.add(i.id); }
+          this.drawBar();
+        },
+      };
+    }
     const poly = [x, y];
     this.overlay = () => {
       const g = this.g; g.beginPath(); for (let k = 0; k < poly.length; k += 2) g.lineTo(poly[k], poly[k + 1]); g.closePath();
@@ -944,7 +1006,7 @@ export class BoardView {
     return {
       move: (_, x, y) => { poly.push(x, y); this.redraw(); }, cancel: () => { this.overlay = null; },
       up: () => {
-        if (!e.shiftKey) this.sel.clear();
+        if (!more) this.sel.clear();
         if (poly.length < 8) { if (this.doubleTap(tapAt)) { const sh = this.thing(x, y); if (sh?.t === 'shape' && isClosed(sh.kind)) { this.sel = new Set([sh.id]); this.editShape(sh.id); } else this.addCard(x, y); } else if (page) for (const i of this.items) { const b = bounds(i); if (i === page || (i.t !== 'edge' && i.t !== 'pdf' && contains(page, b.x + b.w / 2, b.y + b.h / 2))) this.sel.add(i.id); } this.drawBar(); return; }
         for (const i of this.items) if (!i.fixed && lassoed(poly, i)) this.sel.add(i.id);
         this.drawBar();
@@ -1322,6 +1384,7 @@ export class BoardView {
     const mid = (): [number, number] => [this.view.x + this.el.clientWidth / 2 / this.view.z, this.view.y + this.el.clientHeight / 2 / this.view.z];
     menu(at, [
       { label: 'Picture, PDF or any file…', icon: 'clip', run: () => { const f = h('input', { type: 'file', multiple: true, onchange: () => void this.addFiles([...(f.files ?? [])], ...mid()) }); f.click(); } },
+      { label: 'A component: flowchart, classes, systems, your own…', icon: 'catalog', run: () => this.setLib({ open: true }) },
       { label: 'A new page of the canvas', icon: 'doc', run: () => this.addPage() },
       { label: 'Table…', icon: 'table', run: () => void this.addTable() },
       { label: 'A draw.io diagram…', icon: 'import', run: () => { const f = h('input', { type: 'file', accept: '.drawio,.xml,application/xml,text/xml', onchange: async () => {
@@ -1392,6 +1455,7 @@ export class BoardView {
     if (t === 'pen') { const now = NIBS.find(n => n[0] === p.pen.nib)!; opts.push(sep(), h('button', { type: 'button', cls: 'txt', title: 'Kind of pen', onclick: (e: Event) => menu(e.currentTarget as HTMLElement, NIBS.map(([nib, label]) => ({ label, on: nib === p.pen.nib, run: () => { p.pen.nib = nib; this.savePrefs(); } }))) }, now[1])); }
     if (style) opts.push(sep(), ...WIDTHS[t as 'pen'].map((w, k) => { const dot = h('i'); dot.style.cssText = `width:${5 + k * 4}px;height:${5 + k * 4}px`; return h('button', { type: 'button', cls: 'ib width', title: `Width ${w}`, 'aria-label': `Width ${w}`, 'aria-pressed': String(style.w === w), onclick: () => { style.w = w; this.savePrefs(); } }, dot); }));
     if (t === 'shape') opts.push(sep(), ...SHAPES.map(([k, n]) => h('button', { type: 'button', cls: 'ib', title: n, 'aria-label': n, 'aria-pressed': String(p.shape.kind === k), onclick: () => { p.shape.kind = k; this.savePrefs(); } }, shapeIcon(k))));
+    if (t === 'shape') opts.push(h('button', { type: 'button', cls: 'txt', title: 'Ready pieces of several shapes, and your own', onclick: () => this.setLib({ open: true }) }, 'More: components…'));
     if (t === 'shape') opts.push(iconBtn('fill', 'Fill', () => { p.shape.fill = !p.shape.fill; this.savePrefs(); }, { 'aria-pressed': String(p.shape.fill) }));
     if (t === 'connect') {
       const now = p.edge ?? {}, set = (e: EdgeStyle) => { p.edge = { ...p.edge, ...e }; this.savePrefs(); };
@@ -1404,7 +1468,7 @@ export class BoardView {
       h('button', { type: 'button', cls: 'txt', title: 'Scribble over something with the pen to delete it', 'aria-pressed': String(p.scratch), onclick: () => { p.scratch = !p.scratch; this.savePrefs(); } }, 'Scratch out'));
     parts.push(sep(),
       iconBtn('undo', 'Undo (Ctrl+Z)', () => this.undo(), { disabled: !this.undos.length }), iconBtn('redo', 'Redo (Ctrl+Shift+Z)', () => this.undo(false), { disabled: !this.redos.length }),
-      iconBtn('catalog', 'Components: ready pieces for diagrams, and your own', () => this.setLib({ open: !this.prefs.lib?.open }), { 'aria-pressed': String(!!this.prefs.lib?.open) }),
+      h('button', { type: 'button', cls: 'txt lib-open', title: 'Ready pieces for diagrams: flowchart, classes, systems, and your own', 'aria-pressed': String(!!this.prefs.lib?.open), onclick: () => this.setLib({ open: !this.prefs.lib?.open }) }, icon('catalog'), 'Components'),
       iconBtn('copy', 'Layers', e => this.layersMenu(e.currentTarget as HTMLElement), { 'aria-pressed': String(!!this.board?.layers?.length) }),
       iconBtn('place', 'Remembered spots', e => this.placesMenu(e.currentTarget as HTMLElement)),
       iconBtn('paper', 'Paper', e => menu(e.currentTarget as HTMLElement, [...PAPERS.map(([k, label]) => ({ label, on: this.board?.paper === k, run: () => { this.board = { ...this.board, paper: k }; localStorage.setItem('inkmap.paper', k); this.emit(); this.redraw(); } })),

@@ -658,3 +658,7 @@ html[data-readonly] .lib-panel { display: none !important; } @media (max-width: 
 .pagebar { position: absolute; z-index: 5; left: 172px; top: 12px; max-width: calc(100% - 200px); display: flex; gap: 2px; padding: 4px; overflow-x: auto; background: var(--raised); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 2px 10px rgb(0 0 0 / .12); }
 .pagebar button { flex: none; padding: 4px 11px; border-radius: 7px; white-space: nowrap; font-size: 13px; color: var(--muted); } .pagebar button:hover { background: var(--hover); } .pagebar button[aria-current] { background: var(--pick); color: var(--text); font-weight: 550; } .pagebar .add { padding: 4px 6px; line-height: 0; } .pagebar .add svg { width: 15px; height: 15px; }
 html[data-readonly] .pagebar .add { display: none; } @media (max-width: 760px) { .pagebar { left: 10px; top: 56px; max-width: calc(100% - 20px); } }
+.board .toolbar .lib-open { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 8px; font-size: 13px; } .board .toolbar .lib-open svg { width: 18px; height: 18px; } .board .toolbar .lib-open[aria-pressed=true] { background: var(--pick); }
+.lib-head .fold { display: inline-flex; transition: transform .12s; } .lib-head .fold.open { transform: rotate(90deg); }
+@container (max-width: 470px) { .board .toolbar .lib-open { font-size: 0; gap: 0; padding: 5px; } }
+.lib-head .fold svg { width: 14px; height: 14px; stroke: currentColor; }

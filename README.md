@@ -471,7 +471,18 @@ The canvas draws diagrams the way draw.io does, beside the ink.
   it; a layer lies above the ones made before it. Each layer can be hidden, locked, renamed, moved up or down, or
   removed, and what is chosen can be moved into it. What lies in a hidden layer is not exported either.
 
-- **Components:** the components button in the toolbar opens a list of ready pieces beside the canvas. Three sets
+- **Choosing several things:** Ctrl or Shift with a click adds a thing to what is chosen, or takes it out again.
+  Dragging on empty canvas with the mouse draws a frame, and what it touches is chosen; with Alt, a pen or a finger
+  you draw a free line around things instead. Ctrl+A chooses everything. A link on a thing is followed by a double
+  click, or with Ctrl+Alt and a click.
+- **Groups:** Ctrl+G makes what is chosen one group, Ctrl+Shift+G takes it apart; both are also in the menu of the
+  right mouse button and under *Arrange*.
+- **The right mouse button** opens a menu for what it is pressed on. On a thing: write in it, copy, cut, duplicate,
+  paste, shape, fill, line, group, arrange, link to a note, keep as a component, delete. On an arrow: write on it,
+  line, ends, turn round, straighten, delete. On empty canvas: a text card or a shape at that spot, components,
+  paste, choose everything, fit everything, layers, a new page.
+- **Components:** the *Components* button in the toolbar opens a list of ready pieces beside the canvas; so do
+  *Insert → A component…*, *More: components…* beside the shapes of the Shape tool, and the right mouse button. Three sets
   come with InkMap: *Flowchart*, *Classes and states* and *Systems*. Click a piece to put it in the middle of what
   you see, or drag it to where it belongs. The field on top finds pieces by their name or by what is written in them.
 - **Your own components:** choose anything on the canvas (shapes with their text, arrows between them, text cards,
