@@ -3,8 +3,8 @@
  * messages, who else has the same note open, and the changes they make to it. A note is written together only while
  * someone else has it open too; otherwise it is saved as it always was.
  */
-import type { ChangeSet } from '@codemirror/state';
-import { Mine, type Update } from './livetext.ts';
+import { ChangeSet } from '@codemirror/state';
+import { diff, merge, Mine, type Update } from './livetext.ts';
 
 export interface Peer { id: string; name: string }
 export interface LiveHooks {
@@ -16,6 +16,8 @@ export interface LiveHooks {
   /** Save what is unsaved in the usual way, before writing together begins. */
   saveOwn(): Promise<void>;
   peers(path: string, peers: Peer[]): void;
+  /** Everything written here has reached InkMap. */
+  settled(path: string): void;
   /** Writing this note together ended without this window leaving it: it is saved the usual way again. */
   lost(path: string): void;
   /** Anything else that came down the line, such as a chat message. */
@@ -32,29 +34,35 @@ export class LiveClient {
   private k: LiveHooks;
   private open = ''; private doc: Mine | null = null; private docPath = '';
   private sending = false; private joining = false; private online = false; private stopped = false;
+  /** After being cut off from a note: the text InkMap had confirmed, from which what was written here since is told apart from what the others did. */
+  private carry: { path: string; base: string } | null = null;
   constructor(k: LiveHooks) { this.k = k; }
   /** Whether this note is written together right now, so that its text is not saved the usual way. */
   isLive(path: string) { return !!this.doc && this.docPath === path; }
   get connected() { return this.online; }
+  /** Whether something written here has not reached InkMap yet. */
+  waiting(path: string) { return (this.isLive(path) && this.doc!.busy) || this.carry?.path === path; }
 
   /** Keep the line open for as long as the window lives; if it breaks, it is opened again, ever more patiently. */
   async start() {
-    let wait = 1000, fails = 0;
+    let wait = 1000;
     while (!this.stopped) {
       try {
         const r = await fetch(`/events?client=${this.id}&name=${encodeURIComponent(this.k.name())}`, { headers: { 'x-inkmap': '1' } });
+        // An InkMap that has no such line, such as the one inside the Android app, says so; it is asked again only rarely.
+        if (r.status === 404 || r.status === 405 || (r.ok && !(r.headers.get('content-type') ?? '').includes('event-stream'))) { await new Promise(x => setTimeout(x, 600_000)); continue; }
         if (!r.ok || !r.body) throw new Error(String(r.status));
         const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '';
         for (;;) {
           const { done, value } = await reader.read(); if (done) break;
           buf += dec.decode(value, { stream: true });
           let at: number;
-          while ((at = buf.indexOf('\n\n')) >= 0) { const line = buf.slice(0, at); buf = buf.slice(at + 2); if (line.startsWith('data: ')) { wait = 1000; fails = 0; try { this.on(JSON.parse(line.slice(6))); } catch (e) { console.error(e); } } }
+          while ((at = buf.indexOf('\n\n')) >= 0) { const line = buf.slice(0, at); buf = buf.slice(at + 2); if (line.startsWith('data: ')) { wait = 1000; try { this.on(JSON.parse(line.slice(6))); } catch (e) { console.error(e); } } }
         }
-      } catch { fails++; }
+      } catch { /* tried again below */ }
       this.online = false;
-      // An InkMap that has no such line, such as the one inside the Android app, is asked rarely.
-      await new Promise(r => setTimeout(r, fails > 4 ? 300_000 : wait)); wait = Math.min(30_000, wait * 2);
+      // An InkMap that is away for a while is asked every few seconds, so that work goes on soon after it is back.
+      await new Promise(r => setTimeout(r, wait)); wait = Math.min(8000, wait * 2);
     }
   }
   stop() { this.stopped = true; }
@@ -62,6 +70,7 @@ export class LiveClient {
   setOpen(path: string) {
     if (path === this.open) return;
     if (this.doc && this.docPath !== path) this.doc = null;
+    if (this.carry && this.carry.path !== path) this.carry = null;
     this.open = path;
     if (this.online) void post('/api/live/open', { client: this.id, path, name: this.k.name() }).catch(() => {});
   }
@@ -79,6 +88,8 @@ export class LiveClient {
       const path = String(e.path), peers = (e.peers as Peer[]) ?? [];
       this.k.peers(path, peers.filter(p => p.id !== this.id));
       if (e.live && path === this.open && !this.isLive(path)) void this.join(path);
+      // Alone with the note again after being cut off: it is saved the usual way from here on.
+      else if (!e.live && this.carry?.path === path) { this.carry = null; this.k.lost(path); }
       return;
     }
     if (e.t === 'live') { if (this.isLive(String(e.path))) this.take(e as unknown as Update); return; }
@@ -88,19 +99,25 @@ export class LiveClient {
   private take(u: Update) {
     const doc = this.doc!, path = this.docPath;
     try { const c = doc.receive(u); if (c) this.k.apply(path, doc.text, c); } catch { void this.catchUp(); return; }
-    void this.pump();
+    void this.pump(); if (!doc.busy) this.k.settled(path);
   }
   private async join(path: string) {
     if (this.joining) return;
     this.joining = true;
     try {
-      await this.k.saveOwn();
+      // The text both sides started from: what InkMap had confirmed before this window was cut off, or what was just saved the usual way.
+      const carried = this.carry?.path === path ? this.carry.base : null;
+      if (carried === null) await this.k.saveOwn();
+      const base = carried ?? this.k.text(path);
       const r = await post<{ text: string; version: number }>('/api/live/join', { client: this.id, path });
       if (this.open !== path) return;
       const doc = new Mine(r.text, r.version, this.id), local = this.k.text(path);
-      this.doc = doc; this.docPath = path;
-      // What was typed here while joining is kept as this window's change.
-      if (local !== null && local !== r.text) { doc.local(local); void this.pump(); }
+      this.doc = doc; this.docPath = path; this.carry = null;
+      if (local === null || local === r.text) { this.k.settled(path); return; }
+      // What was written here since stays, and what the others did meanwhile comes in: never the old text over the new.
+      const next = merge(base ?? r.text, local, r.text), d = diff(local, next);
+      if (d) this.k.apply(path, next, ChangeSet.of(d, local.length));
+      if (next !== r.text) { doc.local(next); void this.pump(); } else this.k.settled(path);
     } catch { /* it is tried again when the next news of this note comes */ } finally { this.joining = false; }
   }
   private async pump() {
@@ -127,8 +144,8 @@ export class LiveClient {
     } catch { /* the next news tries again */ }
   }
   private async rejoin(path: string, old: Mine) {
-    if (this.doc === old) { this.doc = null; this.k.lost(path); }
-    if (this.open !== path) return;
+    if (this.doc === old) { this.doc = null; this.carry = { path, base: old.confirmed }; }
+    if (this.open !== path) { this.carry = null; return; }
     await post('/api/live/open', { client: this.id, path, name: this.k.name() }).catch(() => {});
   }
 }

@@ -1,7 +1,7 @@
 // Writing one text together: everybody ends with the same text, and nobody's typing is lost.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { diff, Mine, Shared, toText, type Update } from '../src/livetext.ts';
+import { diff, diffs, merge, Mine, Shared, toText, type Update } from '../src/livetext.ts';
 
 test('the difference between two texts is one stretch, and signs of two halves are not cut apart', () => {
   assert.deepEqual(diff('hello world', 'hello brave world'), { from: 6, to: 6, insert: 'brave ' }); assert.deepEqual(diff('abc', 'abc'), null);
@@ -62,4 +62,22 @@ test('the server keeps what it needs to catch a device up, refuses what does not
   // A device that hears of a change twice, or misses one, notices.
   const m = new Mine('abc', 0, 'me'), t = new Shared('abc'), one = t.replace('abcd')!, two = t.replace('abcde')!;
   m.receive(one); assert.equal(m.receive(one), null); assert.throws(() => new Mine('abc', 0, 'me').receive(two), /missing/); m.receive(two); assert.equal(m.text, 'abcde');
+});
+test('a device that was cut off brings in what it wrote without undoing what the others did meanwhile', () => {
+  const base = 'One.\nTwo.\nThree.\n';
+  assert.equal(merge(base, 'One.\nTwo, mine.\nThree.\n', 'Zero.\nOne.\nTwo.\nThree, theirs.\n'), 'Zero.\nOne.\nTwo, mine.\nThree, theirs.\n');
+  // Nothing written here: the others' text is taken as it is, never the old one over it.
+  assert.equal(merge(base, base, 'All new.\n'), 'All new.\n'); assert.equal(merge(base, 'Mine only.\n', base), 'Mine only.\n'); assert.equal(merge(base, base, base), base);
+  // Both wrote at the same place: both stay.
+  const both = merge('ab', 'aXb', 'aYb'); assert.ok(both.includes('X') && both.includes('Y') && both.length === 4, both);
+  // What a device holds as confirmed leaves out what it has written since.
+  const m = new Mine('abc', 0, 'me'); m.local('abcd'); m.toSend(); m.local('abcde'); assert.deepEqual([m.confirmed, m.text, m.busy], ['abc', 'abcde', true]);
+});
+test('texts that differ in several places are told apart place by place', () => {
+  const apply = (a: string, d: ReturnType<typeof diffs>) => { let out = '', at = 0; for (const p of d) { out += a.slice(at, p.from) + p.insert; at = p.to; } return out + a.slice(at); };
+  const a = 'One.\nTwo.\nThree.\nFour.\n', b = 'Zero.\nOne.\nTwo.\nThree, more.\n';
+  const d = diffs(a, b); assert.equal(apply(a, d), b); assert.deepEqual(d, [{ from: 0, to: 0, insert: 'Zero.\n' }, { from: 15, to: 21, insert: ', more' }]);
+  assert.deepEqual(diffs(a, a), []); assert.deepEqual(diffs('', 'x'), [{ from: 0, to: 0, insert: 'x' }]); assert.deepEqual(diffs('no newline', 'no new line'), [{ from: 6, to: 6, insert: ' ' }]);
+  let seed = 7; const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; }, words = ['alma\n', 'körte\n', 'szilva\n', '\n', 'dió 😀\n', 'x'];
+  for (let k = 0; k < 300; k++) { const t = (n: number) => Array.from({ length: n }, () => words[rnd(words.length)]).join(''), x = t(rnd(12)), y = rnd(3) ? x.slice(0, rnd(x.length + 1)) + t(rnd(4)) + x.slice(rnd(x.length + 1)) : t(rnd(12)); const p = diffs(x, y); assert.equal(apply(x, p), y, JSON.stringify([x, y])); for (let q = 1; q < p.length; q++) assert.ok(p[q].from >= p[q - 1].to, 'in order and apart'); }
 });

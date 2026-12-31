@@ -19,7 +19,8 @@ export class Live {
   /** A window says which note it has open now; '' for none. Those who share a note are told of each other. */
   async open(client: string, path: string, name: string) {
     const was = this.at.get(client)?.path ?? '';
-    if (path) this.at.set(client, { path, name: name.slice(0, 60) }); else this.at.delete(client);
+    // Only a window whose line is open counts: a word from one that has closed meanwhile would leave it listed for ever.
+    if (path && this.push.has(client)) this.at.set(client, { path, name: name.slice(0, 60) }); else { this.at.delete(client); path = ''; }
     if (was && was !== path) { await this.leave(client, was); this.tell(was); }
     if (path) this.tell(path);
     return { peers: path ? this.here(path).map(x => ({ id: x.id, name: x.name })) : [] };

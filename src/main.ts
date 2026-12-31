@@ -206,6 +206,7 @@ const live = new LiveClient({
   text: p => (cur?.path === p ? cur.md : null),
   saveOwn: async () => { await flush(); },
   peers: (p, peers) => { if (cur?.path === p) drawPeers(peers); },
+  settled: p => { if (cur?.path === p && !dirty() && !saving) { status.textContent = 'Saved'; status.classList.remove('bad'); } },
   lost: p => { if (cur?.path !== p) return; const c = cur; void api.read(p).then(disk => { if (cur !== c) return; c.rev = disk.rev; if (disk.md !== c.md) { c.mdDirty = true; touch(); } }, () => {}); },
   apply: (p, text, change) => {
     if (cur?.path !== p) return;
@@ -241,7 +242,7 @@ async function flush(): Promise<void> {
   if (readOnly) { if (cur) cur.mdDirty = cur.inkDirty = false; return; }
   while (saving) await saving.catch(() => {});
   // A note that is written together with another window sends its text change by change; only its drawing is saved here.
-  if (cur && !cur.secret && live.isLive(cur.path)) { const c = cur; live.changed(c.path, c.md); c.mdDirty = false; await live.settle(c.path); if (!c.inkDirty) { status.textContent = 'Saved'; status.classList.remove('bad'); } }
+  if (cur && !cur.secret && live.isLive(cur.path)) { const c = cur; live.changed(c.path, c.md); c.mdDirty = false; await live.settle(c.path); if (live.waiting(c.path)) { status.textContent = 'Not saved yet: no connection to InkMap'; status.classList.add('bad'); } else if (!c.inkDirty) { status.textContent = 'Saved'; status.classList.remove('bad'); } }
   const n = cur;
   if (!n || !dirty()) return;
   const md = n.mdDirty ? n.md : undefined, ink = n.inkDirty ? n.board : undefined;
@@ -275,6 +276,7 @@ async function flush(): Promise<void> {
 }
 addEventListener('beforeunload', e => {
   board.finishEditing(); visual.settle();
+  if (cur && !cur.secret && live.waiting(cur.path)) cur.mdDirty = true;
   if (!dirty() && !saving) return;
   // A last try while the window goes. Browsers send at most 64 KB this way, and a save that is under way must end first:
   // then the question whether to leave is all there is. The changes count as unsaved until the server has said otherwise.
@@ -1242,6 +1244,8 @@ let unsaved: Current | null = null;
 function showLock() {
   if (locked) return;
   board.finishEditing();
+  // What was written together and has not reached InkMap is kept like any unsaved change.
+  if (cur && live.waiting(cur.path)) cur.mdDirty = true;
   if (dirty()) unsaved = cur;
   clearTimeout(timer); clearTimeout(readTimer);
   cur = null; index = { vault: '', encrypted: true, notes: [], clashes: 0 }; hits = []; filter = {}; search.value = '';
@@ -1263,6 +1267,8 @@ async function reload() {
   await refresh();
   const n = cur;
   if (!n || dirty() || saving) return;
+  // A note that is written together has its text from InkMap as it is written, not from the file, which follows a moment later.
+  if (live.isLive(n.path) || live.waiting(n.path)) return;
   if (!info(n.path)) { cur = null; layout(); drawSide(); return; }
   const disk = await api.read(n.path);
   if (n.secret || disk.locked) {

@@ -220,6 +220,9 @@ When two windows have the same note open, they write it together.
   editor the page is set anew, which can move it.
 - Not shared in this way: the drawing and the cards of the canvas, which are saved as before, so two people drawing
   on one canvas at once still get a copy of the other's version; and notes with their own password.
+- If a window loses its line to InkMap, the state of saving says so, and what is written meanwhile is kept. When the
+  line is back, usually within seconds, it is put together with what the others wrote in the meantime, place by
+  place. Closing the window while cut off asks first, and saves what it can as a copy.
 - It needs the windows to reach the same InkMap: paired devices of one computer. Two computers that share a folder
   through a sync program do not write together.
 

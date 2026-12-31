@@ -19,6 +19,34 @@ export function diff(a: string, b: string): Piece | null {
   if (end > 0 && low(a.charCodeAt(a.length - end)) && a.length - end - 1 >= from) end--;
   return { from, to: a.length - end, insert: b.slice(from, b.length - end) };
 }
+/**
+ * Where two texts differ, as the separate stretches a person would see: lines that stayed the same keep them apart.
+ * Each stretch is narrowed to the signs that really changed. For very long texts it is the one stretch of `diff`.
+ */
+export function diffs(a: string, b: string): Piece[] {
+  if (a === b) return [];
+  const lines = (t: string) => t.match(/[^\n]*\n|[^\n]+/g) ?? [], A = lines(a), B = lines(b);
+  let head = 0; while (head < A.length && head < B.length && A[head] === B[head]) head++;
+  let tail = 0; while (tail < A.length - head && tail < B.length - head && A[A.length - 1 - tail] === B[B.length - 1 - tail]) tail++;
+  const n = A.length - head - tail, m = B.length - head - tail;
+  if (n * m > 4_000_000) { const d = diff(a, b); return d ? [d] : []; }
+  // The longest run of lines both have, found from the end so that the walk from the start can follow it.
+  const w = m + 1, len = new Uint32Array((n + 1) * w);
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) len[i * w + j] = A[head + i] === B[head + j] ? len[(i + 1) * w + j + 1] + 1 : Math.max(len[(i + 1) * w + j], len[i * w + j + 1]);
+  const out: Piece[] = [];
+  let pa = 0; for (let k = 0; k < head; k++) pa += A[k].length;
+  let pb = pa, i = 0, j = 0;
+  const hunk = (fromA: number, toA: number, fromB: number, toB: number) => { const d = diff(a.slice(fromA, toA), b.slice(fromB, toB)); if (d) out.push({ from: fromA + d.from, to: fromA + d.to, insert: d.insert }); };
+  while (i < n || j < m) {
+    if (i < n && j < m && A[head + i] === B[head + j]) { pa += A[head + i].length; pb += B[head + j].length; i++; j++; continue; }
+    const sa = pa, sb = pb;
+    while ((i < n || j < m) && !(i < n && j < m && A[head + i] === B[head + j])) {
+      if (j < m && (i === n || len[i * w + j + 1] >= len[(i + 1) * w + j])) { pb += B[head + j].length; j++; } else { pa += A[head + i].length; i++; }
+    }
+    hunk(sa, pa, sb, pb);
+  }
+  return out;
+}
 export type Update = { version: number; client: string; changes: unknown };
 
 /** The text as the server holds it, with the changes that led to it. */
@@ -39,8 +67,8 @@ export class Shared {
   }
   /** Replace the whole text, as a change like any other: used when the file was changed by something else. */
   replace(text: string, client = 'server'): Update | null {
-    const d = diff(this.text, text);
-    return d ? this.push(this.version, client, ChangeSet.of(d, this.doc.length).toJSON()) : null;
+    const d = diffs(this.text, text);
+    return d.length ? this.push(this.version, client, ChangeSet.of(d, this.doc.length).toJSON()) : null;
   }
   /** The changes after a version, or null if that is too long ago to tell. */
   after(version: number): Update[] | null { return version < this.since || version > this.version ? null : this.log.filter(u => u.version > version); }
@@ -59,6 +87,8 @@ export class Mine {
   /** The text as this device shows it. */
   get text() { let t = this.base; if (this.sent) t = this.sent.apply(t); if (this.typed) t = this.typed.apply(t); return t.toString(); }
   get busy() { return !!this.sent || !!this.typed; }
+  /** The text as the server last confirmed it to this device, without what was written here since. */
+  get confirmed() { return this.base.toString(); }
   /** The text here was changed to this. */
   local(text: string) {
     const now = this.text, d = diff(now, text); if (!d) return;
@@ -90,4 +120,16 @@ export class Mine {
     if (this.typed) { const mine = this.typed.map(theirs, true); theirs = theirs.map(this.typed); this.typed = mine; }
     return theirs;
   }
+}
+
+/**
+ * Bring together what one device wrote and what the others did meanwhile, from the text both started from: the text
+ * that holds both. Used when a device comes back after it was cut off.
+ */
+export function merge(base: string, mine: string, theirs: string): string {
+  const m = diffs(base, mine), t = diffs(base, theirs);
+  if (!m.length) return theirs;
+  if (!t.length) return mine;
+  const cm = ChangeSet.of(m, base.length), ct = ChangeSet.of(t, base.length);
+  return cm.map(ct).apply(toText(theirs)).toString();
 }

@@ -51,6 +51,8 @@ test('two windows chat and write one note together, and the file holds what both
   assert.deepEqual((await call('GET', '/api/chat/messages?channel=general')).body.messages, []);
   assert.match(await fs.readFile(path.join(d, 'v/.inkmap/chat/dm-anna--bela.json'), 'utf8'), /Between us/);
 
+  // A window without an open line is not listed, however late its word arrives.
+  assert.deepEqual((await call('POST', '/api/live/open', { client: 'window-gone1', path: 'Nowhere', name: 'Ghost' })).body.peers, []);
   // Writing together begins when the second window opens the same note.
   await call('POST', '/api/note', { path: 'Plan', md: 'One.\nTwo.\n' });
   assert.deepEqual((await call('POST', '/api/live/open', { client: a.id, path: 'Plan', name: 'Anna' })).body.peers.length, 1);

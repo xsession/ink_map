@@ -52,10 +52,12 @@ export class ChatView {
     if (e.t !== 'chat') return;
     const id = String(e.channel), m = cleanMessages([e.message])[0], c = this.channels.find(x => x.id === id);
     if (!m) return;
-    if (!c) { void this.load(); return; }
+    // The first message of a conversation that was just begun may come before its channel is known here: it is fetched, and the message looked at again.
+    if (!c) { if (!e.again) void this.load().then(() => this.on({ ...e, again: true })); return; }
     if (!this.mine.includes(c)) return;
-    const l = this.messages.get(id) ?? []; if (l.some(x => x.id === m.id)) return;
-    this.messages.set(id, [...l, m].slice(-3000));
+    const l = this.messages.get(id) ?? [], known = l.some(x => x.id === m.id);
+    if (known && !e.again) return;
+    if (!known) this.messages.set(id, [...l, m].slice(-3000));
     const me = this.k.me(), own = !!me && m.who.toLowerCase() === me.toLowerCase(), here = this.k.shown() && this.channel?.id === id && !document.hidden;
     if (here) { this.seen(id); this.draw(); return; }
     this.tell(); if (this.k.shown()) this.draw();
