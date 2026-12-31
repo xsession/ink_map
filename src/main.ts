@@ -51,6 +51,7 @@ import { KatalogView } from './katalogui.ts';
 import { TrackerView } from './trackerui.ts';
 import { CRAFT, craftFor, openCraft, type Craft } from './craft.ts';
 import { noteHtml, sheetsToMarkdown, tablesHtml, tablesOf } from './office.ts';
+import { sizers } from './sizer.ts';
 import { ChatView } from './chatui.ts';
 import { LiveClient } from './liveclient.ts';
 import { Transaction } from '@codemirror/state';
@@ -1292,6 +1293,8 @@ const openMarked = run(async () => { board.finishEditing(); await flush(); const
 // ---- journal, plugins, commands --------------------------------------------------------------
 const journalView = new JournalView({ open: d => run(openDay)(d), openWeek: d => run(openDay)(d, true), thumb: p => thumb(p, 150, 92) });
 let dueDays = new Map<string, number>();
+/** The month in the right sidebar: the days with a note, and the way to each. */
+const miniCal = new JournalView({ open: d => run(openDay)(d), openWeek: d => run(openDay)(d, true), thumb: async () => null, small: () => openJournal() });
 const journalArgs = (): [string[], Map<string, number>] => [index.notes.map(n => n.path).filter(journalDate), dueDays];
 const openJournal = run(async (at?: Date) => {
   board.finishEditing(); await flush();
@@ -1482,7 +1485,8 @@ const search = h('input', { type: 'search', placeholder: 'Search notes', 'aria-l
 const tree = h('nav', { cls: 'tree', 'aria-label': 'Notes' }), tags = h('div', { cls: 'tags' });
 const mapBtn = h('button', { type: 'button', cls: 'nav extra', onclick: () => (screen === 'map' && cur ? (screen = 'note', layout(), drawPage(), drawSide()) : openMap()) }, icon('map'), 'Map');
 const tasksBtn = h('button', { type: 'button', cls: 'nav', onclick: () => openTasks() }, icon('tasks'), 'Tasks');
-const calBtn = iconBtn('calendar', 'Journal calendar', () => openJournal());
+// With a note open the calendar is in the right sidebar, beside the note; otherwise it is the whole month.
+const calBtn = iconBtn('calendar', 'Journal calendar', () => { if (screen !== 'note' || !cur || PANE) return openJournal(); if (!panelOpen) { panelOpen = true; localStorage.setItem('inkmap.panel', '1'); } localStorage.setItem('inkmap.size.panel', JSON.stringify({ ...JSON.parse(localStorage.getItem('inkmap.size.panel') ?? '{}'), shut: false })); layout(); drawPanel(); miniCal.el.scrollIntoView({ block: 'nearest' }); });
 const aiBtn = h('button', { type: 'button', cls: 'nav extra not-app', title: 'Ask about your notes' + keys.hint('assistant'), onclick: () => talk.toggle() }, icon('ai'), 'Assistant');
 const nowBtn = h('button', { type: 'button', cls: 'nav', title: 'Choose one thing to do now' + keys.hint('now'), onclick: () => goes.now!() }, icon('target'), 'Now');
 const moreBtn = h('button', { type: 'button', cls: 'nav less', onclick: () => setWant('calm', !want('calm')) }, icon('more'), 'More');
@@ -1604,7 +1608,8 @@ function drawPanel() {
   const me = cur.path, back = index.notes.filter(n => n.path !== me && n.links.some(l => resolveNote(l, index.notes, n.path) === me)), out = info(me)?.links ?? [];
   const link = (label: string, sub: string, missing: boolean, go: () => void) => h('button', { type: 'button', cls: missing ? 'missing' : '', onclick: go }, h('span', {}, label), sub && h('small', {}, sub));
   const heads = headings(cur.md);
-  panel.replaceChildren(...(heads.length ? [h('h2', {}, 'On this page'), ...heads.map(x => { const b = link(x.text, '', false, () => goLine(x.line, x.text)); b.style.paddingLeft = `${10 + (x.level - 1) * 12}px`; return b; })] : []),
+  miniCal.show(...journalArgs(), miniCal.el.isConnected ? undefined : journalDate(cur.path) ?? new Date());
+  panel.replaceChildren(miniCal.el, ...(heads.length ? [h('h2', {}, 'On this page'), ...heads.map(x => { const b = link(x.text, '', false, () => goLine(x.line, x.text)); b.style.paddingLeft = `${10 + (x.level - 1) * 12}px`; return b; })] : []),
     h('h2', {}, 'Linked from'), ...(back.length ? back.map(n => link(baseName(n.path), n.excerpt.replace(/[#*[\]`]/g, '').slice(0, 90), false, () => run(openNote)(n.path))) : [h('p', { cls: 'muted' }, 'No notes link here yet.')]),
     h('h2', {}, 'Links to'), ...(out.length ? out.map(l => link(baseName(l), resolve(l) ? '' : 'Not created yet', !resolve(l), () => openTarget(l))) : [h('p', { cls: 'muted' }, 'Type [[ on the page, or select ink and choose Link.')]),
     ...commentsOf(cur.board.comments ?? []));
@@ -1838,6 +1843,8 @@ addEventListener('paste', e => { if (!typing(e) && onBoard()) board.paste(e); })
 addEventListener('popstate', e => { const p = e.state?.note ?? decodeURIComponent(location.hash.slice(1)); if (p && info(p)) run(openNote)(p, 'here'); });
 
 if (!PANE) showSide(localStorage.getItem('inkmap.side') !== '0' && innerWidth >= 800);
+// The width the sidebar really has, for the note that stands beside another.
+sizers(() => { const w = side.getBoundingClientRect().width; document.documentElement.style.setProperty('--side-w', `${Math.round(w + (w ? 0 : 12))}px`); });
 layout();
 if (!PANE) void matchSpelling().catch(() => {});
 async function start() {

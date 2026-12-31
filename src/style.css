@@ -666,3 +666,25 @@ html[data-readonly] .pagebar .add { display: none; } @media (max-width: 760px) {
 dialog.craft { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--bg); color: var(--text); display: none; flex-direction: column; } dialog.craft[open] { display: flex; }
 dialog.craft > header { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 13px; } dialog.craft > header svg { width: 16px; height: 16px; } dialog.craft .grow { flex: 1; } dialog.craft .craft-app { color: var(--muted); } dialog.craft .txt { padding: 4px 12px; border: 1px solid var(--line); border-radius: 8px; }
 .craft-frame { flex: 1; width: 100%; border: 0; background: #fff; }
+
+/* The lines between the parts of the window: drag to size, the knob in the middle folds the part away. */
+.sizer { flex: none; position: relative; z-index: 4; touch-action: none; user-select: none; outline: none; } .sizer[hidden] { display: none; }
+.sizer.up { width: 7px; margin: 0 -3px; cursor: col-resize; } .sizer.flat { height: 7px; margin: -3px 0; cursor: row-resize; }
+.sizer.mid { position: absolute; top: 0; bottom: 0; width: 7px; margin-left: -3px; cursor: col-resize; }
+.sizer::before { content: ''; position: absolute; inset: 0 3px; border-radius: 2px; } .sizer.flat::before { inset: 3px 0; }
+.sizer:hover::before, .sizer:focus-visible::before, .sizing .sizer:active::before { inset: 0 2px; background: var(--accent); } .sizer.flat:hover::before, .sizer.flat:focus-visible::before { inset: 2px 0; }
+.sizer > button { position: absolute; left: 50%; top: 50%; width: 12px; height: 34px; margin: -17px 0 0 -6px; padding: 0; border-radius: 6px; background: var(--raised); box-shadow: 0 0 0 1px var(--line); opacity: 0; cursor: pointer; }
+.sizer.flat > button { width: 34px; height: 12px; margin: -6px 0 0 -17px; }
+.sizer > button::before { content: ''; position: absolute; left: 50%; top: 50%; width: 2px; height: 14px; margin: -7px 0 0 -1px; border-radius: 1px; background: var(--muted); } .sizer.flat > button::before { width: 14px; height: 2px; margin: -1px 0 0 -7px; }
+.sizer:hover > button, .sizer:focus-visible > button, .sizer.shut > button { opacity: 1; } .sizer > button:hover { background: var(--hover); box-shadow: 0 0 0 1px var(--accent); }
+.sizer.shut { cursor: pointer; } .sizer.shut.up { width: 12px; margin: 0; } .sizer.shut.flat { height: 12px; margin: 0; } .sizer.shut.mid { margin-left: 0; width: 12px; } .sizer.shut::before { background: var(--line); inset: 0 5px; } .sizer.shut.flat::before { inset: 5px 0; }
+.sized-shut { display: none !important; } :is(.blog-panes, .book-panes) { position: relative; }
+.sizing, .sizing * { user-select: none !important; } .sizing iframe { pointer-events: none; }
+@media print { .sizer { display: none !important; } }
+/* The month in the right sidebar. */
+.journal.mini { flex: none; overflow: visible; margin: 0 0 16px; } .journal.mini > div { max-width: none; margin: 0; padding: 0; } .journal.mini header { margin: 0 0 6px 8px; gap: 0; } .journal.mini h1 { font: 600 13px var(--ui); }
+.panel .journal.mini button { display: inline-flex; width: auto; padding: 0; } .panel .journal.mini header .txt { padding: 2px 6px; font-size: 12px; color: var(--muted); }
+.journal.mini .month { grid-template-columns: 22px repeat(7, minmax(0, 1fr)); gap: 1px; } .journal.mini .month > span { padding: 0; font-size: 10.5px; text-align: center; }
+.panel .journal.mini .day { height: 26px; padding: 0; border: 0; border-radius: 6px; align-items: center; justify-content: center; } .journal.mini .day.other { color: var(--faint); } .journal.mini .day.has b { color: var(--accent); }
+.panel .journal.mini .day small { position: absolute; right: 1px; top: 1px; min-width: 0; width: 6px; height: 6px; padding: 0; font-size: 0; line-height: 0; border-radius: 50%; } .panel .journal.mini .week { justify-content: center; font-size: 10.5px; color: var(--muted); border-radius: 6px; } .journal.mini .week.has { color: var(--accent); }
+.journal.mini .day[aria-current] { box-shadow: inset 0 0 0 1.5px var(--accent); }
