@@ -443,6 +443,19 @@ journal note, the tasks due as a dot, and the week numbers. A click on a day or 
 beside *Journal* opens the right sidebar; the square at the top right of the month shows the whole month with a
 picture of each day, as before.
 
+## Quick ideas
+
+The right sidebar has a short list for what comes to mind while you work on something else. Type the idea into the
+field under *Quick ideas* and press Enter; you stay where you are.
+
+- The list is the task lines of the note **Ideas**, which InkMap makes with the first idea. So the ideas are found by
+  search, travel with sync, and show among the tasks. You can also write in that note itself.
+- **Tick** an idea when it is dealt with; the last three ticked ones stay in view, the rest are in the note.
+- **Make it a task on a project board:** the board button on an idea makes it an issue in the first column of a
+  project's board, under the next number of that project, and takes it off the list. With several projects you choose
+  which. Without a project, make one under *Projects* first.
+- The cross takes an idea off the list without more.
+
 ## Editors for office files
 
 Word, Excel, PowerPoint and PDF files can be edited inside InkMap, as the files they are, in four editors of the

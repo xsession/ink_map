@@ -52,6 +52,8 @@ import { TrackerView } from './trackerui.ts';
 import { CRAFT, craftFor, openCraft, type Craft } from './craft.ts';
 import { noteHtml, sheetsToMarkdown, tablesHtml, tablesOf } from './office.ts';
 import { sizers } from './sizer.ts';
+import { addIdea, dropIdea, IDEAS, ideasOf, ideaText, tickIdea, type Idea } from './ideas.ts';
+import { issuesOf, newIssue, nextNumber } from './tracker.ts';
 import { ChatView } from './chatui.ts';
 import { LiveClient } from './liveclient.ts';
 import { Transaction } from '@codemirror/state';
@@ -1624,10 +1626,57 @@ function drawPanel() {
   const link = (label: string, sub: string, missing: boolean, go: () => void) => h('button', { type: 'button', cls: missing ? 'missing' : '', onclick: go }, h('span', {}, label), sub && h('small', {}, sub));
   const heads = headings(cur.md);
   miniCal.show(...journalArgs(), miniCal.el.isConnected ? undefined : journalDate(cur.path) ?? new Date());
-  panel.replaceChildren(miniCal.el, ...(heads.length ? [h('h2', {}, 'On this page'), ...heads.map(x => { const b = link(x.text, '', false, () => goLine(x.line, x.text)); b.style.paddingLeft = `${10 + (x.level - 1) * 12}px`; return b; })] : []),
+  void loadIdeas();
+  // Typing in the field of ideas is kept when the sidebar is drawn anew.
+  const typed = panel.querySelector<HTMLInputElement>('.idea-new'), had = typed?.value ?? '', focused = document.activeElement === typed;
+  panel.replaceChildren(miniCal.el, ...ideasPart(), ...(heads.length ? [h('h2', {}, 'On this page'), ...heads.map(x => { const b = link(x.text, '', false, () => goLine(x.line, x.text)); b.style.paddingLeft = `${10 + (x.level - 1) * 12}px`; return b; })] : []),
     h('h2', {}, 'Linked from'), ...(back.length ? back.map(n => link(baseName(n.path), n.excerpt.replace(/[#*[\]`]/g, '').slice(0, 90), false, () => run(openNote)(n.path))) : [h('p', { cls: 'muted' }, 'No notes link here yet.')]),
     h('h2', {}, 'Links to'), ...(out.length ? out.map(l => link(baseName(l), resolve(l) ? '' : 'Not created yet', !resolve(l), () => openTarget(l))) : [h('p', { cls: 'muted' }, 'Type [[ on the page, or select ink and choose Link.')]),
     ...commentsOf(cur.board.comments ?? []));
+  const again = panel.querySelector<HTMLInputElement>('.idea-new'); if (again && had) again.value = had; if (again && focused) again.focus();
+}
+// ---- quick ideas ---------------------------------------------------------------------------------------------------
+let ideasMd = '', ideasSeen = '';
+/** Read the note of ideas again if it has changed since it was read, and draw the sidebar anew if so. */
+async function loadIdeas() {
+  const stamp = cur?.path === IDEAS ? 'open:' + cur.md : JSON.stringify(info(IDEAS) ?? null);
+  if (stamp === ideasSeen) return; ideasSeen = stamp;
+  const md = cur?.path === IDEAS ? cur.md : info(IDEAS) ? await api.read(IDEAS).then(n => (n.locked ? '' : n.md), () => '') : '';
+  if (md !== ideasMd) { ideasMd = md; drawPanel(); }
+}
+async function changeIdeas(f: (md: string) => string) {
+  if (readOnly) { toast('This device may only read.'); return; }
+  if (info(IDEAS) || cur?.path === IDEAS) await editNote(IDEAS, f);
+  else { const md = f(''); if (!md) return; await flushAll(); await api.create(IDEAS, { md, board: newBoard() }); await refresh(); }
+  ideasSeen = ''; await loadIdeas(); drawPanel();
+}
+/** Make an idea an issue in the first column of a project's board, and take it off the list. */
+async function ideaToBoard(i: Idea, at: HTMLElement) {
+  const make = run(async (key: string) => {
+    const p = shelf.projects.find(x => x.key === key); if (!p) return;
+    const n = nextNumber(p, issuesOf(p, index.notes)), made = newIssue(p, n, { title: i.text });
+    // The number is taken first, as the board does it: a failure in between leaves a gap and never a key used twice.
+    await setShelf({ projects: shelf.projects.map(x => (x.key === p.key ? { ...x, next: n + 1 } : x)) });
+    await flushAll(); await api.create(made.path, { md: made.md, board: newBoard() }); await refresh();
+    await changeIdeas(md => dropIdea(md, i));
+    toast(`${made.key} is on the board of ${p.name}, under ${p.statuses[0]}`, { label: 'Open', run: () => void run(openNote)(made.path) });
+  });
+  if (!shelf.projects.length) { toast('There is no project with a board yet.', { label: 'Projects', run: () => openProjects() }); return; }
+  if (shelf.projects.length === 1) make(shelf.projects[0].key);
+  else menu(at, shelf.projects.map(p => ({ label: `${p.name} (${p.key})`, icon: 'views', run: () => make(p.key) })));
+}
+/** The short list in the right sidebar: a field to note an idea, and each idea with its ways on. */
+function ideasPart(): Node[] {
+  const list = ideasOf(ideasMd), open = list.filter(i => !i.done), done = list.filter(i => i.done);
+  const field = h('input', { type: 'text', cls: 'idea-new', placeholder: 'An idea, then Enter', 'aria-label': 'A new idea', maxlength: '300',
+    onkeydown: (e: KeyboardEvent) => { if (e.key !== 'Enter' || !ideaText(field.value)) return; e.preventDefault(); const v = field.value; field.value = ''; run(async () => { await changeIdeas(md => addIdea(md, v)); panel.querySelector<HTMLInputElement>('.idea-new')?.focus(); })(); } });
+  const row = (i: Idea) => h('div', { cls: `idea${i.done ? ' done' : ''}` },
+    h('input', { type: 'checkbox', checked: i.done, 'aria-label': i.done ? `Not done after all: ${i.text}` : `Done: ${i.text}`, onchange: () => run(() => changeIdeas(md => tickIdea(md, i, !i.done)))() }),
+    h('span', { title: i.text }, i.text),
+    !i.done && iconBtn('views', 'Make it a task on a project board', e => void ideaToBoard(i, e.currentTarget as HTMLElement)),
+    iconBtn('close', 'Take it off the list', () => run(() => changeIdeas(md => dropIdea(md, i)))()));
+  return [h('h2', {}, 'Quick ideas', (open.length || done.length) ? ` (${open.length})` : ''), h('div', { cls: 'ideas' }, field, ...open.map(row), ...done.slice(-3).map(row),
+    !!list.length && h('button', { type: 'button', cls: 'ideas-all', onclick: () => void run(openNote)(IDEAS) }, done.length > 3 ? `All ${list.length} in the note “${IDEAS}”` : `Open the note “${IDEAS}”`))];
 }
 /** What was said about the open note, with a field to add to it. Comments are kept with the note, so they travel and are found by search. */
 function commentsOf(all: Remark[]): Node[] {
