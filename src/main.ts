@@ -110,7 +110,7 @@ const run = <A extends unknown[]>(f: (...a: A) => Promise<unknown>) => (...a: A)
 const media = matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
   const t = localStorage.getItem('inkmap.theme'), dark = t ? t === 'dark' : media.matches, root = document.documentElement;
-  root.dataset.theme = dark ? 'dark' : 'light'; root.dataset.look = localStorage.getItem('inkmap.look') === 'dense' ? 'dense' : 'plain';
+  root.dataset.theme = dark ? 'dark' : 'light'; root.dataset.look = localStorage.getItem('inkmap.look') === 'plain' ? 'plain' : 'dense';
   for (const [k, v] of Object.entries(INKS)) root.style.setProperty(`--c-${k}`, v[dark ? 1 : 0]);
   applyFonts();
 }

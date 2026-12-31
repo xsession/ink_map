@@ -62,6 +62,9 @@ trash. *InkMap* in the corner opens the settings, the list of all commands, sync
 switch between its page, both sides, and its canvas. The text of a page is a column in the middle with the name of the note above it;
 the drawing tools float under the canvas, and the zoom is in its corner.
 
+InkMap starts in the **dense, industrial style**: small controls, thin lines, square corners and an amber accent, after
+Embeddyn. Untick *Dense, industrial* in Settings → Appearance for the plain look described above.
+
 Settings → Appearance has the theme (light, dark or like your device), the dense style, and one font for the interface and one for your
 notes. Besides the fonts in the list you can name any font installed on your device. Each browser and device keeps its own choice.
 
