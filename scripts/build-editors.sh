@@ -4,6 +4,10 @@
 #
 # Needs: Rust 1.90 or newer, the target wasm32-unknown-unknown (rustup target add wasm32-unknown-unknown) and
 # trunk (cargo install trunk --locked). The first build of each fetches its crates and takes a good while.
+# Count on 15 to 35 minutes and about 2 GB of build files for each editor, and on trunk fetching two tools of its
+# own on the first run (wasm-bindgen, and wasm-opt from the binaryen releases, some 110 MB). They go to the cache
+# folder, so set XDG_CACHE_HOME, and TMPDIR, to a disk with room if the home disk is short of it. The finished
+# web builds are 40 to 130 MB each.
 set -eu
 cd "$(dirname "$0")/.."
 command -v trunk >/dev/null 2>&1 || { echo "trunk is not installed: cargo install trunk --locked" >&2; exit 1; }
