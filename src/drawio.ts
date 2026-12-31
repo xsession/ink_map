@@ -123,3 +123,10 @@ export async function unpackDrawio(file: string): Promise<string> {
   const text = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
   return file.replace(m[1], decodeURIComponent(text));
 }
+/** One entry of a draw.io library as XML: such an entry is either XML already or packed like a page. */
+export async function unpackEntry(xml: string): Promise<string> {
+  const t = xml.trim();
+  if (!t || t.startsWith('<')) return t;
+  const bytes = Uint8Array.from(atob(t.replace(/\s+/g, '')), c => c.charCodeAt(0));
+  return decodeURIComponent(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text());
+}

@@ -15,6 +15,7 @@ export { VaultError };
 const hash = (s: string | null) => (s === null ? '' : createHash('sha256').update(s).digest('hex').slice(0, 20));
 import { cleanProjects } from '../src/tracker.ts';
 import { cleanPlan } from '../src/planner.ts';
+import { cleanLibraries } from '../src/library.ts';
 import { mentionsIn } from '../src/people.ts';
 const INK = '.ink.json', KEYS = '.inkmap/vault.json', LAYOUT = '.inkmap/map.json', SHELF = '.inkmap/shelf.json', SOUND = '.inkmap/recording', HISTORY = '.inkmap/history', PLUGINS = '.inkmap/plugins';
 const SNAP_EVERY = 10 * 60_000, SNAP_KEEP = 60;
@@ -32,6 +33,7 @@ function tidyShelf(s: Shelf): Shelf {
     kinds: Object.fromEntries(obj(s.kinds).filter(([, k]) => KINDS.some(x => x[0] === k))) as Shelf['kinds'],
     projects: cleanProjects(s.projects),
     plan: cleanPlan(s.plan),
+    libraries: cleanLibraries(s.libraries),
   };
 }
 export { fold };
@@ -562,7 +564,7 @@ export class Vault {
   }
   private pluginFile(id: string) { if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id)) throw new VaultError(400, 'Invalid plugin'); return `${PLUGINS}/${id}.json`; }
   async shelf(): Promise<Shelf> {
-    const none: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [], searches: [], kinds: {}, projects: [], plan: [] };
+    const none: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [], searches: [], kinds: {}, projects: [], plan: [], libraries: [] };
     try { return tidyShelf({ ...none, ...JSON.parse((await this.text(SHELF)) ?? '{}') }); } catch (e) { if (e instanceof VaultError) throw e; return none; }
   }
   private async writeShelf(s: Shelf) { await (await this.store()).write(SHELF, Buffer.from(JSON.stringify(s, null, 1))); }

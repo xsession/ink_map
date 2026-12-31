@@ -86,7 +86,7 @@ let mode: Mode = (localStorage.getItem('inkmap.mode' + OWN) as Mode) || (PANE ? 
 let reading = localStorage.getItem('inkmap.reading' + OWN) !== '0';
 let screen: 'note' | 'map' | 'tasks' | 'journal' | 'marked' | 'blog' | 'book' | 'katalog' | 'burn' | 'projects' | 'chat' = 'note';
 let hasOffice = false;
-let shelf: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [], searches: [], kinds: {}, projects: [], plan: [] };
+let shelf: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [], searches: [], kinds: {}, projects: [], plan: [], libraries: [] };
 const marks = (): [string, string][] => [...MARKS, ...shelf.marks];
 async function setShelf(o: Partial<Shelf>) { shelf = await api.setShelf(o); drawSide(); }
 let hasModel = false;
@@ -663,6 +663,7 @@ const board = new BoardView({
   changed: b => { if (cur) { cur.board = b; cur.inkDirty = true; touch(); readSoon(); if (mode === 'both' && reading && cur.md.includes('![[#^')) { clearTimeout(frameTimer); frameTimer = window.setTimeout(drawPage, 700); } } },
   open: t => openTarget(t), openPage: () => { setMode('both'); }, pick: t => pick(t).catch(e => { fail(e); return null; }),
   caption: v => ask({ title: 'Caption for search', value: v, placeholder: 'What does this say?' }),
+  libraries: () => shelf.libraries, saveLibraries: async l => { await setShelf({ libraries: l }); }, saveAs: (file, name) => download(file, name),
   layerName: v => ask({ title: v ? 'Name of the layer' : 'New layer', value: v, placeholder: 'For example: Notes, Wiring, Sketch', ok: v ? 'Rename' : 'Create' }),
   extract: async items => {
     const name = await ask({ title: 'Move to a new note', placeholder: 'Note name', ok: 'Move' });

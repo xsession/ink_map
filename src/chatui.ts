@@ -78,7 +78,7 @@ export class ChatView {
     try {
       if (direct) {
         const others = this.k.people().filter(p => p.toLowerCase() !== me.toLowerCase());
-        const who = (await ask({ title: 'A conversation with whom?', placeholder: 'A name; several with commas between', ok: 'Begin', choices: q => others.filter(p => p.toLowerCase().includes(q.toLowerCase())).slice(0, 10).map(p => ({ label: p, value: p })) }))?.split(',').map(x => x.trim()).filter(Boolean);
+        const who = (await ask({ title: 'A conversation with whom?', placeholder: 'A name; several with commas between', ok: 'Begin', choices: q => [...others.filter(p => p.toLowerCase().includes(q.toLowerCase())).slice(0, 10).map(p => ({ label: p, value: p })), ...(q && !others.some(p => p.toLowerCase() === q.toLowerCase()) ? [{ label: `With ${q}`, value: q }] : [])] }))?.split(',').map(x => x.trim()).filter(Boolean);
         if (!who?.length) return;
         this.at = (await call<Channel>('POST', '/api/chat/channel', { members: [me, ...who] })).id;
       } else {

@@ -471,6 +471,22 @@ The canvas draws diagrams the way draw.io does, beside the ink.
   it; a layer lies above the ones made before it. Each layer can be hidden, locked, renamed, moved up or down, or
   removed, and what is chosen can be moved into it. What lies in a hidden layer is not exported either.
 
+- **Components:** the components button in the toolbar opens a list of ready pieces beside the canvas. Three sets
+  come with InkMap: *Flowchart*, *Classes and states* and *Systems*. Click a piece to put it in the middle of what
+  you see, or drag it to where it belongs. The field on top finds pieces by their name or by what is written in them.
+- **Your own components:** choose anything on the canvas (shapes with their text, arrows between them, text cards,
+  ink) and take *Arrange → Keep as a component…*. It asks for a name and for the library it goes into, one of yours
+  or a new one. A right click on a piece of yours renames or removes it; the three dots beside a library rename it,
+  save it as a file or remove it. *New library…* makes an empty one.
+- **Options:** *Put in as one group* decides whether a component of several pieces comes in as a group, which is
+  chosen and moved as a whole, or as loose pieces. Each set can be folded away. Both are remembered on this device.
+- **Library files:** a library is saved in the format of draw.io's libraries, so draw.io opens it; *Open a file…*
+  reads such a file, from draw.io or from InkMap, as a new library of yours. A file InkMap wrote brings ink and
+  cards back as they were; from a draw.io library, each entry comes in as the shapes InkMap has.
+
+Your libraries are kept with the notes folder, so they are there on every device that opens it. Pictures, PDF pages
+and parts of the page are not kept in a component.
+
 Things to know: a turned shape goes into a PDF as a picture of itself. Locking or hiding a layer uses the same mark
 as *Fix in place*, so unlocking a layer also frees what was fixed in it one by one. Showing and hiding layers is not
 taken back by Undo. Cards and pictures are not turned. draw.io files carry turning and the points of arrows both

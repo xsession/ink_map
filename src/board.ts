@@ -1,4 +1,4 @@
-import { h, icon, iconBtn, menu, toast } from './dom.ts';
+import { ask, h, icon, iconBtn, menu, toast } from './dom.ts';
 import { bounds, compact, contains, edgeCurve, edgeHeads, eraseStroke, hit, inkAlpha, isBox, lassoed, nearCurve, outline, pathData, recognize, scale, scratched, sideNear, sidePoint, SIDES, translate, union } from './ink.ts';
 import { baseName } from './links.ts';
 import { lex } from './markdown.ts';
@@ -10,6 +10,8 @@ import { answer } from './calc.ts';
 import { align, distribute, snap, type Align } from './arrange.ts';
 import { fromDrawio, unpackDrawio } from './drawio.ts';
 import { flow } from './layout.ts';
+import { unpackEntry } from './drawio.ts';
+import { builtIn, component, fromFile, matches, place, thumb, toFile, type Component, type Library } from './library.ts';
 import { CLOSED, isClosed, SHAPE_NAMES, shapeIcon, textBox } from './shapes.ts';
 import { momentOf } from './sound.ts';
 import { emptyBoard, uid, type Board, type Box, type BoxItem, type Card, type Doc, type Edge, type Layer, type EdgeKind, type Item, type Nib, type Paper, type Recording, type PdfPage, type Place, type Shape, type ShapeKind, type Side, type Stroke } from './types.ts';
@@ -24,6 +26,8 @@ export interface Hooks {
   /** Ask for a note to link to; null if cancelled. */
   pick(title: string): Promise<string | null>;
   caption(current: string): Promise<string | null>;
+  /** The user's own libraries of components, and a way to keep them and to save a file. */
+  libraries(): Library[]; saveLibraries(l: Library[]): Promise<void>; saveAs(file: Blob, name: string): void;
   /** Ask for the name of a layer; null if cancelled. */
   layerName(current: string): Promise<string | null>;
   extract(items: Item[]): Promise<string | null>;
@@ -54,7 +58,7 @@ type EdgeStyle = { kind?: EdgeKind; heads?: 'both' | 'none'; dash?: true; head?:
 const EDGE_LOOKS: ['open' | 'block' | 'diamond' | 'dot', string][] = [['open', 'Open heads'], ['block', 'Filled heads'], ['diamond', 'Diamonds'], ['dot', 'Dots']];
 const EDGE_KINDS: [EdgeKind, string][] = [['curve', 'Curved'], ['straight', 'Straight'], ['elbow', 'Right angles']];
 const EDGE_HEADS: ['end' | 'both' | 'none', string][] = [['end', 'Arrow at the end'], ['both', 'Arrows at both ends'], ['none', 'No arrow heads']];
-interface Prefs { edge?: EdgeStyle; /** Things snap to each other and to the grid while they are moved, unless this is false. */ snap?: boolean; tool: Tool; pen: { c: string; w: number; nib?: Nib }; marker: { c: string; w: number }; shape: { c: string; w: number; kind: ShapeKind; fill: boolean }; whole: boolean; rub: number; scratch: boolean; finger: boolean; saved: Preset[] }
+interface Prefs { /** The list of components: whether it is shown, which sets are folded, and whether a component comes in as one group. */ lib?: { open?: boolean; folded?: string[]; loose?: boolean }; edge?: EdgeStyle; /** Things snap to each other and to the grid while they are moved, unless this is false. */ snap?: boolean; tool: Tool; pen: { c: string; w: number; nib?: Nib }; marker: { c: string; w: number }; shape: { c: string; w: number; kind: ShapeKind; fill: boolean }; whole: boolean; rub: number; scratch: boolean; finger: boolean; saved: Preset[] }
 interface Preset { tool: 'pen' | 'marker'; c: string; w: number; nib?: Nib }
 
 const TOOLS: [Tool & ActionId, string][] = [['select', 'Select'], ['pen', 'Pen'], ['marker', 'Highlighter'], ['eraser', 'Eraser'], ['shape', 'Shape'], ['card', 'Text card'], ['connect', 'Connect with an arrow']];
@@ -109,6 +113,8 @@ export class BoardView {
   constructor(hooks: Hooks) {
     this.hooks = hooks;
     this.el.append(this.back, this.world, this.front, this.live, this.over, this.bar, this.zoomBar, this.selBar, this.hint);
+    // The list of components is a panel of its own: what is typed or scrolled in it stays in it.
+    this.el.append(this.libEl); for (const ev of ['keydown', 'keyup', 'wheel', 'pointerdown', 'dblclick'] as const) this.libEl.addEventListener(ev, e => e.stopPropagation());
     new ResizeObserver(() => this.resize()).observe(this.el);
     const on = <K extends keyof HTMLElementEventMap>(k: K, f: (e: HTMLElementEventMap[K]) => void) => this.live.addEventListener(k, f, { passive: false });
     on('pointerdown', e => this.down(e)); on('pointermove', e => this.moved(e));
@@ -118,7 +124,8 @@ export class BoardView {
     this.el.addEventListener('dragover', e => e.preventDefault());
     this.el.addEventListener('drop', e => {
       e.preventDefault();
-      const [x, y] = this.at(e), note = e.dataTransfer?.getData('application/x-inkmap');
+      const [x, y] = this.at(e), note = e.dataTransfer?.getData('application/x-inkmap'), part = e.dataTransfer?.getData('application/x-inkmap-part');
+      if (part) { const c = this.partOf(part); if (c) this.putPart(c, x, y); return; }
       if (note) this.add({ id: uid(), t: 'note', x, y, w: 240, h: 170, note });
       else void this.addFiles([...(e.dataTransfer?.files ?? [])], x, y);
     });
@@ -195,6 +202,60 @@ export class BoardView {
     this.sync(); this.emit(); this.drawBar(); this.redraw();
   }
   private add(...items: Item[]) { this.commit([...this.items, ...items]); }
+  // ---- components ---------------------------------------------------------------------------
+  private libEl = h('aside', { cls: 'lib-panel', 'aria-label': 'Components', hidden: true });
+  private libFind = '';
+  private allLibs(): { lib: Library; own: boolean }[] { return [...this.hooks.libraries().map(lib => ({ lib, own: true })), ...builtIn().map(lib => ({ lib, own: false }))]; }
+  /** A component by the name it is dragged under: the id of its library, a line break, and its place in it. */
+  private partOf(ref: string): Component | undefined { const [lib, at] = ref.split('\n'); return this.allLibs().find(l => l.lib.id === lib)?.lib.parts[Number(at)]; }
+  private putPart(c: Component, x: number, y: number) { this.setTool('select'); this.insert(place(c, x, y, !this.prefs.lib?.loose)); }
+  private setLib(p: NonNullable<Prefs['lib']>) { this.prefs.lib = { ...this.prefs.lib, ...p }; localStorage.setItem('inkmap.tools', JSON.stringify(this.prefs)); this.drawLib(); }
+  private async saveLibs(next: Library[]) { try { await this.hooks.saveLibraries(next); } catch (e) { toast(`The library could not be saved: ${e instanceof Error ? e.message : String(e)}`); } this.drawLib(); }
+  /** Keep what is chosen as a component of the user's own. */
+  private async keepPart() {
+    const c0 = component('x', this.withEdges()); if (!c0) { toast('Choose shapes, cards or ink to keep as a component. Pictures and pages are not kept.'); return; }
+    const name = (await ask({ title: 'Name of the component', placeholder: 'For example: Approval step', ok: 'Next' }))?.trim(); if (!name) return;
+    const libs = this.hooks.libraries();
+    const into = (await ask({ title: 'Into which library?', value: libs[0]?.name ?? 'My components', placeholder: 'A library of yours, or a new name', ok: 'Keep', choices: q => [...libs.filter(l => l.name.toLowerCase().includes(q.toLowerCase())).map(l => ({ label: l.name, hint: `${l.parts.length} in it`, value: l.name })), ...(q && !libs.some(l => l.name.toLowerCase() === q.toLowerCase()) ? [{ label: `New library “${q}”`, value: q }] : [])] }))?.trim(); if (!into) return;
+    const c = { ...c0, name: name.slice(0, 60) }, had = libs.find(l => l.name.toLowerCase() === into.toLowerCase());
+    await this.saveLibs(had ? libs.map(l => (l === had ? { ...l, parts: [...l.parts, c] } : l)) : [...libs, { id: uid(), name: into.slice(0, 60), parts: [c] }]);
+    this.setLib({ open: true }); toast(`“${c.name}” is in “${had?.name ?? into}”. It is put on any canvas from the list of components.`);
+  }
+  private drawLib() {
+    const p = this.prefs.lib ?? {}; this.libEl.hidden = !p.open; if (!p.open) return;
+    const own = this.hooks.libraries(), folded = new Set(p.folded ?? []), ink = getComputedStyle(this.el).getPropertyValue('--text').trim() || '#888';
+    const find = h('input', { type: 'search', placeholder: 'Find a component', 'aria-label': 'Find a component', value: this.libFind, oninput: () => { this.libFind = find.value; this.drawLib(); const f = this.libEl.querySelector('input[type=search]') as HTMLInputElement | null; f?.focus(); f?.setSelectionRange(f.value.length, f.value.length); } });
+    const sets = this.allLibs().map(({ lib, own: mine }) => {
+      const shown = lib.parts.map((c, k) => ({ c, k })).filter(x => matches(x.c, this.libFind)), shut = folded.has(lib.id) && !this.libFind.trim();
+      if (this.libFind.trim() && !shown.length) return null;
+      const more = mine ? h('button', { type: 'button', cls: 'ib', title: 'Rename, save as a file or remove this library', 'aria-label': `More for ${lib.name}`, onclick: (e: MouseEvent) => menu(e.currentTarget as HTMLElement, [
+        { label: 'Rename…', run: async () => { const n = (await ask({ title: 'Name of the library', value: lib.name, ok: 'Rename' }))?.trim(); if (n) void this.saveLibs(own.map(l => (l.id === lib.id ? { ...l, name: n.slice(0, 60) } : l))); } },
+        { label: 'Save as a file, also for draw.io', run: () => this.hooks.saveAs(new Blob([toFile(lib, c => inkColor(c, false))], { type: 'application/xml' }), `${lib.name}.xml`) },
+        { label: 'Remove the library', icon: 'trash', run: () => void this.saveLibs(own.filter(l => l.id !== lib.id)) }]) }, icon('more')) : null;
+      const head = h('div', { cls: 'lib-head' }, h('button', { type: 'button', 'aria-expanded': String(!shut), onclick: () => this.setLib({ folded: shut ? [...folded].filter(x => x !== lib.id) : [...folded, lib.id] }) }, icon(shut ? 'next' : 'more'), lib.name, h('small', {}, String(lib.parts.length))), more);
+      const grid = shut ? null : h('div', { cls: 'lib-grid' }, ...shown.map(({ c, k }) => {
+        const img = h('img', { alt: '', draggable: 'false', src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(thumb(c).replaceAll('currentColor', ink)) });
+        const b = h('button', { type: 'button', cls: 'lib-item', title: `${c.name}: click to put it in the middle, or drag it onto the canvas`, draggable: 'true',
+          ondragstart: (e: DragEvent) => { e.dataTransfer?.setData('application/x-inkmap-part', `${lib.id}\n${k}`); e.dataTransfer!.effectAllowed = 'copy'; },
+          onclick: () => this.putPart(c, this.view.x + this.el.clientWidth / 2 / this.view.z, this.view.y + this.el.clientHeight / 2 / this.view.z),
+          oncontextmenu: (e: Event) => { if (!mine) return; e.preventDefault(); menu(b, [
+            { label: 'Rename…', run: async () => { const n = (await ask({ title: 'Name of the component', value: c.name, ok: 'Rename' }))?.trim(); if (n) void this.saveLibs(own.map(l => (l.id === lib.id ? { ...l, parts: l.parts.map(x => (x.id === c.id ? { ...x, name: n.slice(0, 60) } : x)) } : l))); } },
+            { label: 'Remove from the library', icon: 'trash', run: () => void this.saveLibs(own.map(l => (l.id === lib.id ? { ...l, parts: l.parts.filter(x => x.id !== c.id) } : l))) }]); } }, img, h('span', {}, c.name));
+        return b;
+      }), mine && !lib.parts.length ? h('p', { cls: 'muted' }, 'Nothing in it yet. Choose something on the canvas, then “Arrange”, “Keep as a component…”.') : null);
+      return h('section', {}, head, grid);
+    });
+    const file = h('input', { type: 'file', accept: '.xml,.drawio,application/xml,text/xml', hidden: true, onchange: async () => {
+      const f = file.files?.[0]; if (!f) return;
+      try { const got = await fromFile(await f.text(), unpackEntry); if (!got.parts.length) { toast('This library holds nothing InkMap can put on the canvas.'); return; } await this.saveLibs([...this.hooks.libraries(), { id: uid(), name: (got.name === 'Library' ? f.name.replace(/\.[^.]+$/, '') : got.name).slice(0, 60), parts: got.parts.slice(0, 200) }]); toast(`${got.parts.length} components came in.`); }
+      catch (e) { toast(e instanceof Error ? e.message : String(e)); }
+    } });
+    this.libEl.replaceChildren(h('header', {}, h('b', {}, 'Components'), h('button', { type: 'button', cls: 'ib', title: 'Close the list', 'aria-label': 'Close the list of components', onclick: () => { this.setLib({ open: false }); this.drawBar(); } }, icon('close'))), find,
+      h('label', { cls: 'lib-opt', title: 'A component of several pieces comes in as one group, which is chosen and moved as a whole. “Arrange”, “Ungroup” takes it apart.' }, h('input', { type: 'checkbox', checked: !p.loose, onchange: (e: Event) => this.setLib({ loose: !(e.target as HTMLInputElement).checked }) }), 'Put in as one group'),
+      h('div', { cls: 'lib-sets' }, ...sets.filter((x): x is HTMLElement => !!x)),
+      h('footer', {}, h('button', { type: 'button', cls: 'txt', onclick: async () => { const n = (await ask({ title: 'New library', placeholder: 'For example: Our symbols', ok: 'Create' }))?.trim(); if (n) void this.saveLibs([...this.hooks.libraries(), { id: uid(), name: n.slice(0, 60), parts: [] }]); } }, icon('plus'), 'New library…'),
+        h('button', { type: 'button', cls: 'txt', title: 'A library file of draw.io or of InkMap', onclick: () => file.click() }, icon('import'), 'Open a file…'), file));
+  }
   /** The layer new things go into; '' for the lowest, which has no name. */
   private layer = '';
   private setLayers(layers: Layer[], items = this.items) { this.board = { ...this.board, layers: layers.length ? layers : undefined }; this.commit(items); }
@@ -935,6 +996,7 @@ export class BoardView {
       ...(s.some(i => i.t === 'shape' && isClosed(i.kind)) ? [{ label: 'Turn a quarter to the right', run: () => this.commit(this.items.map(i => (ids.has(i.id) && i.t === 'shape' && isClosed(i.kind) ? { ...i, rot: ((((i.rot ?? 0) + 90 + 540) % 360) - 180) || undefined } : i))) },
         ...(s.some(i => i.t === 'shape' && i.rot) ? [{ label: 'Stand upright again', run: () => this.commit(this.items.map(i => (ids.has(i.id) && i.t === 'shape' ? { ...i, rot: undefined } : i))) }] : [])] : []),
       { label: s.length > 1 ? 'Lay these out as a flow, downwards' : 'Lay out all that arrows join, downwards', run: () => this.layOut(false) }, { label: s.length > 1 ? 'Lay these out as a flow, to the right' : 'Lay out all that arrows join, to the right', run: () => this.layOut(true) },
+      { label: 'Keep as a component…', run: () => void this.keepPart() },
       { label: 'Snap to other things and to the grid while moving', on: this.prefs.snap !== false, run: () => { this.prefs.snap = this.prefs.snap === false; this.savePrefs(); } }]);
   }
   /** Lay a diagram out by itself: what is chosen if that is more than one thing, else everything an arrow joins. */
@@ -1248,6 +1310,7 @@ export class BoardView {
     ]);
   }
   private drawBar() {
+    this.drawLib();
     const p = this.prefs, t = p.tool, picked = this.selected().filter(i => 'c' in i);
     const style = t === 'pen' || t === 'marker' || t === 'shape' ? p[t] : null;
     const color = style?.c ?? (picked[0] as { c?: string } | undefined)?.c;
@@ -1288,6 +1351,7 @@ export class BoardView {
       h('button', { type: 'button', cls: 'txt', title: 'Scribble over something with the pen to delete it', 'aria-pressed': String(p.scratch), onclick: () => { p.scratch = !p.scratch; this.savePrefs(); } }, 'Scratch out'));
     parts.push(sep(),
       iconBtn('undo', 'Undo (Ctrl+Z)', () => this.undo(), { disabled: !this.undos.length }), iconBtn('redo', 'Redo (Ctrl+Shift+Z)', () => this.undo(false), { disabled: !this.redos.length }),
+      iconBtn('catalog', 'Components: ready pieces for diagrams, and your own', () => this.setLib({ open: !this.prefs.lib?.open }), { 'aria-pressed': String(!!this.prefs.lib?.open) }),
       iconBtn('copy', 'Layers', e => this.layersMenu(e.currentTarget as HTMLElement), { 'aria-pressed': String(!!this.board?.layers?.length) }),
       iconBtn('place', 'Remembered spots', e => this.placesMenu(e.currentTarget as HTMLElement)),
       iconBtn('paper', 'Paper', e => menu(e.currentTarget as HTMLElement, [...PAPERS.map(([k, label]) => ({ label, on: this.board?.paper === k, run: () => { this.board = { ...this.board, paper: k }; localStorage.setItem('inkmap.paper', k); this.emit(); this.redraw(); } })),
