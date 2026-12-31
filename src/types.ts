@@ -2,6 +2,8 @@ export type Paper = 'dots' | 'grid' | 'lines' | 'plain';
 
 interface Base {
   id: string;
+  /** Items with the same value here are one group: they are chosen and moved together. */
+  grp?: string;
   /** Note this item points to; items sharing `lg` form one ink link. */
   link?: string;
   lg?: string;
@@ -19,9 +21,11 @@ interface Base {
 /** `p` is flat: x, y, pressure, x, y, pressure... in world units. */
 export type Nib = 'ball' | 'brush' | 'pencil';
 export interface Stroke extends Base { t: 'stroke'; tool: 'pen' | 'marker'; nib?: Nib; c: string; w: number; p: number[]; sim?: boolean }
-export type ShapeKind = 'rect' | 'ellipse' | 'line' | 'arrow';
+export type ShapeKind = 'rect' | 'round' | 'ellipse' | 'diamond' | 'pill' | 'para' | 'hex' | 'tri' | 'cyl' | 'doc' | 'note' | 'cloud' | 'line' | 'arrow';
 /** For line and arrow, w/h are the signed vector to the end point. */
 export interface Shape extends Base { t: 'shape'; kind: ShapeKind; x: number; y: number; w: number; h: number; c: string; sw: number; fill?: boolean;
+  /** A colour of its own for the inside, the text written in its middle, and a dashed outline. */
+  fc?: string; text?: string; dash?: true;
   /** A frame: what lies inside it can be shown in the page. Its `label` is its name. */
   frame?: true }
 /** Card and doc heights are measured from their content. */
@@ -42,7 +46,9 @@ export type EdgeKind = 'curve' | 'straight' | 'elbow';
  * `sa` and `sb` fix the side it leaves from and arrives at; without them the sides follow where the items lie.
  * Its `label` stands at its middle.
  */
-export interface Edge extends Base { t: 'edge'; from: string; to: string; c: string; kind?: EdgeKind; heads?: 'both' | 'none'; dash?: true; sa?: Side; sb?: Side }
+export interface Edge extends Base { t: 'edge'; from: string; to: string; c: string; kind?: EdgeKind; heads?: 'both' | 'none'; dash?: true; sa?: Side; sb?: Side;
+  /** The look of its heads: an open angle without this, else a filled triangle, a diamond or a dot. */
+  head?: 'block' | 'diamond' | 'dot' }
 
 export type BoxItem = Card | Doc | Picture | Portal | PdfPage | Attachment;
 export type Item = Stroke | Shape | BoxItem | Edge;

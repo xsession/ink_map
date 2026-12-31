@@ -1,4 +1,5 @@
 import { getStroke } from 'perfect-freehand';
+import { closedPath, closedPoints, isClosed } from './shapes.ts';
 import { uid, type Box, type BoxItem, type EdgeKind, type Item, type Shape, type Side, type Stroke } from './types.ts';
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
@@ -31,10 +32,7 @@ export function pathData(o: number[][]): string {
 export function shapePath(s: Shape): string {
   const { x, y, w, h } = s;
   if (s.kind === 'rect') return `M${x} ${y}h${w}v${h}h${-w}Z`;
-  if (s.kind === 'ellipse') {
-    const a = Math.abs(w / 2), b = Math.abs(h / 2), cy = y + h / 2, x0 = Math.min(x, x + w);
-    return `M${x0} ${cy}a${a} ${b} 0 1 0 ${2 * a} 0a${a} ${b} 0 1 0 ${-2 * a} 0Z`;
-  }
+  if (isClosed(s.kind)) return closedPath(s);
   return `M${x} ${y}L${x + w} ${y + h}` + (s.kind === 'arrow' ? arrowHead(x + w, y + h, Math.atan2(h, w), 8 + s.sw * 3) : '');
 }
 export function arrowHead(x: number, y: number, a: number, size: number): string {
@@ -93,16 +91,14 @@ function segDist(px: number, py: number, ax: number, ay: number, bx: number, by:
 function shapePoints(s: Shape): number[] {
   const { x, y, w, h } = s;
   if (s.kind === 'line' || s.kind === 'arrow') return [x, y, x + w / 2, y + h / 2, x + w, y + h];
-  if (s.kind === 'rect') return [x, y, x + w, y, x + w, y + h, x, y + h, x, y];
-  const out: number[] = [];
-  for (let k = 0; k <= 32; k++) { const a = (k / 32) * Math.PI * 2; out.push(x + w / 2 + (w / 2) * Math.cos(a), y + h / 2 + (h / 2) * Math.sin(a)); }
-  return out;
+  return closedPoints(s);
 }
 
 export function hit(i: Item, x: number, y: number, r: number): boolean {
   if (i.t === 'edge' || !contains(bounds(i), x, y, r)) return false;
   if (isBox(i)) return true;
-  if (i.t === 'shape' && i.fill && i.kind !== 'line' && i.kind !== 'arrow' && inPolygon(shapePoints(i), x, y)) return true;
+  // A shape that is filled or written in is taken hold of anywhere inside it; an empty one only at its outline, so that what lies in it can be reached.
+  if (i.t === 'shape' && (i.fill || i.fc || i.text) && i.kind !== 'line' && i.kind !== 'arrow' && inPolygon(shapePoints(i), x, y)) return true;
   const p = i.t === 'stroke' ? i.p : shapePoints(i), step = i.t === 'stroke' ? 3 : 2, reach = r + (i.t === 'stroke' ? i.w : i.sw) / 2;
   if (p.length === step) return Math.hypot(p[0] - x, p[1] - y) <= reach;
   for (let k = 0; k + step < p.length; k += step) if (segDist(x, y, p[k], p[k + 1], p[k + step], p[k + step + 1]) <= reach) return true;
@@ -290,8 +286,15 @@ export function edgeCurve(a: Box, b: Box, o: { kind?: EdgeKind; sa?: Side; sb?: 
   return { d, start: [p[0], p[1]], startAngle, end: [q[0], q[1]], angle, pts, mid };
 }
 /** The arrow heads of a line, as one path: at its end, at both ends, or none. */
-export function edgeHeads(l: EdgeLine, heads?: 'both' | 'none', size = 11): string {
-  return heads === 'none' ? '' : arrowHead(l.end[0], l.end[1], l.angle, size) + (heads === 'both' ? arrowHead(l.start[0], l.start[1], l.startAngle, size) : '');
+export function edgeHeads(l: EdgeLine, heads?: 'both' | 'none', size = 11, look?: 'block' | 'diamond' | 'dot'): string {
+  const one = (x: number, y: number, a: number) => {
+    if (!look) return arrowHead(x, y, a, size);
+    const at = (back: number, side: number) => `${r1(x - back * Math.cos(a) + side * Math.sin(a))} ${r1(y - back * Math.sin(a) - side * Math.cos(a))}`;
+    if (look === 'block') return `M${at(0, 0)}L${at(size, size * 0.45)}L${at(size, -size * 0.45)}Z`;
+    if (look === 'diamond') return `M${at(0, 0)}L${at(size * 0.7, size * 0.4)}L${at(size * 1.4, 0)}L${at(size * 0.7, -size * 0.4)}Z`;
+    const r = size * 0.4; return `M${at(0, 0)}A${r1(r)} ${r1(r)} 0 1 0 ${at(2 * r, 0)}A${r1(r)} ${r1(r)} 0 1 0 ${at(0, 0)}Z`;
+  };
+  return heads === 'none' ? '' : one(l.end[0], l.end[1], l.angle) + (heads === 'both' ? one(l.start[0], l.start[1], l.startAngle) : '');
 }
 export function nearCurve(pts: number[], x: number, y: number, r: number): boolean {
   for (let k = 0; k + 3 < pts.length; k += 2) if (segDist(x, y, pts[k], pts[k + 1], pts[k + 2], pts[k + 3]) <= r) return true;

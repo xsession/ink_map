@@ -1,8 +1,9 @@
 import { partText } from './parts.ts';
 import { usedFont } from './fonts.ts';
 import { pageText } from './links.ts';
+import { isClosed, textBox, wrap } from './shapes.ts';
 import { bounds, contains, edgeCurve, edgeHeads, inkAlpha, isBox, outline, overlaps, pathData, shapePath, union } from './ink.ts';
-import type { Board, Box, Item } from './types.ts';
+import type { Board, Box, Item, Shape } from './types.ts';
 
 /** Inks are stored by name so drawings stay readable when the theme changes. */
 export const INKS: Record<string, [light: string, dark: string]> = {
@@ -27,6 +28,14 @@ function pathOf(i: Item): Path2D | null {
   return p;
 }
 
+/** How strongly a colour of its own fills a shape, so that what is written in it stays readable in light and dark. */
+export const FILL = 0.3, SHAPE_FONT = '500 14px sans-serif', SHAPE_LINE = 18;
+/** The lines of the text of a shape, each with the point its middle stands at. */
+export function shapeLines(s: Shape, width: (t: string) => number): { text: string; x: number; y: number }[] {
+  if (!s.text) return [];
+  const b = textBox(s), lines = wrap(s.text, b.w, width), top = b.y + b.h / 2 - ((lines.length - 1) * SHAPE_LINE) / 2;
+  return lines.map((text, k) => ({ text, x: b.x + b.w / 2, y: top + k * SHAPE_LINE }));
+}
 export function edgesOf(items: Item[]) {
   const boxes = new Map(items.filter(i => i.t !== 'edge').map(i => [i.id, i]));
   return items.flatMap(e => {
@@ -34,7 +43,7 @@ export function edgesOf(items: Item[]) {
     const a = boxes.get(e.from), b = boxes.get(e.to);
     if (!a || !b) return [];
     const round = (i: Item) => i.t === 'shape' && i.kind === 'ellipse', l = edgeCurve(bounds(a), bounds(b), { kind: e.kind, sa: e.sa, sb: e.sb, ra: round(a), rb: round(b) });
-    return [{ e, ...l, heads: edgeHeads(l, e.heads) }];
+    return [{ e, ...l, heads: edgeHeads(l, e.heads, 11, e.head) }];
   });
 }
 export function linkGroups(items: Item[]): { link: string; box: Box }[] {
@@ -66,7 +75,10 @@ export function drawInk(ctx: CanvasRenderingContext2D, items: Item[], view?: Box
     if (!ctx.globalAlpha) continue;
     const color = inkColor(i.c, at(bounds(i)));
     if (i.t === 'stroke') { ctx.fillStyle = color; ctx.fill(p); }
-    else { ctx.strokeStyle = color; ctx.lineWidth = i.sw; if (i.fill) { const a = ctx.globalAlpha; ctx.fillStyle = ctx.strokeStyle; ctx.globalAlpha = a * 0.18; ctx.fill(p); ctx.globalAlpha = a; } ctx.stroke(p); if (i.frame && i.label) { const b = bounds(i); ctx.fillStyle = color; ctx.font = '600 13px sans-serif'; ctx.fillText(i.label, b.x + 2, b.y - 7); } }
+    else { ctx.strokeStyle = color; ctx.lineWidth = i.sw;
+      if (i.fc || i.fill) { const a = ctx.globalAlpha; ctx.fillStyle = i.fc ? inkColor(i.fc, at(bounds(i))) : color; ctx.globalAlpha = a * (i.fc ? FILL : 0.18); ctx.fill(p); ctx.globalAlpha = a; }
+      if (i.dash) ctx.setLineDash([8, 6]); ctx.stroke(p); ctx.setLineDash([]);
+      if (i.text && isClosed(i.kind)) { ctx.fillStyle = color; ctx.font = SHAPE_FONT; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; for (const l of shapeLines(i, t => ctx.measureText(t).width)) ctx.fillText(l.text, l.x, l.y); ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic'; } if (i.frame && i.label) { const b = bounds(i); ctx.fillStyle = color; ctx.font = '600 13px sans-serif'; ctx.fillText(i.label, b.x + 2, b.y - 7); } }
   }
   ctx.globalAlpha = 1;
   ctx.lineWidth = 2;
@@ -74,7 +86,7 @@ export function drawInk(ctx: CanvasRenderingContext2D, items: Item[], view?: Box
     ctx.strokeStyle = inkColor(e.c, dark);
     if (e.dash) ctx.setLineDash([7, 6]);
     ctx.stroke(new Path2D(d)); ctx.setLineDash([]);
-    if (heads) ctx.stroke(new Path2D(heads));
+    if (heads) { const hp = new Path2D(heads); if (e.head) { ctx.fillStyle = ctx.strokeStyle; ctx.fill(hp); } ctx.stroke(hp); }
     if (e.label) {
       // The label stands on the line, on a patch of the paper's colour so the line does not cross it.
       ctx.font = '500 13px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';

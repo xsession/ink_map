@@ -7,6 +7,9 @@ import type { ActionId, Keys } from './keys.ts';
 import type { Imported } from './pdf.ts';
 import { contentBox, drawInk, edgesOf, INKS, inkColor, isDark, linkGroups, themeAt } from './render.ts';
 import { answer } from './calc.ts';
+import { align, distribute, snap, type Align } from './arrange.ts';
+import { fromDrawio, unpackDrawio } from './drawio.ts';
+import { CLOSED, isClosed, SHAPE_NAMES, shapeIcon, textBox } from './shapes.ts';
 import { momentOf } from './sound.ts';
 import { emptyBoard, uid, type Board, type Box, type BoxItem, type Card, type Doc, type Edge, type EdgeKind, type Item, type Nib, type Paper, type Recording, type PdfPage, type Place, type Shape, type ShapeKind, type Side, type Stroke } from './types.ts';
 
@@ -44,15 +47,17 @@ export interface Hooks {
 }
 interface Action { move(e: PointerEvent, x: number, y: number): void; up(): void; cancel(): void }
 /** How a new arrow looks: the way the last one was set. */
-type EdgeStyle = { kind?: EdgeKind; heads?: 'both' | 'none'; dash?: true };
+type EdgeStyle = { kind?: EdgeKind; heads?: 'both' | 'none'; dash?: true; head?: 'block' | 'diamond' | 'dot' };
+const EDGE_LOOKS: ['open' | 'block' | 'diamond' | 'dot', string][] = [['open', 'Open heads'], ['block', 'Filled heads'], ['diamond', 'Diamonds'], ['dot', 'Dots']];
 const EDGE_KINDS: [EdgeKind, string][] = [['curve', 'Curved'], ['straight', 'Straight'], ['elbow', 'Right angles']];
 const EDGE_HEADS: ['end' | 'both' | 'none', string][] = [['end', 'Arrow at the end'], ['both', 'Arrows at both ends'], ['none', 'No arrow heads']];
-interface Prefs { edge?: EdgeStyle; tool: Tool; pen: { c: string; w: number; nib?: Nib }; marker: { c: string; w: number }; shape: { c: string; w: number; kind: ShapeKind; fill: boolean }; whole: boolean; rub: number; scratch: boolean; finger: boolean; saved: Preset[] }
+interface Prefs { edge?: EdgeStyle; /** Things snap to each other and to the grid while they are moved, unless this is false. */ snap?: boolean; tool: Tool; pen: { c: string; w: number; nib?: Nib }; marker: { c: string; w: number }; shape: { c: string; w: number; kind: ShapeKind; fill: boolean }; whole: boolean; rub: number; scratch: boolean; finger: boolean; saved: Preset[] }
 interface Preset { tool: 'pen' | 'marker'; c: string; w: number; nib?: Nib }
 
 const TOOLS: [Tool & ActionId, string][] = [['select', 'Select'], ['pen', 'Pen'], ['marker', 'Highlighter'], ['eraser', 'Eraser'], ['shape', 'Shape'], ['card', 'Text card'], ['connect', 'Connect with an arrow']];
 const WIDTHS = { pen: [2.5, 4, 7, 12], marker: [12, 20, 32], shape: [1.5, 2.5, 5] };
-const SHAPES: [ShapeKind, string][] = [['rect', 'Box'], ['ellipse', 'Ellipse'], ['line', 'Line'], ['arrow', 'Arrow']];
+const SHAPES: [ShapeKind, string][] = ([...CLOSED, 'line', 'arrow'] as ShapeKind[]).map(k => [k, SHAPE_NAMES[k]]);
+const FILLS = ['blue', 'green', 'yellow', 'orange', 'red', 'violet'];
 const NIBS: [Nib | undefined, string][] = [[undefined, 'Fountain pen'], ['ball', 'Ballpoint'], ['brush', 'Brush'], ['pencil', 'Pencil']];
 const TINTS: [string | undefined, string][] = [[undefined, 'No colour'], ['yellow', 'Yellow'], ['green', 'Green'], ['blue', 'Blue'], ['pink', 'Pink'], ['orange', 'Orange'], ['violet', 'Violet']];
 const PAPERS: [Paper, string][] = [['dots', 'Dots'], ['grid', 'Grid'], ['lines', 'Lines'], ['plain', 'Plain']];
@@ -365,7 +370,7 @@ export class BoardView {
   private upped(e: PointerEvent) {
     this.touches.delete(e.pointerId);
     if (!this.action || e.pointerId !== this.actionId) return;
-    const a = this.action; this.action = null; this.overlay = null; a.up(); this.redraw();
+    const a = this.action; this.action = null; this.overlay = null; a.up(); this.whole(); this.redraw();
   }
   private cancelled(e: PointerEvent) {
     this.touches.delete(e.pointerId);
@@ -389,6 +394,7 @@ export class BoardView {
     if (mod || e.altKey) return false;
     if (e.key === 'Delete' || e.key === 'Backspace') { this.remove(); return true; }
     if (e.key === 'Escape') { this.endCut?.(); this.sel.clear(); this.redraw(); return true; }
+    if (e.key === 'Enter' || e.key === 'F2') { const one = this.sel.size === 1 ? this.selected()[0] : undefined; if (one?.t === 'shape' && isClosed(one.kind)) { this.editShape(one.id); return true; } }
     const nudge = ({ arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] } as Record<string, number[]>)[k];
     if (nudge && this.sel.size) { const s = e.shiftKey ? 24 : 2; this.commit(this.items.map(i => (this.sel.has(i.id) ? translate(i, nudge[0] * s, nudge[1] * s) : i))); return true; }
     const slot = this.prefs.saved[Number(k) - 1];
@@ -468,7 +474,7 @@ export class BoardView {
     };
   }
   private shape(x: number, y: number): Action {
-    const { c, w: sw, kind, fill } = this.prefs.shape, s: Shape = { id: uid(), t: 'shape', kind, x, y, w: 0, h: 0, c, sw, ...(fill && (kind === 'rect' || kind === 'ellipse') && { fill }) };
+    const { c, w: sw, kind, fill } = this.prefs.shape, s: Shape = { id: uid(), t: 'shape', kind, x, y, w: 0, h: 0, c, sw, ...(fill && isClosed(kind) && { fill }) };
     this.overlay = () => drawInk(this.g, [{ ...s }], undefined, this.items);
     return {
       move: (e, px, py) => {
@@ -479,8 +485,34 @@ export class BoardView {
         }
         this.redraw();
       },
-      up: () => { if (Math.hypot(s.w, s.h) > 6 / this.view.z) this.add({ ...s }); }, cancel: () => { this.overlay = null; },
+      up: () => {
+        if (Math.hypot(s.w, s.h) > 6 / this.view.z) { this.add({ ...s }); return; }
+        // A click without dragging puts a shape of the usual size there, ready to be written in.
+        if (!isClosed(kind)) return;
+        const made = { ...s, x: x - 70, y: y - 35, w: 140, h: kind === 'ellipse' || kind === 'diamond' || kind === 'tri' || kind === 'cyl' ? 90 : 70 };
+        this.add(made); this.setTool('select'); this.sel = new Set([made.id]); this.redraw(); this.editShape(made.id);
+      }, cancel: () => { this.overlay = null; },
     };
+  }
+  /** Write in a shape: a field over its middle. Enter ends it, Shift+Enter begins a new line, Escape leaves the text as it was. */
+  private editShape(id: string) {
+    const i = this.items.find(x => x.id === id);
+    if (i?.t !== 'shape' || !isClosed(i.kind)) return;
+    this.commitEdit?.();
+    const b = textBox(i), { x, y, z } = this.view, key = this.key;
+    const ta = h('textarea', { cls: 'shape-edit', 'aria-label': 'Text of the shape', value: i.text ?? '', spellcheck: 'false' });
+    ta.style.cssText = `left:${(b.x - x) * z}px;top:${(b.y - y) * z}px;width:${b.w * z}px;height:${Math.max(28, b.h * z)}px;font-size:${14 * z}px;line-height:${18 * z}px`;
+    let done = false;
+    const end = (keep: boolean) => {
+      if (done) return; done = true; this.commitEdit = null; ta.remove();
+      const text = ta.value.replace(/\s+$/, '');
+      if (keep && key === this.key && text !== (i.text ?? '')) this.commit(this.items.map(n => (n.id === id && n.t === 'shape' ? { ...n, text: text || undefined } : n)));
+      this.el.focus({ preventScroll: true }); this.redraw();
+    };
+    ta.onkeydown = e => { e.stopPropagation(); if (e.key === 'Escape') end(false); else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); end(true); } };
+    ta.onblur = () => end(true); ta.onpointerdown = e => e.stopPropagation();
+    this.commitEdit = () => end(true);
+    this.el.append(ta); ta.focus(); ta.select();
   }
   /** Drag to push everything below a line down, or pull it up. */
   private room(y0: number): Action {
@@ -563,7 +595,7 @@ export class BoardView {
   }
   /** What an arrow can start from or end at: what lies under the pointer, where a box or an ellipse counts with its inside too. */
   private thing(x: number, y: number): Item | null {
-    return this.hitItem(x, y) ?? this.items.findLast(i => i.t === 'shape' && (i.kind === 'rect' || i.kind === 'ellipse') && !i.fixed && contains(bounds(i), x, y)) ?? null;
+    return this.hitItem(x, y) ?? this.items.findLast(i => i.t === 'shape' && isClosed(i.kind) && !i.fixed && contains(bounds(i), x, y)) ?? null;
   }
   /** What an arrow that is being drawn points at: an item other than `not`, and its side if the pointer is at the middle of one. */
   private aim(x: number, y: number, not: string[]): { target: Item | null; side?: Side } {
@@ -575,7 +607,7 @@ export class BoardView {
     const g = this.g, z = this.view.z;
     g.strokeStyle = inkColor(style.c); g.lineWidth = 2; if (style.dash) g.setLineDash([7, 6]);
     g.stroke(new Path2D(l.d)); g.setLineDash([]);
-    const heads = edgeHeads(l, style.heads); if (heads) g.stroke(new Path2D(heads));
+    const heads = edgeHeads(l, style.heads, 11, style.head); if (heads) { const hp = new Path2D(heads); if (style.head) { g.fillStyle = g.strokeStyle; g.fill(hp); } g.stroke(hp); }
     if (!target) return;
     const b = bounds(target);
     g.strokeStyle = g.fillStyle = inkColor('blue'); g.lineWidth = 2 / z; g.strokeRect(b.x - 4 / z, b.y - 4 / z, b.w + 8 / z, b.h + 8 / z);
@@ -639,6 +671,19 @@ export class BoardView {
     if (own) for (const end of ['to', 'from'] as const) { const [px, py] = end === 'to' ? own.end : own.start; if (Math.hypot(px - x, py - y) < r) return this.reattach(own.e, end, x, y); }
     if (box && Math.hypot(x - box.x - box.w, y - box.y - box.h) < r * 1.4) {
       const orig = this.selected(), only = orig.length === 1 && (orig[0].t === 'card' || orig[0].t === 'doc') ? orig[0] : null;
+      // One shape alone takes any width and height; with Shift it keeps its proportions.
+      const free = orig.length === 1 && orig[0].t === 'shape' && isClosed(orig[0].kind) ? orig[0] : null;
+      if (free) {
+        const x0 = Math.min(free.x, free.x + free.w), y0 = Math.min(free.y, free.y + free.h), ratio = Math.abs(free.h) / Math.max(1, Math.abs(free.w));
+        return {
+          move: (ev, px, py) => {
+            const g = this.prefs.snap !== false && !ev.altKey ? 12 : 0, fit = (v: number) => (g ? Math.round(v / g) * g : v);
+            const w = Math.max(16, fit(px - x0 - 6 / this.view.z)), hh = ev.shiftKey ? w * ratio : Math.max(16, fit(py - y0 - 6 / this.view.z));
+            this.items = before.map(i => (i.id === free.id ? { ...free, x: x0, y: y0, w, h: hh } : i)); this.sync(); this.redraw();
+          },
+          up: () => { if (this.items !== before) this.commit(this.items, before); }, cancel: revert,
+        };
+      }
       return {
         move: (_, px, py) => {
           const s = Math.max(0.1, Math.max((px - box.x) / box.w, only ? 0 : (py - box.y) / box.h));
@@ -658,7 +703,7 @@ export class BoardView {
       let moved = false, carry: Set<string> | undefined;
       if (target && !this.sel.has(target.id) && !inside) {
         if (!e.shiftKey) this.sel.clear();
-        for (const i of this.items) if (i.id === target.id || (target.lg && i.lg === target.lg)) this.sel.add(i.id);
+        for (const i of this.items) if (i.id === target.id || (target.lg && i.lg === target.lg) || (target.grp && i.grp === target.grp)) this.sel.add(i.id);
       } else if (target && e.shiftKey) this.sel.delete(target.id);
       this.redraw();
       return {
@@ -666,7 +711,16 @@ export class BoardView {
           if (!moved && !far(e)) return;
           moved = true;
           carry ??= this.carried(before);
-          this.items = before.map(i => (carry!.has(i.id) ? translate(i, px - x, py - y) : i)); this.sync(); this.redraw();
+          let dx = px - x, dy = py - y;
+          // Things that are no ink come to rest in a line with others, or on the grid; Alt lets them rest anywhere.
+          const moving = before.filter(i => carry!.has(i.id) && i.t !== 'edge');
+          if (this.prefs.snap !== false && !e.altKey && moving.length && !moving.some(i => i.t === 'stroke')) {
+            const at = union(moving.map(bounds))!, others = before.filter(i => !carry!.has(i.id) && i.t !== 'edge' && i.t !== 'stroke' && !(i.t === 'shape' && !isClosed(i.kind))).slice(-400).map(bounds);
+            const z = this.view.z, sn = snap({ ...at, x: at.x + dx, y: at.y + dy }, others, 6 / z, 12);
+            dx += sn.dx; dy += sn.dy;
+            this.overlay = sn.guides.length ? () => { const g = this.g; g.strokeStyle = inkColor('red'); g.lineWidth = 1 / z; g.setLineDash([4 / z, 3 / z]); for (const l of sn.guides) { g.beginPath(); if (l.x !== undefined) { g.moveTo(l.x, l.from - 8 / z); g.lineTo(l.x, l.to + 8 / z); } else { g.moveTo(l.from - 8 / z, l.y!); g.lineTo(l.to + 8 / z, l.y!); } g.stroke(); } g.setLineDash([]); } : null;
+          }
+          this.items = before.map(i => (carry!.has(i.id) ? translate(i, dx, dy) : i)); this.sync(); this.redraw();
         },
         up: () => {
           if (moved) return this.commit(this.items, before);
@@ -688,7 +742,7 @@ export class BoardView {
       move: (_, x, y) => { poly.push(x, y); this.redraw(); }, cancel: () => { this.overlay = null; },
       up: () => {
         if (!e.shiftKey) this.sel.clear();
-        if (poly.length < 8) { if (this.doubleTap(tapAt)) this.addCard(x, y); else if (page) for (const i of this.items) { const b = bounds(i); if (i === page || (i.t !== 'edge' && i.t !== 'pdf' && contains(page, b.x + b.w / 2, b.y + b.h / 2))) this.sel.add(i.id); } this.drawBar(); return; }
+        if (poly.length < 8) { if (this.doubleTap(tapAt)) { const sh = this.thing(x, y); if (sh?.t === 'shape' && isClosed(sh.kind)) { this.sel = new Set([sh.id]); this.editShape(sh.id); } else this.addCard(x, y); } else if (page) for (const i of this.items) { const b = bounds(i); if (i === page || (i.t !== 'edge' && i.t !== 'pdf' && contains(page, b.x + b.w / 2, b.y + b.h / 2))) this.sel.add(i.id); } this.drawBar(); return; }
         for (const i of this.items) if (!i.fixed && lassoed(poly, i)) this.sel.add(i.id);
         this.drawBar();
       },
@@ -701,6 +755,7 @@ export class BoardView {
   }
   private activate(i: Item, e: PointerEvent) {
     if (i.t === 'card') this.edit(i.id);
+    else if (i.t === 'shape' && isClosed(i.kind) && !i.frame && !i.link) this.editShape(i.id);
     else if (i.t === 'doc') this.edit(i.id);
     else if (i.t === 'note') this.hooks.open(i.note);
     else if (i.t === 'file') this.saveFile(i);
@@ -768,6 +823,33 @@ export class BoardView {
 
   // ---- the page on the canvas ----------------------------------------------
   /** What moves with the selection: a frame takes along what lies inside it. */
+  /** What is chosen takes the rest of its group along. */
+  private whole() {
+    const groups = new Set(this.selected().map(i => i.grp).filter(Boolean));
+    if (groups.size) for (const i of this.items) if (i.grp && groups.has(i.grp) && !i.fixed) this.sel.add(i.id);
+  }
+  /** Move the chosen items, each by its own amount. */
+  private shift(by: [number, number][], which: Item[]) { const m = new Map(which.map((i, k) => [i.id, by[k]])); this.commit(this.items.map(i => { const d = m.get(i.id); return d && (d[0] || d[1]) ? translate(i, d[0], d[1]) : i; })); }
+  private arrangeMenu(at: HTMLElement) {
+    const s = this.selected().filter(i => i.t !== 'edge'), boxes = s.map(bounds), ids = new Set(s.map(i => i.id)), grouped = s.some(i => i.grp);
+    const al = (how: Align, label: string) => ({ label, run: () => this.shift(align(boxes, how), s) });
+    menu(at, [{ label: 'Bring to the front', run: () => this.commit([...this.items.filter(i => !ids.has(i.id)), ...this.items.filter(i => ids.has(i.id))]) },
+      { label: 'Send to the back', run: () => this.commit([...this.items.filter(i => ids.has(i.id)), ...this.items.filter(i => !ids.has(i.id))]) },
+      ...(s.length > 1 ? [al('left', 'Align the left edges'), al('centre', 'Align the middles, left to right'), al('right', 'Align the right edges'), al('top', 'Align the upper edges'), al('middle', 'Align the middles, top to bottom'), al('bottom', 'Align the lower edges')] : []),
+      ...(s.length > 2 ? [{ label: 'Space evenly, left to right', run: () => this.shift(distribute(boxes, true), s) }, { label: 'Space evenly, top to bottom', run: () => this.shift(distribute(boxes, false), s) }] : []),
+      ...(s.length > 1 ? [{ label: 'Group', run: () => { const g = uid(); this.commit(this.items.map(i => (ids.has(i.id) ? { ...i, grp: g } : i))); } }] : []),
+      ...(grouped ? [{ label: 'Ungroup', run: () => { const gs = new Set(s.map(i => i.grp)); this.commit(this.items.map(i => (i.grp && gs.has(i.grp) ? { ...i, grp: undefined } : i))); } }] : []),
+      { label: 'Snap to other things and to the grid while moving', on: this.prefs.snap !== false, run: () => { this.prefs.snap = this.prefs.snap === false; this.savePrefs(); } }]);
+  }
+  private shapeMenus(at: HTMLElement, what: 'shape' | 'fill' | 'line') {
+    const s = this.selected().filter((i): i is Shape => i.t === 'shape'), one = s[0]; if (!one) return;
+    const set = (p: Partial<Shape>) => this.commit(this.items.map(i => (this.sel.has(i.id) && i.t === 'shape' ? { ...i, ...p } : i)));
+    menu(at, what === 'shape' ? CLOSED.map(k => ({ label: SHAPE_NAMES[k], on: one.kind === k, run: () => this.commit(this.items.map(i => (this.sel.has(i.id) && i.t === 'shape' && isClosed(i.kind) ? { ...i, kind: k } : i))) }))
+      : what === 'fill' ? [{ label: 'No fill', on: !one.fill && !one.fc, run: () => set({ fill: undefined, fc: undefined }) }, { label: 'A tint of its line', on: !!one.fill && !one.fc, run: () => set({ fill: true, fc: undefined }) },
+        ...FILLS.map(c => ({ label: c[0].toUpperCase() + c.slice(1), on: one.fc === c, run: () => set({ fc: c, fill: undefined }) }))]
+      : [{ label: 'Solid', on: !one.dash, run: () => set({ dash: undefined }) }, { label: 'Dashed', on: !!one.dash, run: () => set({ dash: true }) },
+        ...[1.5, 2.5, 4, 6].map(w => ({ label: `Width ${w}`, on: one.sw === w, run: () => set({ sw: w }) }))]);
+  }
   private carried(items: Item[]): Set<string> {
     const out = new Set(this.sel), frames = items.filter(i => this.sel.has(i.id) && i.t === 'shape' && i.frame).map(bounds);
     if (frames.length) for (const i of items) { if (i.t === 'edge' || i.fixed) continue; const b = bounds(i); if (frames.some(f => contains(f, b.x + b.w / 2, b.y + b.h / 2))) out.add(i.id); }
@@ -872,7 +954,7 @@ export class BoardView {
   }
   private edgeMenus(at: HTMLElement, what: 'line' | 'ends', now: EdgeStyle, set: (p: EdgeStyle) => void) {
     menu(at, what === 'line' ? [...EDGE_KINDS.map(([k, label]) => ({ label, on: (now.kind ?? 'curve') === k, run: () => set({ kind: k === 'curve' ? undefined : k }) })), { label: 'Dashed', on: !!now.dash, run: () => set({ dash: now.dash ? undefined : true }) }]
-      : EDGE_HEADS.map(([k, label]) => ({ label, on: (now.heads ?? 'end') === k, run: () => set({ heads: k === 'end' ? undefined : k }) })));
+      : [...EDGE_HEADS.map(([k, label]) => ({ label, on: (now.heads ?? 'end') === k, run: () => set({ heads: k === 'end' ? undefined : k }) })), ...EDGE_LOOKS.map(([k, label]) => ({ label, on: (now.head ?? 'open') === k, run: () => set({ head: k === 'open' ? undefined : k }) }))]);
   }
   private patch(p: Partial<Item>) { this.commit(this.items.map(i => (this.sel.has(i.id) ? ({ ...i, ...p } as Item) : i))); }
   private async linkSel() {
@@ -927,6 +1009,7 @@ export class BoardView {
       this.selBar.dataset.k = k;
       const pic = s.length === 1 ? s[0] : undefined, heard = s.some(i => (i.at || i.rec) && momentOf(i, this.board.audio));
       const linked = s.some(i => i.link), edge = s.every(i => i.t === 'edge');
+      const shapes = s.length > 0 && s.every(i => i.t === 'shape' && !i.frame), closed = shapes && s.every(i => i.t === 'shape' && isClosed(i.kind));
       this.selBar.replaceChildren(...[
         heard && h('button', { type: 'button', onclick: () => this.sayWhen() }, icon('play'), 'Hear this'),
         pic?.t === 'file' && h('button', { type: 'button', onclick: () => this.saveFile(pic) }, icon('keep'), 'Save file'),
@@ -934,6 +1017,11 @@ export class BoardView {
         !edge && (linked ? h('button', { type: 'button', onclick: () => this.patch({ link: undefined, lg: undefined }) }, 'Unlink') : h('button', { type: 'button', onclick: () => this.linkSel() }, icon('links'), 'Link')),
         pic && (pic.t === 'card' || pic.t === 'doc') && h('button', { type: 'button', title: pic.t === 'card' ? 'This card is on the canvas only' : 'This is a part of the page', onclick: (e: MouseEvent) => this.pageMenu(e.currentTarget as HTMLElement, pic) }, icon('doc'), pic.t === 'card' ? 'Canvas only' : 'In the page'),
         !edge && !(pic && (pic.t === 'card' || pic.t === 'doc')) && iconBtn('doc', 'Show this in the page, as a frame', () => this.frameSel()),
+        shapes && closed && s.length === 1 && h('button', { type: 'button', title: 'Write in the shape (Enter, or a double click)', onclick: () => this.editShape(s[0].id) }, icon('text'), 'Text'),
+        shapes && closed && h('button', { type: 'button', title: 'Another shape', onclick: (e: MouseEvent) => this.shapeMenus(e.currentTarget as HTMLElement, 'shape') }, 'Shape'),
+        shapes && closed && h('button', { type: 'button', title: 'What fills it', onclick: (e: MouseEvent) => this.shapeMenus(e.currentTarget as HTMLElement, 'fill') }, 'Fill'),
+        shapes && h('button', { type: 'button', title: 'Solid or dashed, and how wide', onclick: (e: MouseEvent) => this.shapeMenus(e.currentTarget as HTMLElement, 'line') }, 'Line'),
+        !edge && h('button', { type: 'button', title: 'Order, alignment, spacing, groups and snapping', onclick: (e: MouseEvent) => this.arrangeMenu(e.currentTarget as HTMLElement) }, 'Arrange'),
         edge && h('button', { type: 'button', title: 'Curved, straight or in right angles; dashed', onclick: (e: MouseEvent) => this.edgeMenus(e.currentTarget as HTMLElement, 'line', this.selected().find(i => i.t === 'edge') ?? {}, p => this.patchEdge(p)) }, 'Line'),
         edge && h('button', { type: 'button', title: 'Where the arrow heads are', onclick: (e: MouseEvent) => this.edgeMenus(e.currentTarget as HTMLElement, 'ends', this.selected().find(i => i.t === 'edge') ?? {}, p => this.patchEdge(p)) }, 'Ends'),
         edge && h('button', { type: 'button', title: 'Let the arrow point the other way', onclick: () => this.commit(this.items.map(i => (this.sel.has(i.id) && i.t === 'edge' ? { ...i, from: i.to, to: i.from, sa: i.sb, sb: i.sa } : i))) }, 'Turn round'),
@@ -1017,6 +1105,16 @@ export class BoardView {
     menu(at, [
       { label: 'Picture, PDF or any file…', icon: 'clip', run: () => { const f = h('input', { type: 'file', multiple: true, onchange: () => void this.addFiles([...(f.files ?? [])], ...mid()) }); f.click(); } },
       { label: 'Table…', icon: 'table', run: () => void this.addTable() },
+      { label: 'A draw.io diagram…', icon: 'import', run: () => { const f = h('input', { type: 'file', accept: '.drawio,.xml,application/xml,text/xml', onchange: async () => {
+        const file = f.files?.[0], key = this.key; if (!file) return;
+        try {
+          const items = fromDrawio(await unpackDrawio(await file.text())), box = union(items.filter(i => i.t !== 'edge').map(bounds));
+          if (!box) { toast('No diagram was found in this file. InkMap reads files saved by draw.io (diagrams.net).'); return; }
+          if (key !== this.key) return;
+          const [x, y] = mid(); this.setTool('select'); this.insert(items.map(i => translate(i, x - box.x - box.w / 2, y - box.y - box.h / 2)));
+          toast(`${items.filter(i => i.t !== 'edge').length} shapes and ${items.filter(i => i.t === 'edge').length} arrows came in.`);
+        } catch (e) { toast(`This file could not be read: ${e instanceof Error ? e.message : String(e)}`); }
+      } }); f.click(); } },
       { label: 'Another note…', icon: 'note', run: async () => { const key = this.key, note = await this.hooks.pick('Place a note on the canvas'); if (note && key === this.key) { const [x, y] = mid(); this.setTool('select'); this.insert([{ id: uid(), t: 'note', x: x - 120, y: y - 85, w: 240, h: 170, note }]); } } },
       { label: 'Laser pointer' + this.hooks.keys.hint('laser'), icon: 'laser', on: this.prefs.tool === 'laser', run: () => this.setTool('laser') },
       { label: 'Make room' + this.hooks.keys.hint('room'), icon: 'room', on: this.prefs.tool === 'room', run: () => this.setTool('room') },
@@ -1070,7 +1168,7 @@ export class BoardView {
     }
     if (t === 'pen') { const now = NIBS.find(n => n[0] === p.pen.nib)!; opts.push(sep(), h('button', { type: 'button', cls: 'txt', title: 'Kind of pen', onclick: (e: Event) => menu(e.currentTarget as HTMLElement, NIBS.map(([nib, label]) => ({ label, on: nib === p.pen.nib, run: () => { p.pen.nib = nib; this.savePrefs(); } }))) }, now[1])); }
     if (style) opts.push(sep(), ...WIDTHS[t as 'pen'].map((w, k) => { const dot = h('i'); dot.style.cssText = `width:${5 + k * 4}px;height:${5 + k * 4}px`; return h('button', { type: 'button', cls: 'ib width', title: `Width ${w}`, 'aria-label': `Width ${w}`, 'aria-pressed': String(style.w === w), onclick: () => { style.w = w; this.savePrefs(); } }, dot); }));
-    if (t === 'shape') opts.push(sep(), ...SHAPES.map(([k, n]) => iconBtn(k, n, () => { p.shape.kind = k; this.savePrefs(); }, { 'aria-pressed': String(p.shape.kind === k) })));
+    if (t === 'shape') opts.push(sep(), ...SHAPES.map(([k, n]) => h('button', { type: 'button', cls: 'ib', title: n, 'aria-label': n, 'aria-pressed': String(p.shape.kind === k), onclick: () => { p.shape.kind = k; this.savePrefs(); } }, shapeIcon(k))));
     if (t === 'shape') opts.push(iconBtn('fill', 'Fill', () => { p.shape.fill = !p.shape.fill; this.savePrefs(); }, { 'aria-pressed': String(p.shape.fill) }));
     if (t === 'connect') {
       const now = p.edge ?? {}, set = (e: EdgeStyle) => { p.edge = { ...p.edge, ...e }; this.savePrefs(); };

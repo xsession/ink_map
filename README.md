@@ -433,6 +433,32 @@ A note is one page and one canvas, and the two show the same writing, as page an
 In the file the parts are divided by lines such as `<!-- note:ab12cd34 -->`, which other Markdown programs do not show. A frame in
 the page is the line `![[#^id]]`.
 
+### Diagrams on the canvas
+
+The canvas draws diagrams the way draw.io does, beside the ink.
+
+- **Shapes:** the Shape tool (`S`) offers box, rounded box, ellipse, diamond, pill, slanted box, hexagon, triangle,
+  cylinder, document, note and cloud, and line and arrow. Drag to draw one, or click to put one of the usual size
+  there and write in it at once.
+- **Text in a shape:** a double click, Enter or F2 on a chosen shape, or *Text* above it. Enter ends writing,
+  Shift+Enter begins a new line. The text is set in the middle and wraps.
+- **Look:** above a chosen shape, *Shape* turns it into another, *Fill* gives it no fill, a tint of its line or a
+  colour, and *Line* makes the outline solid or dashed and sets its width. The colours below set the line and the text.
+- **Size:** a shape alone takes any width and height at its corner dot; Shift keeps its proportions.
+- **Arrange:** bring to the front or send to the back; align edges or middles; space three or more evenly; group and
+  ungroup. A click on one of a group chooses all of it.
+- **Snapping:** things that are no ink come to rest in a line with the edges or the middle of others, shown by a red
+  line, or else on a grid of 12. Hold Alt to rest anywhere, or turn it off under *Arrange*. This holds for cards and
+  pictures as well.
+- **Arrow heads:** *Ends* above an arrow also chooses open or filled heads, diamonds or dots.
+- **draw.io files:** *Insert → A draw.io diagram…* brings in the first page of a `.drawio` file: its shapes with
+  their text, kind and colours, and its arrows with what they join. *Export canvas as a draw.io file* in the note
+  menu writes one. Ink is no part of that format and stays behind; a shape draw.io has and InkMap has not comes in
+  as a box with its text.
+
+Not there: turning a shape, layers, several pages in one file, laying a diagram out by itself, and waypoints on
+arrows.
+
 ### Arrows between things on the canvas
 
 Anything on the canvas can be joined with an arrow: cards, parts of the page, pictures, shapes, ink.

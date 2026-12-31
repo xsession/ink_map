@@ -2,11 +2,14 @@ import interExt from '@fontsource-variable/inter/files/inter-latin-ext-wght-norm
 import inter from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url';
 import literataExt from '@fontsource-variable/literata/files/literata-latin-ext-wght-normal.woff2?url';
 import literata from '@fontsource-variable/literata/files/literata-latin-wght-normal.woff2?url';
+import { isClosed } from './shapes.ts';
 import { bounds, inkAlpha, isBox, outline, overlaps, pathData, shapePath } from './ink.ts';
 import { pageMatrix, renderPdf } from './pdf.ts';
-import { contentBox, edgesOf, inkColor, paperColor, INKS, isDark, themeAt } from './render.ts';
+import { contentBox, edgesOf, FILL, inkColor, paperColor, SHAPE_FONT, shapeLines, INKS, isDark, themeAt } from './render.ts';
 import type { Board, Box, BoxItem, Item, PdfPage } from './types.ts';
 
+/** The width of a piece of the text of a shape, as the canvas measures it. */
+const measure = (() => { let g: CanvasRenderingContext2D | null = null; return (t: string) => { g ??= document.createElement('canvas').getContext('2d')!; g.font = SHAPE_FONT; return g.measureText(t).width; }; })();
 const esc = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
 const n = (v: number) => Math.round(v * 100) / 100;
 
@@ -131,12 +134,16 @@ export async function exportSVG(board: Board, live: Map<string, HTMLElement>, o:
   for (const marker of [true, false]) for (const i of board.items) {
     if (i.t === 'stroke' && (i.tool === 'marker') === marker) out.push(`<path d="${pathData(outline(i))}" fill="${inkColor(i.c, at(bounds(i)))}"${inkAlpha(i) < 1 ? ` fill-opacity="${inkAlpha(i)}"` : ''}/>`);
     if (!marker && i.mark && i.t !== 'edge') { const b = bounds(i); out.push(`<text x="${n(b.x - 5)}" y="${n(b.y + 15)}" text-anchor="end" font-family="sans-serif" font-size="17">${esc(i.mark)}</text>`); }
-    if (i.t === 'shape' && !marker) out.push(`<path d="${shapePath(i)}" fill="${i.fill ? inkColor(i.c, at(bounds(i))) : 'none'}" fill-opacity="0.18" stroke="${inkColor(i.c, at(bounds(i)))}" stroke-width="${i.sw}" stroke-linecap="round" stroke-linejoin="round"/>`);
+    if (i.t === 'shape' && !marker) {
+      const ink = inkColor(i.c, at(bounds(i)));
+      out.push(`<path d="${shapePath(i)}" fill="${i.fc ? inkColor(i.fc, at(bounds(i))) : i.fill ? ink : 'none'}" fill-opacity="${i.fc ? FILL : 0.18}" stroke="${ink}" stroke-width="${i.sw}" stroke-linecap="round" stroke-linejoin="round"${i.dash ? ' stroke-dasharray="8 6"' : ''}/>`);
+      if (i.text && isClosed(i.kind)) out.push(`<text text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="500" fill="${ink}">${shapeLines(i, measure).map(l => `<tspan x="${n(l.x)}" y="${n(l.y + 5)}">${esc(l.text)}</tspan>`).join('')}</text>`);
+    }
   }
   for (const { e, d, heads, mid } of edgesOf(board.items)) {
     const ink = inkColor(e.c, dark);
     out.push(`<path d="${d}" fill="none" stroke="${ink}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"${e.dash ? ' stroke-dasharray="7 6"' : ''}/>`);
-    if (heads) out.push(`<path d="${heads}" fill="none" stroke="${ink}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`);
+    if (heads) out.push(`<path d="${heads}" fill="${e.head ? ink : 'none'}" stroke="${ink}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`);
     if (e.label) out.push(`<text x="${n(mid[0])}" y="${n(mid[1] + 4.5)}" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="500" fill="${ink}" stroke="${paperColor(dark)}" stroke-width="5" stroke-linejoin="round" paint-order="stroke">${esc(e.label)}</text>`);
   }
   const [x, y, w, h] = [box.x - pad, box.y - pad, box.w + pad * 2, box.h + pad * 2].map(Math.round);
@@ -186,11 +193,19 @@ export async function exportPDF(board: Board, live: Map<string, HTMLElement>, sh
     }
     for (const marker of [true, false]) for (const i of items) {
       if (i.t === 'stroke' && (i.tool === 'marker') === marker) page.drawSvgPath(pathData(outline(i)), { x: 0, y: 0, color: color(i.c), opacity: inkAlpha(i) });
-      if (i.t === 'shape' && !marker) page.drawSvgPath(shapePath(i), { x: 0, y: 0, borderColor: color(i.c), borderWidth: i.sw, borderLineCap: LineCapStyle.Round, ...(i.fill && { color: color(i.c), opacity: 0.18 }) });
+      if (i.t === 'shape' && !marker) {
+        page.drawSvgPath(shapePath(i), { x: 0, y: 0, borderColor: color(i.c), borderWidth: i.sw, borderLineCap: LineCapStyle.Round, ...(i.dash && { borderDashArray: [8, 6] }), ...(i.fc ? { color: color(i.fc), opacity: FILL } : i.fill ? { color: color(i.c), opacity: 0.18 } : {}) });
+        // What is written in a shape goes in as a picture, so any script looks as it does on the canvas.
+        if (i.text && isClosed(i.kind)) {
+          const b = bounds(i), lines = shapeLines(i, measure);
+          const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.ceil(b.w)}" height="${Math.ceil(b.h)}" viewBox="${b.x} ${b.y} ${Math.ceil(b.w)} ${Math.ceil(b.h)}"><text text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="500" fill="${inkColor(i.c, false)}">${lines.map(l => `<tspan x="${n(l.x)}" y="${n(l.y + 5)}">${esc(l.text)}</tspan>`).join('')}</text></svg>`;
+          page.drawImage(await out.embedPng(await (await svgToPNG(svg, 3)).arrayBuffer()), { x: b.x, y: -b.y - Math.ceil(b.h), width: Math.ceil(b.w), height: Math.ceil(b.h) });
+        }
+      }
     }
     for (const x of edgesOf(board.items)) if (items.includes(x.e)) {
       page.drawSvgPath(x.d, { x: 0, y: 0, borderColor: color(x.e.c), borderWidth: 2, borderLineCap: LineCapStyle.Round, ...(x.e.dash && { borderDashArray: [7, 6] }) });
-      if (x.heads) page.drawSvgPath(x.heads, { x: 0, y: 0, borderColor: color(x.e.c), borderWidth: 2, borderLineCap: LineCapStyle.Round });
+      if (x.heads) page.drawSvgPath(x.heads, { x: 0, y: 0, borderColor: color(x.e.c), borderWidth: 2, borderLineCap: LineCapStyle.Round, ...(x.e.head && { color: color(x.e.c) }) });
       // What is written on an arrow goes in as a small picture on white, so any script is kept as it looks on the canvas.
       if (x.e.label) {
         const g = document.createElement('canvas').getContext('2d')!; g.font = '500 13px sans-serif';
