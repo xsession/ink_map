@@ -137,6 +137,21 @@ function footnotes(el: HTMLElement) {
   for (const id of defs.keys()) if (!at.has(id)) item(id);
   el.append(list);
 }
+/** A paragraph that holds only `[toc]` becomes the list of the headings of the page; a click goes to the heading. */
+function contents(el: HTMLElement) {
+  const marks = [...el.querySelectorAll(':scope > p')].filter(p => /^\[toc\]$/i.test(p.textContent!.trim()) && !p.children.length);
+  if (!marks.length) return;
+  const heads = [...el.querySelectorAll<HTMLElement>(':scope > :is(h1,h2,h3,h4)')], top = Math.min(...heads.map(x => Number(x.tagName[1])));
+  for (const m of marks) {
+    const nav = document.createElement('nav'); nav.className = 'toc'; nav.setAttribute('aria-label', 'Contents');
+    for (const x of heads) {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = x.textContent; b.style.paddingLeft = `${(Number(x.tagName[1]) - top) * 16 + 8}px`;
+      b.onclick = () => x.scrollIntoView({ behavior: 'smooth', block: 'start' }); nav.append(b);
+    }
+    if (!heads.length) { nav.textContent = 'This page has no headings yet.'; nav.classList.add('muted'); }
+    m.replaceWith(nav);
+  }
+}
 /** Hide the ids of paragraphs, such as ^a1b2, and keep them for links. */
 function blockIds(el: HTMLElement) {
   for (const x of el.querySelectorAll<HTMLElement>('p,li,h1,h2,h3,h4,h5,h6')) for (const t of x.childNodes) {
@@ -149,7 +164,7 @@ export function renderMarkdown(src: string, k: RenderHooks): HTMLElement {
   const el = document.createElement('div');
   el.className = 'md';
   el.innerHTML = DOMPurify.sanitize(md.parse(pageText(src)) as string, { FORBID_TAGS: ['style', 'form', 'iframe', ...(k.closed ? ['img', 'picture', 'source', 'video', 'audio', 'svg'] : [])], FORBID_ATTR: ['style', 'id', ...(k.closed ? ['src', 'srcset', 'background', 'poster'] : [])] });
-  callouts(el); blockIds(el);
+  callouts(el); blockIds(el); contents(el);
   for (const a of el.querySelectorAll('a')) {
     const { note, tag } = a.dataset;
     if (note !== undefined) { a.classList.toggle('missing', !!note && !k.exists(note)); a.onclick = e => { e.preventDefault(); k.open(note, a.dataset.head); }; }

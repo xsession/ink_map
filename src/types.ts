@@ -56,9 +56,13 @@ export interface Recording { id: string; src: string; at: number; ms: number; na
   gaps?: [ms: number, len: number][];
   /** Lines typed meanwhile: how far into the sound, and their text. */
   typed?: [ms: number, line: string][] }
+/** A comment on a note: who wrote it and when; `done` once it is settled. */
+export interface Remark { id: string; who: string; at: number; text: string; done?: true }
 export interface Board { version: 1; paper: Paper; items: Item[]; docHidden?: boolean;
   /** Parts of the page that are not shown on the canvas. */
   partsOff?: string[]; ocr?: InkLine[]; places?: Place[]; audio?: Recording[];
+  /** What was said about the note, oldest first. */
+  comments?: Remark[];
   /** Ink name that tints the page. */
   tint?: string }
 export interface Box { x: number; y: number; w: number; h: number }
@@ -96,7 +100,9 @@ export interface Shelf { pins: string[]; order: Record<string, string[]>; colors
   /** Saved searches. */
   searches: { name: string; q: string }[];
   /** Kinds chosen for properties. */
-  kinds: Record<string, PropKind> }
+  kinds: Record<string, PropKind>;
+  /** Projects whose issues are tracked. */
+  projects: import('./tracker.ts').Project[] }
 /** A marked paragraph, card or drawing. `line` is its line on the page, `item` its id on the canvas. */
 export interface Marked { path: string; icon: string; text: string; line?: number; item?: string }
 /** A recording whose window was closed before it was saved. */

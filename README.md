@@ -139,6 +139,36 @@ computer is off: the note waits on the device and is sent the next time you open
 - A view is a block of text named `base`, written as in Obsidian Bases. The layouts `kanban` and `calendar` are InkMap's own. What
   InkMap does not know, it names in a message instead of leaving it out. Separate `.base` files are not read.
 
+### Projects and issues
+
+**Projects** in the sidebar tracks work the way an issue tracker does, on top of notes.
+
+- A **project** is a notebook with a short key, such as `INK`. *New project…* asks for its name, key, notebook, the columns
+  of its board, which of them mean "finished", and the people work can be given to.
+- An **issue** is a note in that notebook with properties: `key` (`INK-12`), `type` (task, bug, story, epic), `status`,
+  `priority`, `assignee`, `sprint`, `epic`, `due` and `estimate`. So an issue is written, drawn on, linked, searched and
+  kept in history like any note. Its key is also an alias: `[[INK-12]]` links to it and Ctrl+K finds it.
+- **Board:** one column for each status, the most pressing issue on top. Drag a card to another column, or type into
+  *+ Add an issue* at the foot of a column. The board shows all issues, one sprint, or those in no sprint.
+- **Backlog:** the sprints that are not over, then what is in none. Drag an issue into a sprint or choose it in its row.
+  *Start sprint* sets its dates to two weeks from today unless you gave others; one sprint runs at a time. *Complete
+  sprint…* sends what was not finished back to the backlog.
+- **List:** every issue as a row; click a heading to sort, and change type, status, priority, person, sprint, due date
+  and estimate in place.
+- Above them: find by words, by person, type and epic. An issue opens as its page, with the properties on top.
+
+Things to know: issues are ordered by priority and then by age, not by hand. There are no accounts or permissions: the
+people of a project are names. Renaming a sprint rewrites the property in its issues; a project's key and notebook stay
+as first set.
+
+### Comments and contents
+
+- **Comments:** the *Links and backlinks* panel of a note ends with its comments. Each carries a name, asked for once on
+  each device, and the time; it can be settled, opened again or removed. Comments are kept with the note, so they sync
+  and are found by search.
+- **Contents:** a line that holds only `[toc]` shows the headings of the page as a list in the reading view; a click
+  goes to the heading.
+
 ### Search filters
 
 The button beside the search field lists the filters and saves a search to the sidebar. Filters can be combined:
@@ -309,8 +339,7 @@ Anything on the canvas can be joined with an arrow: cards, parts of the page, pi
   writes on it; the colours below change its colour. A new arrow is drawn the way the last one was set.
 - **Move an end:** a chosen arrow shows a dot at each end. Drag one to another item, or to another side of the same one.
 
-Arrows follow the items they join, and go into pictures, SVG and PDF exports as drawn; a PDF does not carry what is
-written on an arrow.
+Arrows follow the items they join, and go into pictures, SVG and PDF exports as drawn, with what is written on them.
 
 ### Paper copy as QR codes
 

@@ -191,6 +191,13 @@ export async function exportPDF(board: Board, live: Map<string, HTMLElement>, sh
     for (const x of edgesOf(board.items)) if (items.includes(x.e)) {
       page.drawSvgPath(x.d, { x: 0, y: 0, borderColor: color(x.e.c), borderWidth: 2, borderLineCap: LineCapStyle.Round, ...(x.e.dash && { borderDashArray: [7, 6] }) });
       if (x.heads) page.drawSvgPath(x.heads, { x: 0, y: 0, borderColor: color(x.e.c), borderWidth: 2, borderLineCap: LineCapStyle.Round });
+      // What is written on an arrow goes in as a small picture on white, so any script is kept as it looks on the canvas.
+      if (x.e.label) {
+        const g = document.createElement('canvas').getContext('2d')!; g.font = '500 13px sans-serif';
+        const w = Math.ceil(g.measureText(x.e.label).width) + 10, hh = 20;
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${hh}" viewBox="0 0 ${w} ${hh}"><rect width="${w}" height="${hh}" fill="#ffffff"/><text x="${w / 2}" y="14.5" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="500" fill="${inkColor(x.e.c, false)}">${esc(x.e.label)}</text></svg>`;
+        page.drawImage(await out.embedPng(await (await svgToPNG(svg, 3)).arrayBuffer()), { x: x.mid[0] - w / 2, y: -x.mid[1] - hh / 2, width: w, height: hh });
+      }
     }
     page.pushOperators(popGraphicsState());
   };

@@ -1099,6 +1099,7 @@ export class BoardView {
   relabel() { this.drawBar(); }
   /** Store recordings without adding an undo step, so undoing ink never drops one. */
   setAudio(audio: Recording[]) { this.board = { ...this.board, audio: audio.length ? audio : undefined }; this.emit(); }
+  setComments(comments: Board['comments']) { this.board = { ...this.board, comments: comments?.length ? comments : undefined }; this.emit(); }
   /** Store recognised text without adding an undo step. */
   setOcr(ocr: Board['ocr']) { this.board = { ...this.board, ocr }; this.emit(); }
   get idle() { return !this.action; }

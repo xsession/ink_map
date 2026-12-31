@@ -48,6 +48,7 @@ import { notesIn, unzip } from './zipfile.ts';
 import { BlogView } from './blog.ts';
 import { BookView } from './book.ts';
 import { KatalogView } from './katalogui.ts';
+import { TrackerView } from './trackerui.ts';
 import { BurnView } from './burnui.ts';
 import { cutAt } from './parts.ts';
 import { bounds } from './ink.ts';
@@ -58,7 +59,7 @@ import { NowBar } from './now.ts';
 import { applyFonts, fontOf, setFont, setSize, setWidth, SIZES, sizeOf, usedFont, widthOf } from './fonts.ts';
 import { Tabs, howOf, type How } from './tabs.ts';
 import { baseView, newBase, redrawViews } from './views.ts';
-import { emptyBoard, uid, type Board, type Index, type Item, type Marked, type NoteData, type NoteInfo, type PropValue, type Recording, type Replace, type Rev, type Shelf, type Task } from './types.ts';
+import { emptyBoard, uid, type Board, type Index, type Item, type Marked, type NoteData, type NoteInfo, type PropValue, type Recording, type Replace, type Rev, type Remark, type Shelf, type Task } from './types.ts';
 
 declare const __APP__: boolean;
 // In the Android app the vault runs inside the app; it has to be in place before the first request.
@@ -80,9 +81,9 @@ const PANE = new URLSearchParams(location.search).has('beside') && parent !== wi
 const mainPane = (): Main | undefined => (PANE ? (parent as Linked).inkmapMain : undefined);
 let mode: Mode = (localStorage.getItem('inkmap.mode' + OWN) as Mode) || (PANE ? 'page' : 'canvas');
 let reading = localStorage.getItem('inkmap.reading' + OWN) !== '0';
-let screen: 'note' | 'map' | 'tasks' | 'journal' | 'marked' | 'blog' | 'book' | 'katalog' | 'burn' = 'note';
+let screen: 'note' | 'map' | 'tasks' | 'journal' | 'marked' | 'blog' | 'book' | 'katalog' | 'burn' | 'projects' = 'note';
 let hasOffice = false;
-let shelf: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [], searches: [], kinds: {} };
+let shelf: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [], searches: [], kinds: {}, projects: [] };
 const marks = (): [string, string][] => [...MARKS, ...shelf.marks];
 async function setShelf(o: Partial<Shelf>) { shelf = await api.setShelf(o); drawSide(); }
 let hasModel = false;
@@ -245,7 +246,7 @@ addEventListener('beforeunload', e => {
 
 let refreshTimer = 0;
 function refreshSoon() { clearTimeout(refreshTimer); refreshTimer = window.setTimeout(() => void refresh().catch(() => {}), 400); }
-async function refresh() { [index, shelf] = await Promise.all([api.index(), api.shelf()]); board.memory = memory(); if (!PANE) { tabs.prune(p => !!info(p)); drawTabs(); } drawSide(); drawPanel(); redrawViews(); if (!PANE && nowBar.on) void nowBar.draw(); if (cur && info(cur.path)?.unread?.some(x => !triedPictures.has(x))) readSoon(); }
+async function refresh() { [index, shelf] = await Promise.all([api.index(), api.shelf()]); board.memory = memory(); if (!PANE) { tabs.prune(p => !!info(p)); drawTabs(); } drawSide(); drawPanel(); redrawViews(); if (screen === 'projects') trackerView.refresh(); if (!PANE && nowBar.on) void nowBar.draw(); if (cur && info(cur.path)?.unread?.some(x => !triedPictures.has(x))) readSoon(); }
 /** Pick up edits made by other programs or devices. */
 addEventListener('focus', () => void (async () => {
   if (locked || document.querySelector('dialog[open]')) return;
@@ -1157,7 +1158,7 @@ const openCommands = run(async () => {
     ...(cur ? [{ label: 'Check spelling and grammar', run: () => proof() }, { label: 'New mind map', run: () => newDrawing('mindmap') }, { label: 'New state machine', run: () => newDrawing('statemachine') }, { label: 'Properties of this note', run: openProps }, { label: 'Copy a link to this paragraph', run: run(copyBlockLink) }, { label: 'Begin a new part of the page here', hint: 'A note of its own on the canvas', run: cutHere }, { label: 'Insert a table, board or calendar of notes', run: () => viewMenu(head, true) }, { label: 'Insert a template', run: run(insertTemplate) }, { label: 'Save this note as a template', run: run(saveTemplate) }, { label: 'Version history', run: run(versions) }, { label: 'Read aloud, or stop', run: readAloud }, { label: 'Replay the drawing', run: () => { if (mode === 'page') setMode('canvas'); setTimeout(() => board.replay(), 60); } }] : []),
     { label: 'Switch between the plain and the dense style', run: () => { localStorage.setItem('inkmap.look', document.documentElement.dataset.look === 'dense' ? 'plain' : 'dense'); rethemed(); layout(); } },
     ...([['Larger text', 1], ['Smaller text', -1]] as const).map(([label, n]) => ({ label, hint: `${sizeOf()} %`, run: () => { hooks.size(SIZES[Math.max(0, Math.min(SIZES.length - 1, SIZES.indexOf(sizeOf()) + n))]); toast(`Text size ${sizeOf()} %`); } })),
-    { label: 'Blog: write and publish posts', run: () => openBlog() }, { label: 'Book: write in Typst and see the pages', run: () => openBook() }, { label: 'Catalogs: the files on your discs and devices', run: () => openKatalog() }, { label: 'Disc writer: burn CD, DVD and Blu-ray', run: () => openBurn() },
+    { label: 'Blog: write and publish posts', run: () => openBlog() }, { label: 'Book: write in Typst and see the pages', run: () => openBook() }, { label: 'Projects: issues, board and backlog', run: () => openProjects() }, { label: 'Catalogs: the files on your discs and devices', run: () => openKatalog() }, { label: 'Disc writer: burn CD, DVD and Blu-ray', run: () => openBurn() },
     { label: 'Import from OneNote, Word or the web', run: importMenu },
     ...(cur ? [{ label: 'Paper copy of this note as QR codes', run: run(paperCopy) }] : []), { label: 'Paper copy of any file as QR codes', run: paperFile }, ...(cur ? [{ label: 'Disc copy of this note as QR codes', run: run(() => discCopy()) }] : []), { label: 'Disc copy of any file as QR codes', run: discFile }, { label: 'Restore from QR pages', run: () => paperRestore() },
     ...(cur?.path.startsWith(FOLDER) ? [{ label: 'Use this template for new notes in…', run: run(assignTemplate) }] : []),
@@ -1170,6 +1171,10 @@ const blogView = new BlogView({ render: md => render(md), rich: html => toMarkdo
 const openBlog = run(async () => { board.finishEditing(); await flush(); screen = 'blog'; layout(); drawSide(); await blogView.load(); });
 const bookView = new BookView({ fail: e => fail(e), save: (f, name) => download(f, name) });
 const openBook = run(async () => { board.finishEditing(); await flush(); screen = 'book'; layout(); drawSide(); await bookView.load(); });
+const trackerView = new TrackerView({ notes: () => index.notes, projects: () => shelf.projects, save: async p => { await setShelf({ projects: p }); },
+  create: async (path, md) => { await flushAll(); await api.create(path, { md, board: newBoard() }); await refresh(); }, edit: editNote, open: p => void run(async (path: string) => { await openNote(path); openProps(); })(p),
+  folders: () => [...new Set(index.notes.map(n => n.path.slice(0, n.path.lastIndexOf('/'))).filter(Boolean))].sort(), fail: e => fail(e) });
+const openProjects = run(async () => { board.finishEditing(); await flush(); screen = 'projects'; layout(); drawSide(); trackerView.show(); });
 const katalogView = new KatalogView(e => fail(e));
 const openKatalog = run(async () => { board.finishEditing(); await flush(); screen = 'katalog'; layout(); drawSide(); await katalogView.load(); });
 const burnView = new BurnView(e => fail(e), { note: () => !!cur, codes: file => void run(() => discCopy(file))(), back: d => void paperRestore(d) });
@@ -1302,6 +1307,7 @@ const nowBtn = h('button', { type: 'button', cls: 'nav', title: 'Choose one thin
 const moreBtn = h('button', { type: 'button', cls: 'nav less', onclick: () => setWant('calm', !want('calm')) }, icon('more'), 'More');
 const blogBtn = h('button', { type: 'button', cls: 'nav not-app', title: 'Write and publish the posts of your blog', onclick: () => openBlog() }, icon('blog'), 'Blog');
 const bookBtn = h('button', { type: 'button', cls: 'nav not-app', title: 'Write a book in Typst and see its pages', onclick: () => openBook() }, icon('book'), 'Book');
+const projectsBtn = h('button', { type: 'button', cls: 'nav extra', title: 'Projects: issues on a board, a backlog with sprints, and a list', onclick: () => openProjects() }, icon('project'), 'Projects');
 const katalogBtn = h('button', { type: 'button', cls: 'nav extra not-app', title: 'Lists of the files on your discs and devices, to search while they are away', onclick: () => openKatalog() }, icon('catalog'), 'Catalogs');
 const burnBtn = h('button', { type: 'button', cls: 'nav extra not-app', title: 'Burn images, files and audio to CD, DVD and Blu-ray; copy discs into images', onclick: () => openBurn() }, icon('disc'), 'Disc writer');
 const markedBtn = h('button', { type: 'button', cls: 'nav extra', onclick: () => openMarked() }, icon('star'), 'Marked');
@@ -1315,7 +1321,7 @@ const tagsHead = h('p', { cls: 'tree-head extra' }, 'Tags');
 const side = h('aside', { cls: 'side', 'aria-label': 'Sidebar' },
   h('div', { cls: 'brand' }, h('button', { type: 'button', cls: 'space', title: 'InkMap: settings, commands, sync, light or dark', onclick: (e: MouseEvent) => spaceMenu(e.currentTarget as HTMLElement) }, h('img', { src: '/icon.svg', alt: '', width: '24', height: '24' }), h('b', {}, 'InkMap'), icon('pick')), iconBtn('menu', 'Hide the sidebar', () => showSide(false))),
   h('div', { cls: 'search-row' }, h('div', { cls: 'search' }, icon('search'), search, iconBtn('filter', 'Filters, saved searches, find and replace', e => filterMenu(e.currentTarget as HTMLElement))), iconBtn('plus', 'New note', () => newNote(), { cls: 'ib new' })),
-  h('div', { cls: 'navs' }, nowBtn, h('div', { cls: 'nav-row' }, h('button', { type: 'button', cls: 'nav', onclick: () => journal() }, icon('journal'), 'Journal'), calBtn), tasksBtn, blogBtn, bookBtn, katalogBtn, burnBtn, markedBtn, mapBtn, aiBtn,
+  h('div', { cls: 'navs' }, nowBtn, h('div', { cls: 'nav-row' }, h('button', { type: 'button', cls: 'nav', onclick: () => journal() }, icon('journal'), 'Journal'), calBtn), tasksBtn, blogBtn, bookBtn, projectsBtn, katalogBtn, burnBtn, markedBtn, mapBtn, aiBtn,
     h('button', { type: 'button', cls: 'nav', title: 'Settings: handwriting, encryption, sync, assistant, plugins, shortcuts', onclick: () => openSettings() }, icon('gear'), 'Settings'), moreBtn),
   h('div', { cls: 'scroll' }, clashBtn, tree, tagsHead, tags, h('p', { cls: 'tree-head' }, 'Others'),
     h('button', { type: 'button', cls: 'nav', title: 'New from a template, or make one', onclick: (e: MouseEvent) => newMenu(e.currentTarget as HTMLElement) }, icon('template'), 'Templates'),
@@ -1366,7 +1372,7 @@ function dropOn(el: HTMLElement, p: string, dir: string, sorted: (dir: string) =
   }));
 }
 function drawSide() {
-  calBtn.setAttribute('aria-pressed', String(screen === 'journal')); mapBtn.setAttribute('aria-pressed', String(screen === 'map')); tasksBtn.setAttribute('aria-pressed', String(screen === 'tasks')); blogBtn.setAttribute('aria-pressed', String(screen === 'blog')); bookBtn.setAttribute('aria-pressed', String(screen === 'book')); katalogBtn.setAttribute('aria-pressed', String(screen === 'katalog')); burnBtn.setAttribute('aria-pressed', String(screen === 'burn')); markedBtn.setAttribute('aria-pressed', String(screen === 'marked'));
+  calBtn.setAttribute('aria-pressed', String(screen === 'journal')); mapBtn.setAttribute('aria-pressed', String(screen === 'map')); tasksBtn.setAttribute('aria-pressed', String(screen === 'tasks')); blogBtn.setAttribute('aria-pressed', String(screen === 'blog')); bookBtn.setAttribute('aria-pressed', String(screen === 'book')); projectsBtn.setAttribute('aria-pressed', String(screen === 'projects')); katalogBtn.setAttribute('aria-pressed', String(screen === 'katalog')); burnBtn.setAttribute('aria-pressed', String(screen === 'burn')); markedBtn.setAttribute('aria-pressed', String(screen === 'marked'));
   const list = tree.parentElement, top = list?.scrollTop ?? 0;
   clashBtn.hidden = !index.clashes; clashBtn.replaceChildren(icon('warn'), `${index.clashes} conflicting ${index.clashes === 1 ? 'copy' : 'copies'}`);
   if (filter.q) tree.replaceChildren(...(hits.length ? hits.map(x => row(x.path, 0, x.snippet || folderOf(x.path))) : [h('p', { cls: 'muted' }, hasModel ? 'No notes match.' : 'No notes match. To search handwriting, set it up in Settings.')]));
@@ -1418,7 +1424,25 @@ function drawPanel() {
   const heads = headings(cur.md);
   panel.replaceChildren(...(heads.length ? [h('h2', {}, 'On this page'), ...heads.map(x => { const b = link(x.text, '', false, () => goLine(x.line, x.text)); b.style.paddingLeft = `${10 + (x.level - 1) * 12}px`; return b; })] : []),
     h('h2', {}, 'Linked from'), ...(back.length ? back.map(n => link(baseName(n.path), n.excerpt.replace(/[#*[\]`]/g, '').slice(0, 90), false, () => run(openNote)(n.path))) : [h('p', { cls: 'muted' }, 'No notes link here yet.')]),
-    h('h2', {}, 'Links to'), ...(out.length ? out.map(l => link(baseName(l), resolve(l) ? '' : 'Not created yet', !resolve(l), () => openTarget(l))) : [h('p', { cls: 'muted' }, 'Type [[ on the page, or select ink and choose Link.')]));
+    h('h2', {}, 'Links to'), ...(out.length ? out.map(l => link(baseName(l), resolve(l) ? '' : 'Not created yet', !resolve(l), () => openTarget(l))) : [h('p', { cls: 'muted' }, 'Type [[ on the page, or select ink and choose Link.')]),
+    ...commentsOf(cur.board.comments ?? []));
+}
+/** What was said about the open note, with a field to add to it. Comments are kept with the note, so they travel and are found by search. */
+function commentsOf(all: Remark[]): Node[] {
+  const set = (next: Remark[]) => { board.setComments(next); drawPanel(); };
+  const say = h('textarea', { rows: 2, placeholder: 'Write a comment', 'aria-label': 'Write a comment', oninput: () => { add.disabled = !say.value.trim(); } });
+  const add = h('button', { type: 'button', cls: 'primary', disabled: true, onclick: run(async () => {
+    const text = say.value.trim(); if (!text) return;
+    let who = localStorage.getItem('inkmap.me') ?? '';
+    if (!who) { who = (await ask({ title: 'Your name, to sign comments with', placeholder: 'Name', ok: 'Use this name' }))?.trim().slice(0, 60) ?? ''; if (!who) return; localStorage.setItem('inkmap.me', who); }
+    set([...(cur?.board.comments ?? []), { id: uid(), who, at: Date.now(), text: text.slice(0, 4000) }]);
+  }) }, 'Add comment');
+  const open = all.filter(c => !c.done).length;
+  return [h('h2', {}, all.length ? `Comments (${open} open${all.length > open ? `, ${all.length - open} settled` : ''})` : 'Comments'),
+    ...all.map(c => h('div', { cls: `remark${c.done ? ' done' : ''}` }, h('small', {}, `${c.who} · ${new Date(c.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`), h('p', {}, c.text),
+      h('div', { cls: 'remark-do' }, h('button', { type: 'button', onclick: () => set(all.map(x => (x.id === c.id ? { ...x, done: x.done ? undefined : true } : x))) }, c.done ? 'Open again' : 'Settle'),
+        h('button', { type: 'button', onclick: run(async () => { if (await confirmBox('Remove this comment?', c.text.slice(0, 200), 'Remove')) set(all.filter(x => x.id !== c.id)); }) }, 'Remove')))),
+    h('div', { cls: 'remark-new' }, say, add)];
 }
 
 // ---- a look at a linked note ----
@@ -1572,14 +1596,14 @@ const blank = h('div', { cls: 'blank' }, h('p', {}, 'No note is open.'), h('butt
 const head = h('header', { cls: 'head' }, iconBtn('menu', 'Show or hide the sidebar', () => showSide(document.body.classList.contains('side-off'))),
   seg, h('div', { cls: 'names' }, crumb, title, days), tagRow, status, h('span', { cls: 'break' }), recBtn, readBtn, linksBtn, iconBtn('more', 'Note actions', e => noteMenu(e.currentTarget as HTMLElement)),
   PANE && iconBtn('open', 'Move into a tab', () => { if (cur) void mainPane()?.open(cur.path, 'tab').catch(fail); }), PANE && iconBtn('close', 'Close this pane', () => { void mainPane()?.close().catch(fail); }));
-const mainEl = h('main', {}, page, board.el, map.el, tasksEl, markedEl, journalView.el, blogView.el, bookView.el, katalogView.el, burnView.el, blank, panel, plugins.el, talk.el);
+const mainEl = h('main', {}, page, board.el, map.el, tasksEl, markedEl, journalView.el, blogView.el, bookView.el, katalogView.el, trackerView.el, burnView.el, blank, panel, plugins.el, talk.el);
 const work = h('div', { cls: 'work' }, tabBar, h('div', { cls: 'sheet' }, nowBar.el, head, wasBar, mainEl, sound.el));
 document.body.classList.toggle('pane', PANE);
 document.getElementById('app')!.append(side, work, split, sound.pill, dictate.el, speech.bar, h('button', { type: 'button', cls: 'txt unfocus', onclick: () => focusMode() }, 'Show everything'));
 function layout() {
   const note = screen === 'note' && !!cur;
   page.hidden = !note || mode === 'canvas'; board.el.hidden = !note || mode === 'page';
-  map.el.hidden = screen !== 'map'; tasksEl.hidden = screen !== 'tasks'; markedEl.hidden = screen !== 'marked'; recBtn.hidden = !note || PANE; recBtn.classList.toggle('has', !!cur?.board.audio?.length); if (!note) sound.close(); journalView.el.hidden = screen !== 'journal'; if (screen !== 'blog' && !blogView.el.hidden) void blogView.leave(); blogView.el.hidden = screen !== 'blog'; if (screen !== 'book' && !bookView.el.hidden) void bookView.leave(); bookView.el.hidden = screen !== 'book'; katalogView.el.hidden = screen !== 'katalog'; if (screen !== 'burn') burnView.leave(); burnView.el.hidden = screen !== 'burn'; blank.hidden = screen !== 'note' || !!cur; panel.hidden = !note || !panelOpen;
+  map.el.hidden = screen !== 'map'; tasksEl.hidden = screen !== 'tasks'; markedEl.hidden = screen !== 'marked'; recBtn.hidden = !note || PANE; recBtn.classList.toggle('has', !!cur?.board.audio?.length); if (!note) sound.close(); journalView.el.hidden = screen !== 'journal'; if (screen !== 'blog' && !blogView.el.hidden) void blogView.leave(); blogView.el.hidden = screen !== 'blog'; if (screen !== 'book' && !bookView.el.hidden) void bookView.leave(); bookView.el.hidden = screen !== 'book'; katalogView.el.hidden = screen !== 'katalog'; trackerView.el.hidden = screen !== 'projects'; if (screen !== 'burn') burnView.leave(); burnView.el.hidden = screen !== 'burn'; blank.hidden = screen !== 'note' || !!cur; panel.hidden = !note || !panelOpen;
   head.classList.toggle('bare', !note); readBtn.hidden = !note || mode === 'canvas';
   linksBtn.setAttribute('aria-pressed', String(panelOpen));
   for (const b of seg.children) b.setAttribute('aria-pressed', String((b as HTMLElement).dataset.m === mode));

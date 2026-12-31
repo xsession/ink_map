@@ -13,6 +13,7 @@ import { makeRecovery, openRecovery, parseCopy, PlainStore, SecretStore, unwrapK
 export { VaultError };
 
 const hash = (s: string | null) => (s === null ? '' : createHash('sha256').update(s).digest('hex').slice(0, 20));
+import { cleanProjects } from '../src/tracker.ts';
 const INK = '.ink.json', KEYS = '.inkmap/vault.json', LAYOUT = '.inkmap/map.json', SHELF = '.inkmap/shelf.json', SOUND = '.inkmap/recording', HISTORY = '.inkmap/history', PLUGINS = '.inkmap/plugins';
 const SNAP_EVERY = 10 * 60_000, SNAP_KEEP = 60;
 const EMPTY_KEY = Buffer.alloc(0);
@@ -27,6 +28,7 @@ function tidyShelf(s: Shelf): Shelf {
     marks: (Array.isArray(s.marks) ? s.marks : []).filter(m => Array.isArray(m) && isMark(String(m[0])) && !MARKS.some(d => d[0] === m[0])).map((m): [string, string] => [m[0], String(m[1] ?? '').slice(0, 40)]).slice(0, 40),
     searches: (Array.isArray(s.searches) ? s.searches : []).filter(x => typeof x?.name === 'string' && typeof x.q === 'string' && x.q.trim()).map(x => ({ name: x.name.slice(0, 80), q: x.q.slice(0, 500) })).slice(0, 60),
     kinds: Object.fromEntries(obj(s.kinds).filter(([, k]) => KINDS.some(x => x[0] === k))) as Shelf['kinds'],
+    projects: cleanProjects(s.projects),
   };
 }
 export { fold };
@@ -434,7 +436,7 @@ export class Vault {
       const body = md ?? '', props = propsOf(body), aliases = frontList(body, 'aliases'), holds = [...(board.items.some(i => i.t === 'image') || /!\[/.test(body) ? ['picture'] : []), ...(board.items.some(i => i.t === 'pdf') ? ['pdf'] : []), ...(board.items.some(i => i.t === 'file') || /(?<!!)\[[^\]]*\]\(assets\//.test(body) ? ['file'] : [])], typed = boardText(board), files = [...new Set(board.items.flatMap(i => (i.t === 'pdf' || i.t === 'image' ? [i.src] : [])).concat([...body.matchAll(/assets\/[0-9a-f]{16}\.(?:png|jpg|webp|gif|avif)/g)].map(m => m[0])))];
       const texts = await Promise.all(files.map(p => this.text(p + '.txt'))), pdfText = texts.filter(Boolean).join('\n'), unread = files.filter((_, k) => texts[k] === null);
       const written = (board.ocr ?? []).map(l => l.text).join('\n'), tasks = parseTasks(body, id);
-      next.set(id, { stamp, tasks, text: `${body}\n${typed}\n${(board.audio ?? []).map(r => r.name ?? '').join('\n')}\n${pdfText}`, ink: written, info: {
+      next.set(id, { stamp, tasks, text: `${body}\n${typed}\n${(board.audio ?? []).map(r => r.name ?? '').join('\n')}\n${(Array.isArray(board.comments) ? board.comments : []).map(c => (typeof c?.text === 'string' ? c.text : '')).join('\n')}\n${pdfText}`, ink: written, info: {
         path: id, mtime, tags: parseTags(`${body}\n${typed}`), links: [...new Set([...parseLinks(body), ...boardLinks(board)])],
         ...(locked && { locked }), ...(Object.keys(props).length && { props }), ...(aliases.length && { aliases }), ...(holds.length && { holds }), ...(unread.length && { unread }), sound: board.audio?.length ?? 0, strokes: board.items.filter(i => i.t === 'stroke').length, items: board.items.length,
         excerpt: (pageText(body).trim() || typed || written).slice(0, 280), ...(id.startsWith(FOLDER) && { uses: templateUses(body) }),
@@ -552,7 +554,7 @@ export class Vault {
   }
   private pluginFile(id: string) { if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id)) throw new VaultError(400, 'Invalid plugin'); return `${PLUGINS}/${id}.json`; }
   async shelf(): Promise<Shelf> {
-    const none: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [], searches: [], kinds: {} };
+    const none: Shelf = { pins: [], order: {}, colors: {}, sort: 'name', marks: [], searches: [], kinds: {}, projects: [] };
     try { return tidyShelf({ ...none, ...JSON.parse((await this.text(SHELF)) ?? '{}') }); } catch (e) { if (e instanceof VaultError) throw e; return none; }
   }
   private async writeShelf(s: Shelf) { await (await this.store()).write(SHELF, Buffer.from(JSON.stringify(s, null, 1))); }
