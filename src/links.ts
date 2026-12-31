@@ -98,16 +98,15 @@ export function boardLinks(b: Board): string[] {
 }
 
 export function rewriteBoard(b: Board, map: (target: string) => string | null): Board {
-  return {
-    ...b,
-    items: b.items.map(i => {
-      const n = { ...i };
-      if (n.link) n.link = map(n.link) ?? n.link;
-      if (n.t === 'note') n.note = map(n.note) ?? n.note;
-      if (n.t === 'card') n.text = rewriteLinks(n.text, map);
-      return n;
-    }),
+  const one = (i: Board['items'][number]) => {
+    const n = { ...i };
+    if (n.link) n.link = map(n.link) ?? n.link;
+    if (n.t === 'note') n.note = map(n.note) ?? n.note;
+    if (n.t === 'card') n.text = rewriteLinks(n.text, map);
+    return n;
   };
+  // The pages that are not shown hold links too.
+  return { ...b, items: b.items.map(one), ...(b.pages && { pages: b.pages.map(p => ({ ...p, items: (p.items ?? []).map(one) })) }) };
 }
 
 /** Everything typed on a board: cards and handwriting captions. */
@@ -115,6 +114,8 @@ export function boardText(b: Board): string {
   const out = new Set<string>();
   for (const i of b.items) {
     if (i.t === 'card') out.add(i.text);
+    // What is written in a shape is found like any other text.
+    if (i.t === 'shape' && i.text) out.add(i.text);
     if (i.label) out.add(i.label);
     if (i.t === 'file') out.add(i.name);
   }

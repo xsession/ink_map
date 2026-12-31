@@ -62,7 +62,7 @@ import { NowBar } from './now.ts';
 import { applyFonts, fontOf, setFont, setSize, setWidth, SIZES, sizeOf, usedFont, widthOf } from './fonts.ts';
 import { Tabs, howOf, type How } from './tabs.ts';
 import { baseView, newBase, redrawViews } from './views.ts';
-import { emptyBoard, uid, type Board, type Index, type Item, type Marked, type NoteData, type NoteInfo, type PropValue, type Recording, type Replace, type Rev, type Remark, type Shelf, type Task } from './types.ts';
+import { emptyBoard, everyPage, pageWith, sheets, uid, type Board, type Index, type Item, type Marked, type NoteData, type NoteInfo, type PropValue, type Recording, type Replace, type Rev, type Remark, type Shelf, type Task } from './types.ts';
 
 declare const __APP__: boolean;
 // In the Android app the vault runs inside the app; it has to be in place before the first request.
@@ -416,7 +416,7 @@ function goBlock(id: string) {
   const lines = cur?.md.split('\n') ?? [], at = lines.findIndex(l => l.trimEnd().endsWith('^' + id));
   if (at < 0) {
     // The link may point at something on the canvas: a card, a frame, a drawing.
-    if (cur?.board.items.some(i => i.id === id)) { if (mode === 'page') setMode('canvas'); setTimeout(() => board.reveal(id), 60); } else toast('What this link points at is no longer there.');
+    if (cur && everyPage(cur.board).items.some(i => i.id === id)) { if (mode === 'page') setMode('canvas'); setTimeout(() => board.reveal(id), 60); } else toast('What this link points at is no longer there.');
     return;
   }
   if (mode === 'canvas') setMode('both');
@@ -869,7 +869,7 @@ function cutHere() {
 async function frameView(target: string, id: string): Promise<HTMLElement | null> {
   const p = target ? resolve(target) : cur?.path;
   if (!p || info(p)?.locked) return null;
-  const n = cur?.path === p ? cur : await api.read(p), f = n.board.items.find(i => i.id === id);
+  const n0 = cur?.path === p ? cur : await api.read(p), n = { ...n0, board: { ...n0.board, items: pageWith(n0.board, id) } }, f = n.board.items.find(i => i.id === id);
   if (!f || f.t === 'edge') return null;
   const b = bounds(f), frame = f.t === 'shape' && f.frame, inside = new Set(n.board.items.filter(i => { if (i === f || i.t === 'edge') return false; const c = bounds(i); return c.x + c.w / 2 >= b.x && c.x + c.w / 2 <= b.x + b.w && c.y + c.h / 2 >= b.y && c.y + c.h / 2 <= b.y + b.h; }).map(i => i.id));
   const items = frame ? n.board.items.filter(i => inside.has(i.id) || (i.t === 'edge' && inside.has(i.from) && inside.has(i.to))) : [f];
@@ -937,7 +937,7 @@ function noteMenu(at: HTMLElement) {
     ...(cur.board.items.some(i => i.t === 'stroke') ? [{ label: 'Replay the drawing', icon: 'play', run: () => { if (mode === 'page') setMode('canvas'); setTimeout(() => board.replay(), 60); } }] : []),
     ...(__APP__ ? [] : [{ label: cur.secret ? 'Remove the password' : 'Lock with a password…', icon: 'lock', run: run(cur.secret ? unlockNote : lockNote) }]),
     ...(cur.path.startsWith(FOLDER) ? [{ label: 'New note from this template', icon: 'template', run: run(() => fromTemplate(cur!.path)) }, { label: 'Use for new notes in…', icon: 'template', run: run(assignTemplate) }] : []),
-    { label: 'Export canvas as a draw.io file', icon: 'shape', run: run(async () => { if (!cur) return; board.finishEditing(); await flush(); const { toDrawio } = await import('./drawio.ts'), { inkColor } = await import('./render.ts'); download(new Blob([toDrawio({ ...cur.board, items: cur.board.items.filter(i => !i.off) }, c => inkColor(c, false), baseName(cur.path))], { type: 'application/xml' }), `${baseName(cur.path)}.drawio`); }) },
+    { label: 'Export canvas as a draw.io file', icon: 'shape', run: run(async () => { if (!cur) return; board.finishEditing(); await flush(); const { toDrawio, toDrawioPages } = await import('./drawio.ts'), { inkColor } = await import('./render.ts'), pages = sheets(cur.board).map(p => ({ name: p.name, items: p.items.filter(i => !i.off) })); download(new Blob([pages.length > 1 ? toDrawioPages(pages, c => inkColor(c, false)) : toDrawio({ ...cur.board, items: pages[0].items }, c => inkColor(c, false), baseName(cur.path))], { type: 'application/xml' }), `${baseName(cur.path)}.drawio`); }) },
     { label: 'Export canvas as PDF…', icon: 'doc', run: () => menu(at, [...Object.entries(SHEETS).map(([k, s]) => ({ label: `${s[0]} pages`, icon: 'doc', run: run(() => exportCanvas('pdf', k)) })), { label: 'One large page', icon: 'fit', run: run(() => exportCanvas('pdf')) }]) }, { label: 'Export canvas as PNG', icon: 'image', run: run(() => exportCanvas('png')) }, { label: 'Export canvas as SVG', icon: 'shape', run: run(() => exportCanvas('svg')) },
     { label: 'Print page or save as PDF', icon: 'doc', run: () => { setMode('page'); setReading(true); setTimeout(print, 100); } },
     { label: 'Paper copy as QR codes…', icon: 'qr', run: run(paperCopy) },

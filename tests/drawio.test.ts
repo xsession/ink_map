@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deflateRawSync } from 'node:zlib';
 import { align, distribute, snap } from '../src/arrange.ts';
-import { fromDrawio, toDrawio, unpackDrawio } from '../src/drawio.ts';
+import { fromDrawio, fromDrawioPages, toDrawio, toDrawioPages, unpackDrawio } from '../src/drawio.ts';
 import { edgeCurve, edgeHeads, hit, reach, shapePath, shapePoints } from '../src/ink.ts';
 import { CLOSED, closedPoints, textBox, wrap } from '../src/shapes.ts';
-import { emptyBoard, type Edge, type Item, type Shape } from '../src/types.ts';
+import { emptyBoard, everyPage, pageWith, sheets, type Board, type Edge, type Item, type Shape } from '../src/types.ts';
 
 const shape = (kind: Shape['kind'], o: Partial<Shape> = {}): Shape => ({ id: kind, t: 'shape', kind, x: 100, y: 50, w: 160, h: 80, c: 'ink', sw: 2, ...o });
 test('every shape has an outline inside its box, whichever way it was drawn, and a place for its text', () => {
@@ -121,4 +121,19 @@ test('an arrow to a turned shape goes on from the box around it to its outline',
   const side = edgeCurve({ x: -200, y: 60, w: 0, h: 0 }, { x: 79.3, y: 79.3, w: 141.4, h: 141.4 }, { kind: 'straight', sb: 't' }), s2 = reach({ ...side, end: [120, 79.3] }, shapePoints(sq), [150, 150], true);
   assert.ok(s2.end[1] > 90 && s2.end[1] < 125 && s2.d.endsWith(`L${Math.round(s2.end[0] * 10) / 10} ${Math.round(s2.end[1] * 10) / 10}`), `it goes on to the slanted side: ${s2.end}`);
   assert.equal(reach(l, [], [150, 150], true), l);
+});
+test('a canvas with several pages: each keeps its own things, and all of them are found and written to a file', async () => {
+  const a = shape('rect', { id: 'a', text: 'On one' }), b = shape('ellipse', { id: 'b', text: 'On two' }), c = shape('diamond', { id: 'c', text: 'Also on two' });
+  const board: Board = { ...emptyBoard(), items: [b, c], cur: 'p2', pages: [{ id: 'p1', name: 'Overview', items: [a] }, { id: 'p2', name: 'Detail & more', items: [] }, { id: 'p3', name: 'Empty', items: [] }] };
+  assert.deepEqual(sheets(board).map(p => [p.name, p.items.map(i => i.id)]), [['Overview', ['a']], ['Detail & more', ['b', 'c']], ['Empty', []]]);
+  assert.deepEqual(sheets(emptyBoard()).map(p => p.name), ['Page 1']); assert.deepEqual(sheets({ ...board, cur: undefined }).map(p => p.items.length), [2, 0, 0], 'without a word the first page is the one shown');
+  assert.deepEqual(everyPage(board).items.map(i => i.id), ['b', 'c', 'a']); assert.equal(everyPage(emptyBoard()).items.length, 0);
+  assert.deepEqual(pageWith(board, 'a').map(i => i.id), ['a']); assert.deepEqual(pageWith(board, 'c').map(i => i.id), ['b', 'c']); assert.deepEqual(pageWith(board, 'nowhere').map(i => i.id), ['b', 'c']);
+  const xml = toDrawioPages(sheets(board), x => (x === 'ink' ? '#141414' : x));
+  assert.equal(xml.split('<diagram ').length - 1, 3); assert.match(xml, /<diagram name="Detail &amp; more"/);
+  const back = fromDrawioPages(xml); assert.deepEqual(back.map(p => [p.name, p.items.map(i => (i as Shape).text)]), [['Overview', ['On one']], ['Detail & more', ['On two', 'Also on two']], ['Empty', []]]);
+  assert.deepEqual(fromDrawioPages(toDrawio({ ...emptyBoard(), items: [a] }, x => x)).map(p => [p.name, p.items.length]), [['Page-1', 1]]);
+  // Every page of a file that draw.io packed is unpacked, not only the first.
+  const packed = xml.replace(/(<diagram\b[^>]*>)([\s\S]*?)(<\/diagram>)/g, (_, o: string, body: string, e: string) => o + deflateRawSync(Buffer.from(encodeURIComponent(body))).toString('base64') + e);
+  assert.doesNotMatch(packed, /mxCell/); assert.deepEqual(fromDrawioPages(await unpackDrawio(packed)).map(p => p.items.length), [1, 2, 0]);
 });

@@ -8,13 +8,13 @@ import type { Imported } from './pdf.ts';
 import { contentBox, drawInk, edgesOf, INKS, inkColor, isDark, linkGroups, themeAt } from './render.ts';
 import { answer } from './calc.ts';
 import { align, distribute, snap, type Align } from './arrange.ts';
-import { fromDrawio, unpackDrawio } from './drawio.ts';
+import { fromDrawio, fromDrawioPages, unpackDrawio } from './drawio.ts';
 import { flow } from './layout.ts';
 import { unpackEntry } from './drawio.ts';
 import { builtIn, component, fromFile, matches, place, thumb, toFile, type Component, type Library } from './library.ts';
 import { CLOSED, isClosed, SHAPE_NAMES, shapeIcon, textBox } from './shapes.ts';
 import { momentOf } from './sound.ts';
-import { emptyBoard, uid, type Board, type Box, type BoxItem, type Card, type Doc, type Edge, type Layer, type EdgeKind, type Item, type Nib, type Paper, type Recording, type PdfPage, type Place, type Shape, type ShapeKind, type Side, type Stroke } from './types.ts';
+import { emptyBoard, uid, type Board, type Box, type BoxItem, type Card, type Doc, type Edge, type Layer, type Sheet, type EdgeKind, type Item, type Nib, type Paper, type Recording, type PdfPage, type Place, type Shape, type ShapeKind, type Side, type Stroke } from './types.ts';
 
 export type Tool = 'select' | 'pen' | 'marker' | 'eraser' | 'shape' | 'card' | 'connect' | 'pan' | 'room' | 'laser';
 export interface Hooks {
@@ -114,6 +114,7 @@ export class BoardView {
     this.hooks = hooks;
     this.el.append(this.back, this.world, this.front, this.live, this.over, this.bar, this.zoomBar, this.selBar, this.hint);
     // The list of components is a panel of its own: what is typed or scrolled in it stays in it.
+    this.el.append(this.pageBar); this.pageBar.addEventListener('pointerdown', e => e.stopPropagation());
     this.el.append(this.libEl); for (const ev of ['keydown', 'keyup', 'wheel', 'pointerdown', 'dblclick'] as const) this.libEl.addEventListener(ev, e => e.stopPropagation());
     new ResizeObserver(() => this.resize()).observe(this.el);
     const on = <K extends keyof HTMLElementEventMap>(k: K, f: (e: HTMLElementEventMap[K]) => void) => this.live.addEventListener(k, f, { passive: false });
@@ -202,6 +203,52 @@ export class BoardView {
     this.sync(); this.emit(); this.drawBar(); this.redraw();
   }
   private add(...items: Item[]) { this.commit([...this.items, ...items]); }
+  // ---- pages ----------------------------------------------------------------------------------
+  private pageBar = h('nav', { cls: 'pagebar', 'aria-label': 'Pages of the canvas', hidden: true });
+  /** The id of the page that is shown; '' while the canvas is one page. */
+  private curPage(): string { const p = this.board?.pages; return p?.length ? (p.some(x => x.id === this.board.cur) ? this.board.cur! : p[0].id) : ''; }
+  /** Show another page: what lies on this one is put away with it, and the other's things are taken out. */
+  private goPage(id: string) {
+    const pages = this.board.pages ?? [], cur = this.curPage(), target = pages.find(p => p.id === id);
+    if (!target || id === cur) return;
+    this.commitEdit?.(); this.endCut?.(); this.action?.cancel(); this.action = null; this.overlay = null;
+    this.board = { ...this.board, items: target.items ?? [], layers: target.layers, cur: id,
+      pages: pages.map(p => (p.id === cur ? { id: p.id, name: p.name, items: this.items, ...(this.board.layers && { layers: this.board.layers }) } : p.id === id ? { id: p.id, name: p.name, items: [] } : p)) };
+    // Undo belongs to a page: on another one it would take back what cannot be seen.
+    this.sel.clear(); this.undos = []; this.redos = []; this.layer = '';
+    this.sync(); this.emit(); this.drawBar(); this.fit();
+  }
+  private setPages(pages: Sheet[]) { this.board = { ...this.board, pages }; this.emit(); this.drawBar(); }
+  private addPage(items: Item[] = [], name?: string) {
+    this.commitEdit?.();
+    const had = this.board.pages ?? [], first: Sheet = { id: uid(), name: 'Page 1', items: [] }, pages = had.length ? had : [first], made: Sheet = { id: uid(), name: (name ?? `Page ${pages.length + 1}`).slice(0, 40), items };
+    const at = pages.findIndex(p => p.id === (had.length ? this.curPage() : first.id));
+    this.board = { ...this.board, cur: had.length ? this.curPage() : first.id, pages: [...pages.slice(0, at + 1), made, ...pages.slice(at + 1)] };
+    this.goPage(made.id);
+  }
+  private removePage(id: string) {
+    const before = this.board, pages = before.pages ?? [], at = pages.findIndex(p => p.id === id); if (at < 0 || pages.length < 2) return;
+    if (id === this.curPage()) this.goPage(pages[at === 0 ? 1 : at - 1].id);
+    const rest = (this.board.pages ?? []).filter(p => p.id !== id), gone = id === before.cur || (!before.cur && at === 0) ? before.items.length : pages[at].items.length;
+    // With one page left the canvas is a plain canvas again.
+    this.board = rest.length > 1 ? { ...this.board, pages: rest } : { ...this.board, pages: undefined, cur: undefined };
+    this.emit(); this.drawBar();
+    toast(`“${pages[at].name}” is removed${gone ? `, with the ${gone} ${gone === 1 ? 'thing' : 'things'} on it` : ''}.`, { label: 'Put it back', run: () => { this.commitEdit?.(); this.board = { ...before, docHidden: this.board.docHidden, partsOff: this.board.partsOff }; this.sel.clear(); this.undos = []; this.redos = []; this.sync(); this.emit(); this.drawBar(); this.redraw(); } });
+  }
+  private pageMenu2(at: HTMLElement, p: Sheet) {
+    const pages = this.board.pages ?? [], k = pages.findIndex(x => x.id === p.id), swap = (j: number) => { const n = [...pages]; [n[k], n[j]] = [n[j], n[k]]; this.setPages(n); };
+    menu(at, [{ label: 'Rename…', run: async () => { const key = this.key, n = (await ask({ title: 'Name of the page', value: p.name, ok: 'Rename' }))?.trim(); if (n && key === this.key) this.setPages((this.board.pages ?? []).map(x => (x.id === p.id ? { ...x, name: n.slice(0, 40) } : x))); } },
+      ...(k > 0 ? [{ label: 'Move to the left', run: () => swap(k - 1) }] : []), ...(k < pages.length - 1 ? [{ label: 'Move to the right', run: () => swap(k + 1) }] : []),
+      { label: 'Make a copy of it', icon: 'copy', run: () => this.addPage(this.clone(this.items, 0, 0), `${p.name} copy`) },
+      { label: 'Remove the page', icon: 'trash', run: () => this.removePage(p.id) }]);
+  }
+  private drawPages() {
+    const pages = this.board?.pages ?? [], cur = this.curPage();
+    this.pageBar.hidden = pages.length < 2; if (pages.length < 2) return;
+    this.pageBar.replaceChildren(...pages.map(p => { const b = h('button', { type: 'button', 'aria-current': p.id === cur ? 'page' : undefined, title: p.id === cur ? `${p.name}: click for more` : `Show “${p.name}”`,
+      onclick: () => (p.id === cur ? this.pageMenu2(b, p) : this.goPage(p.id)), oncontextmenu: (e: Event) => { e.preventDefault(); if (p.id !== cur) this.goPage(p.id); this.pageMenu2(b, p); } }, p.name); return b; }),
+      h('button', { type: 'button', cls: 'add', title: 'A new page', 'aria-label': 'A new page', onclick: () => this.addPage() }, icon('plus')));
+  }
   // ---- components ---------------------------------------------------------------------------
   private libEl = h('aside', { cls: 'lib-panel', 'aria-label': 'Components', hidden: true });
   private libFind = '';
@@ -667,6 +714,8 @@ export class BoardView {
   }
   /** Bring an item into view and select it. */
   reveal(id: string) {
+    // What is asked for may lie on a page that is not shown.
+    if (!this.items.some(i => i.id === id)) { const on = this.board.pages?.find(p => p.items?.some(i => i.id === id)); if (on) this.goPage(on.id); }
     const i = this.items.find(i => i.id === id);
     if (!i) return;
     const b = bounds(i), w = this.el.clientWidth, hh = this.el.clientHeight, z = Math.min(1.2, Math.max(0.5, this.view.z), (w - 80) / b.w || 1);
@@ -1273,11 +1322,15 @@ export class BoardView {
     const mid = (): [number, number] => [this.view.x + this.el.clientWidth / 2 / this.view.z, this.view.y + this.el.clientHeight / 2 / this.view.z];
     menu(at, [
       { label: 'Picture, PDF or any file…', icon: 'clip', run: () => { const f = h('input', { type: 'file', multiple: true, onchange: () => void this.addFiles([...(f.files ?? [])], ...mid()) }); f.click(); } },
+      { label: 'A new page of the canvas', icon: 'doc', run: () => this.addPage() },
       { label: 'Table…', icon: 'table', run: () => void this.addTable() },
       { label: 'A draw.io diagram…', icon: 'import', run: () => { const f = h('input', { type: 'file', accept: '.drawio,.xml,application/xml,text/xml', onchange: async () => {
         const file = f.files?.[0], key = this.key; if (!file) return;
         try {
-          const items = fromDrawio(await unpackDrawio(await file.text())), box = union(items.filter(i => i.t !== 'edge').map(bounds));
+          const xml = await unpackDrawio(await file.text()), sheets = fromDrawioPages(xml).filter(s => s.items.some(i => i.t !== 'edge'));
+          // A file of several pages brings them in as pages of this canvas.
+          if (sheets.length > 1) { if (key !== this.key) return; const last = sheets.at(-1)!; for (const s of sheets.slice(0, -1)) { const had = this.board.pages ?? [], first: Sheet = { id: uid(), name: 'Page 1', items: [] }, pages = had.length ? had : [first]; this.board = { ...this.board, cur: had.length ? this.curPage() : first.id, pages: [...pages, { id: uid(), name: s.name, items: s.items }] }; } this.addPage(last.items, last.name); const made = this.board.pages!; this.setPages([...made.filter(p => p.id !== this.curPage()), made.find(p => p.id === this.curPage())!]); toast(`${sheets.length} pages came in.`); return; }
+          const items = fromDrawio(xml), box = union(items.filter(i => i.t !== 'edge').map(bounds));
           if (!box) { toast('No diagram was found in this file. InkMap reads files saved by draw.io (diagrams.net).'); return; }
           if (key !== this.key) return;
           const [x, y] = mid(); this.setTool('select'); this.insert(items.map(i => translate(i, x - box.x - box.w / 2, y - box.y - box.h / 2)));
@@ -1310,7 +1363,7 @@ export class BoardView {
     ]);
   }
   private drawBar() {
-    this.drawLib();
+    this.drawLib(); this.drawPages();
     const p = this.prefs, t = p.tool, picked = this.selected().filter(i => 'c' in i);
     const style = t === 'pen' || t === 'marker' || t === 'shape' ? p[t] : null;
     const color = style?.c ?? (picked[0] as { c?: string } | undefined)?.c;

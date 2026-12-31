@@ -14,7 +14,10 @@ const ARROW = { open: 'open', block: 'block', diamond: 'diamond', dot: 'oval' };
 const num = (n: number) => String(Math.round(n * 10) / 10);
 
 /** The board as the text of a draw.io file. `color` turns a name of a colour into #rrggbb. */
-export function toDrawio(board: Board, color: (c: string) => string, name = 'Page-1'): string {
+export function toDrawio(board: Board, color: (c: string) => string, name = 'Page-1'): string { return `<mxfile host="InkMap">${diagram(board, color, name)}</mxfile>\n`; }
+/** Several pages in one draw.io file. */
+export function toDrawioPages(pages: { name: string; items: Item[] }[], color: (c: string) => string): string { return `<mxfile host="InkMap" pages="${pages.length}">${pages.map(p => diagram({ version: 1, paper: 'dots', items: p.items }, color, p.name)).join('')}</mxfile>\n`; }
+function diagram(board: Board, color: (c: string) => string, name: string): string {
   const cells: string[] = [], known = new Set<string>();
   const vertex = (id: string, value: string, style: string, x: number, y: number, w: number, h: number) => { known.add(id); cells.push(`<mxCell id="${esc(id)}" value="${esc(value)}" style="${style}whiteSpace=wrap;html=0;" vertex="1" parent="1"><mxGeometry x="${num(x)}" y="${num(y)}" width="${num(w)}" height="${num(h)}" as="geometry"/></mxCell>`); };
   for (const i of board.items) {
@@ -35,7 +38,7 @@ export function toDrawio(board: Board, color: (c: string) => string, name = 'Pag
       cells.push(`<mxCell id="${esc(i.id)}" value="${esc(i.label ?? '')}" style="${style}" edge="1" parent="1" source="${esc(i.from)}" target="${esc(i.to)}"><mxGeometry relative="1" as="geometry">${i.via?.length ? `<Array as="points">${i.via.map(v => `<mxPoint x="${num(v[0])}" y="${num(v[1])}"/>`).join('')}</Array>` : ''}</mxGeometry></mxCell>`);
     }
   }
-  return `<mxfile host="InkMap"><diagram name="${esc(name)}" id="${uid()}"><mxGraphModel grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" page="0" math="0" shadow="0"><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells.join('')}</root></mxGraphModel></diagram></mxfile>\n`;
+  return `<diagram name="${esc(name)}" id="${uid()}"><mxGraphModel grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" page="0" math="0" shadow="0"><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells.join('')}</root></mxGraphModel></diagram>`;
 }
 
 const unesc = (s: string) => s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (_, e: string) => { const l = e.toLowerCase(); return l === 'amp' ? '&' : l === 'lt' ? '<' : l === 'gt' ? '>' : l === 'quot' ? '"' : l === 'apos' ? "'" : l === 'nbsp' ? ' ' : String.fromCodePoint(l[1] === 'x' ? parseInt(l.slice(2), 16) : Number(l.slice(1))); });
@@ -115,13 +118,23 @@ export function fromDrawio(xml: string): Item[] {
   }
   return [...out, ...edges];
 }
-/** The pages of a draw.io file as XML: draw.io may store a page packed and coded, which is undone here. */
+/** Every page of a draw.io file, by its name, as items. The file has to be unpacked first (see `unpackDrawio`). */
+export function fromDrawioPages(xml: string): { name: string; items: Item[] }[] {
+  const out = [...xml.matchAll(/<diagram\b([^>]*)>[\s\S]*?<\/diagram>/g)].map((m, k) => ({ name: unesc(/\bname="([^"]*)"/.exec(m[1])?.[1] ?? '').trim().slice(0, 40) || `Page ${k + 1}`, items: fromDrawio(m[0]) }));
+  return out.length ? out : [{ name: 'Page 1', items: fromDrawio(xml) }];
+}
+/** The pages of a draw.io file as XML: draw.io may store a page packed and coded, which is undone here for each of them. */
 export async function unpackDrawio(file: string): Promise<string> {
-  const m = /<diagram\b[^>]*>([\s\S]*?)<\/diagram>/.exec(file), inner = m?.[1].trim() ?? '';
-  if (!m || !inner || inner.startsWith('<')) return file;
-  const bytes = Uint8Array.from(atob(inner.replace(/\s+/g, '')), c => c.charCodeAt(0));
-  const text = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
-  return file.replace(m[1], decodeURIComponent(text));
+  let out = '', at = 0;
+  for (const m of file.matchAll(/(<diagram\b[^>]*>)([\s\S]*?)(<\/diagram>)/g)) {
+    const inner = m[2].trim(); let body = m[2];
+    if (inner && !inner.startsWith('<')) {
+      const bytes = Uint8Array.from(atob(inner.replace(/\s+/g, '')), c => c.charCodeAt(0));
+      body = decodeURIComponent(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text());
+    }
+    out += file.slice(at, m.index) + m[1] + body + m[3]; at = m.index + m[0].length;
+  }
+  return out + file.slice(at);
 }
 /** One entry of a draw.io library as XML: such an entry is either XML already or packed like a page. */
 export async function unpackEntry(xml: string): Promise<string> {

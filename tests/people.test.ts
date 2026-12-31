@@ -28,3 +28,16 @@ test('the list of notes says who is named, who watches and how many comments are
   assert.deepEqual((await v.search('gutter')).map(x => x.path), ['Plan']);
   await fs.rm(dir, { recursive: true });
 });
+test('what is written in a shape, on any page of the canvas, is found by search', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'inkmap-pages-')), v = new Vault(dir);
+  const made = await v.create('Diagram', '');
+  const shape = (id: string, text: string) => ({ id, t: 'shape' as const, kind: 'round' as const, x: 0, y: 0, w: 100, h: 50, c: 'ink', sw: 2, text });
+  await v.save('Diagram', made.rev, undefined, { ...made.board, items: [shape('a', 'Zeppelin on the page that is shown')], cur: 'p1', pages: [{ id: 'p1', name: 'One', items: [] }, { id: 'p2', name: 'Two', items: [shape('b', 'Submarine on the other page, see [[Plan]] and @Anna')] }] });
+  assert.deepEqual((await v.search('zeppelin')).map(x => x.path), ['Diagram']); assert.deepEqual((await v.search('submarine')).map(x => x.path), ['Diagram']);
+  const info = (await v.index()).notes.find(x => x.path === 'Diagram')!; assert.equal(info.items, 2, 'the things of all pages are counted'); assert.deepEqual(info.mentions, ['anna']);
+  // A note that is renamed is renamed in the links on every page.
+  await v.create('Plan', 'x'); await v.save('Diagram', (await v.read('Diagram')).rev, undefined, { ...(await v.read('Diagram')).board, pages: [{ id: 'p1', name: 'One', items: [] }, { id: 'p2', name: 'Two', items: [{ id: 'c', t: 'card', x: 0, y: 0, w: 200, h: 40, text: 'See [[Plan]]', c: 'ink' }] }] });
+  await v.rename('Plan', 'Roadmap');
+  assert.equal(((await v.read('Diagram')).board.pages![1].items[0] as { text: string }).text, 'See [[Roadmap]]');
+  await fs.rm(dir, { recursive: true });
+});

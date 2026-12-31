@@ -68,6 +68,8 @@ export interface Recording { id: string; src: string; at: number; ms: number; na
   gaps?: [ms: number, len: number][];
   /** Lines typed meanwhile: how far into the sound, and their text. */
   typed?: [ms: number, line: string][] }
+/** One page of a canvas that has several: its name, and what lies on it while another page is shown. */
+export interface Sheet { id: string; name: string; items: Item[]; layers?: Layer[] }
 /** A layer of the canvas: what lies in it can be hidden, or kept from being changed. */
 export interface Layer { id: string; name: string; hidden?: true; locked?: true }
 /** A comment on a note, or on a passage of it: who wrote it and when; `done` once it is settled. */
@@ -75,6 +77,11 @@ export interface Remark { id: string; who: string; at: number; text: string; don
 export interface Board { version: 1; paper: Paper; items: Item[]; docHidden?: boolean;
   /** Parts of the page that are not shown on the canvas. */
   partsOff?: string[]; ocr?: InkLine[]; places?: Place[]; audio?: Recording[];
+  /**
+   * The pages of the canvas, in their order, when there is more than one. The page that is shown has its things in
+   * `items` and its layers in `layers`, and stands here without them; `cur` is its id.
+   */
+  pages?: Sheet[]; cur?: string;
   /** The layers of the canvas from the lowest up, above the one that everything without a layer lies in. */
   layers?: Layer[];
   /** What was said about the note, oldest first. */
@@ -222,3 +229,9 @@ export interface BurnJob { state: 'idle' | 'working' | 'done' | 'failed'; title:
 export interface BurnState { /** Discs can be written here: on Linux and on Windows. */ able: boolean; os: import('./burnplan.ts').Os; /** The burning programs of Linux, and whether each is installed. */ tools: Record<string, boolean>; drives: import('./burnplan.ts').Drive[]; job: BurnJob }
 /** Time tracking through an ActivityWatch on the computer where InkMap runs. */
 export interface ActivityState { on: boolean; url: string; reachable: boolean; version: string; error: string }
+/** The board with the things of all its pages in one list: for finding text, links and items wherever they lie. */
+export const everyPage = (b: Board): Board => (b.pages?.some(p => p.items?.length) ? { ...b, items: [...b.items, ...b.pages.flatMap(p => (Array.isArray(p.items) ? p.items : []))] } : b);
+/** The things of the page an item lies on, or of the page that is shown if it is on none. */
+export const pageWith = (b: Board, id: string): Item[] => (b.items.some(i => i.id === id) ? b.items : b.pages?.find(p => p.items?.some(i => i.id === id))?.items ?? b.items);
+/** The pages of a board in their order, each with its things; a board without pages is one page. */
+export const sheets = (b: Board): { id: string; name: string; items: Item[] }[] => (b.pages?.length ? b.pages.map(p => ({ id: p.id, name: p.name, items: p.id === (b.cur ?? b.pages![0].id) ? b.items : p.items ?? [] })) : [{ id: '', name: 'Page 1', items: b.items }]);

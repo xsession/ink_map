@@ -487,12 +487,22 @@ The canvas draws diagrams the way draw.io does, beside the ink.
 Your libraries are kept with the notes folder, so they are there on every device that opens it. Pictures, PDF pages
 and parts of the page are not kept in a component.
 
+- **Pages:** a canvas can have several pages. *Insert → A new page of the canvas* makes the second one; from then
+  on the pages stand as tabs beside the zoom, with a plus for more. Click a tab to show that page, and click the tab
+  of the page that is shown for its menu: rename, move left or right, make a copy, or remove. A removed page can be
+  put back from the message that follows. Each page has its own things, its own layers and its own Undo.
+  Search, links to things on the canvas and the renaming of notes reach every page, and a link to something on
+  another page shows that page.
+
 Things to know: a turned shape goes into a PDF as a picture of itself. Locking or hiding a layer uses the same mark
 as *Fix in place*, so unlocking a layer also frees what was fixed in it one by one. Showing and hiding layers is not
 taken back by Undo. Cards and pictures are not turned. draw.io files carry turning and the points of arrows both
-ways; layers and several pages do not go across.
+ways, and so do pages: a canvas of several pages is written as a file of several pages, and a file of several
+pages comes in as pages. Layers do not go across. Pictures, PDF and SVG exports show the page that is on screen.
+Find and replace across notes reaches the page that is shown, not the others. The text of the note itself stands
+on one page of the canvas only.
 
-Not there: several pages in one file, and layouts other than the flow.
+Not there: layouts other than the flow.
 
 ### Arrows between things on the canvas
 

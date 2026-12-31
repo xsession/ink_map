@@ -6,7 +6,7 @@ import { baseName, boardLinks, boardText, isMark, MARKS, parseLinks, parseMarks,
 import { KINDS, propsOf } from '../src/props.ts';
 import { fold, meets, parseQuery, type Term } from '../src/query.ts';
 import { FOLDER, templateUses } from '../src/templates.ts';
-import { emptyBoard, type Board, type Change, type Clash, type Hit, type Index, type MapLayout, type Marked, type NoteData, type NoteInfo, type Replace, type Rev, type Settle, type Shelf, type Task, type Trashed, type Unfinished, type Version } from '../src/types.ts';
+import { everyPage, emptyBoard, type Board, type Change, type Clash, type Hit, type Index, type MapLayout, type Marked, type NoteData, type NoteInfo, type Replace, type Rev, type Settle, type Shelf, type Task, type Trashed, type Unfinished, type Version } from '../src/types.ts';
 import { mergeBoard } from './merge.ts';
 import { isSealed, seal, unseal } from './seal.ts';
 import { makeRecovery, openRecovery, parseCopy, PlainStore, SecretStore, unwrapKey, VaultError, wrapKey, type Copy, type KeyFile, type Store } from './store.ts';
@@ -440,7 +440,8 @@ export class Vault {
       if (hit?.stamp === stamp) { next.set(id, hit); continue; }
       const { md: file, ink } = await this.raw(id), locked = isSealed(file), md = locked ? '' : file;
       let board = emptyBoard();
-      try { board = this.parseBoard(ink, id); } catch { /* still list the note; opening it reports the damage */ }
+      // For the list of notes, what lies on any page of the canvas counts.
+      try { board = everyPage(this.parseBoard(ink, id)); } catch { /* still list the note; opening it reports the damage */ }
       const body = md ?? '', props = propsOf(body), aliases = frontList(body, 'aliases'), holds = [...(board.items.some(i => i.t === 'image') || /!\[/.test(body) ? ['picture'] : []), ...(board.items.some(i => i.t === 'pdf') ? ['pdf'] : []), ...(board.items.some(i => i.t === 'file') || /(?<!!)\[[^\]]*\]\(assets\//.test(body) ? ['file'] : [])], typed = boardText(board), files = [...new Set(board.items.flatMap(i => (i.t === 'pdf' || i.t === 'image' ? [i.src] : [])).concat([...body.matchAll(/assets\/[0-9a-f]{16}\.(?:png|jpg|webp|gif|avif)/g)].map(m => m[0])))];
       const texts = await Promise.all(files.map(p => this.text(p + '.txt'))), pdfText = texts.filter(Boolean).join('\n'), unread = files.filter((_, k) => texts[k] === null);
       const written = (board.ocr ?? []).map(l => l.text).join('\n'), tasks = parseTasks(body, id);
