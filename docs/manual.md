@@ -438,7 +438,8 @@ the blog and the book.
   with the knob stays; a click on it brings the part back at the size it had.
 - Sizes are remembered on the device, each part by itself.
 
-The **calendar** is in the right sidebar, above the links of the open note: the month with the days that have a
+The right sidebar is shown beside a note unless you close it; its button at the top right of the note closes it and
+brings it back, also after it was folded away. The **calendar** is at its top, above the links of the open note: the month with the days that have a
 journal note, the tasks due as a dot, and the week numbers. A click on a day or week opens its note. The button
 beside *Journal* opens the right sidebar; the square at the top right of the month shows the whole month with a
 picture of each day, as before.

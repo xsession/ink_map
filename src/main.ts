@@ -51,7 +51,7 @@ import { KatalogView } from './katalogui.ts';
 import { TrackerView } from './trackerui.ts';
 import { CRAFT, craftFor, openCraft, type Craft } from './craft.ts';
 import { noteHtml, sheetsToMarkdown, tablesHtml, tablesOf } from './office.ts';
-import { sizers } from './sizer.ts';
+import { folded, sizers, unfold } from './sizer.ts';
 import { addIdea, dropIdea, IDEAS, ideasOf, ideaText, tickIdea, type Idea } from './ideas.ts';
 import { issuesOf, newIssue, nextNumber } from './tracker.ts';
 import { ChatView } from './chatui.ts';
@@ -927,7 +927,8 @@ const editTags = run(async () => {
 const readBtn = h('button', { type: 'button', cls: 'txt read', title: 'Edit or read' + keys.hint('page'), onclick: () => setReading(!reading) }, 'Edit');
 const seg = h('div', { cls: 'seg', role: 'group', 'aria-label': 'View' }, ...(['page', 'both', 'canvas'] as Mode[]).map(m => { const [i, short, long] = { page: ['doc', 'Page', 'Page: the text of the note'], both: ['both', 'Both', 'Page and canvas side by side'], canvas: ['shape', 'Canvas', 'Canvas: draw and arrange'] }[m]; return h('button', { type: 'button', 'data-m': m, title: long, 'aria-label': long, onclick: () => setMode(m) }, icon(i), h('span', {}, short)); }));
 const panel = h('aside', { cls: 'panel', 'aria-label': 'Links' });
-let panelOpen = localStorage.getItem('inkmap.panel') === '1';
+// The right sidebar, with the calendar, the quick ideas and the links, is there unless it was closed.
+let panelOpen = localStorage.getItem('inkmap.panel') !== '0';
 
 function noteMenu(at: HTMLElement) {
   if (!cur) return;
@@ -1503,7 +1504,7 @@ const tree = h('nav', { cls: 'tree', 'aria-label': 'Notes' }), tags = h('div', {
 const mapBtn = h('button', { type: 'button', cls: 'nav extra', onclick: () => (screen === 'map' && cur ? (screen = 'note', layout(), drawPage(), drawSide()) : openMap()) }, icon('map'), 'Map');
 const tasksBtn = h('button', { type: 'button', cls: 'nav', onclick: () => openTasks() }, icon('tasks'), 'Tasks');
 // With a note open the calendar is in the right sidebar, beside the note; otherwise it is the whole month.
-const calBtn = iconBtn('calendar', 'Journal calendar', () => { if (screen !== 'note' || !cur || PANE) return openJournal(); if (!panelOpen) { panelOpen = true; localStorage.setItem('inkmap.panel', '1'); } localStorage.setItem('inkmap.size.panel', JSON.stringify({ ...JSON.parse(localStorage.getItem('inkmap.size.panel') ?? '{}'), shut: false })); layout(); drawPanel(); miniCal.el.scrollIntoView({ block: 'nearest' }); });
+const calBtn = iconBtn('calendar', 'Journal calendar', () => { if (screen !== 'note' || !cur || PANE) return openJournal(); if (!panelOpen) { panelOpen = true; localStorage.setItem('inkmap.panel', '1'); } unfold('panel'); layout(); drawPanel(); miniCal.el.scrollIntoView({ block: 'nearest' }); });
 const aiBtn = h('button', { type: 'button', cls: 'nav extra not-app', title: 'Ask about your notes' + keys.hint('assistant'), onclick: () => talk.toggle() }, icon('ai'), 'Assistant');
 const nowBtn = h('button', { type: 'button', cls: 'nav', title: 'Choose one thing to do now' + keys.hint('now'), onclick: () => goes.now!() }, icon('target'), 'Now');
 const moreBtn = h('button', { type: 'button', cls: 'nav less', onclick: () => setWant('calm', !want('calm')) }, icon('more'), 'More');
@@ -1530,7 +1531,7 @@ const side = h('aside', { cls: 'side', 'aria-label': 'Sidebar' },
     h('button', { type: 'button', cls: 'nav', title: 'New from a template, or make one', onclick: (e: MouseEvent) => newMenu(e.currentTarget as HTMLElement) }, icon('template'), 'Templates'),
     h('button', { type: 'button', cls: 'nav extra', title: 'Bring in files from other programs, or notes from QR pages', onclick: (e: MouseEvent) => menu(e.currentTarget as HTMLElement, [{ label: 'Word, OpenDocument, HTML, Markdown, text or PDF files, or a zip of notes…', icon: 'import', run: importMenu }, { label: 'Restore from QR pages…', icon: 'scan', run: () => paperRestore() }, { label: 'Any file as QR codes for paper…', icon: 'qr', run: paperFile }, { label: 'Any file as QR codes for a disc…', icon: 'disc', run: discFile }]) }, icon('import'), 'Import'),
     h('button', { type: 'button', cls: 'nav', onclick: () => openTrash() }, icon('trash'), 'Trash')));
-function showSide(v: boolean) { if (PANE) return; document.body.classList.toggle('side-off', !v); localStorage.setItem('inkmap.side', v ? '1' : '0'); }
+function showSide(v: boolean) { if (PANE) return; if (v) unfold('side'); document.body.classList.toggle('side-off', !v); localStorage.setItem('inkmap.side', v ? '1' : '0'); }
 
 function row(path: string, depth = 0, snippet = '') {
   const lead = icon(journalDate(path) ? 'journal' : 'doc'); lead.classList.add('lead');
@@ -1862,7 +1863,7 @@ addEventListener('focus', () => active(true)); addEventListener('blur', () => ac
 
 // ---- shell ------------------------------------------------------------------------
 const recBtn = iconBtn('mic', 'Record sound, or play it' + keys.hint('record'), e => sound.choose(e.currentTarget as HTMLElement));
-const linksBtn = iconBtn('links', 'Links and backlinks', () => { panelOpen = !panelOpen; localStorage.setItem('inkmap.panel', panelOpen ? '1' : '0'); layout(); drawPanel(); });
+const linksBtn = iconBtn('links', 'Right sidebar: calendar, quick ideas, links and comments', () => { if (panelOpen && folded('panel')) { unfold('panel'); layout(); drawPanel(); return; } panelOpen = !panelOpen; if (panelOpen) unfold('panel'); localStorage.setItem('inkmap.panel', panelOpen ? '1' : '0'); layout(); drawPanel(); });
 const blank = h('div', { cls: 'blank' }, h('p', {}, 'No note is open.'), h('button', { type: 'button', cls: 'primary', onclick: () => newNote('') }, 'New note'));
 const head = h('header', { cls: 'head' }, iconBtn('menu', 'Show or hide the sidebar', () => showSide(document.body.classList.contains('side-off'))),
   seg, h('div', { cls: 'names' }, crumb, title, days), tagRow, peersEl, status, h('span', { cls: 'break' }), recBtn, readBtn, linksBtn, iconBtn('more', 'Note actions', e => noteMenu(e.currentTarget as HTMLElement)),
@@ -1876,7 +1877,7 @@ function layout() {
   page.hidden = !note || mode === 'canvas'; board.el.hidden = !note || mode === 'page';
   map.el.hidden = screen !== 'map'; tasksEl.hidden = screen !== 'tasks'; markedEl.hidden = screen !== 'marked'; recBtn.hidden = !note || PANE; recBtn.classList.toggle('has', !!cur?.board.audio?.length); if (!note) sound.close(); journalView.el.hidden = screen !== 'journal'; if (screen !== 'blog' && !blogView.el.hidden) void blogView.leave(); blogView.el.hidden = screen !== 'blog'; if (screen !== 'book' && !bookView.el.hidden) void bookView.leave(); bookView.el.hidden = screen !== 'book'; katalogView.el.hidden = screen !== 'katalog'; trackerView.el.hidden = screen !== 'projects'; chatView.el.hidden = screen !== 'chat'; if (screen !== 'burn') burnView.leave(); burnView.el.hidden = screen !== 'burn'; blank.hidden = screen !== 'note' || !!cur; panel.hidden = !note || !panelOpen;
   head.classList.toggle('bare', !note); readBtn.hidden = !note || mode === 'canvas';
-  linksBtn.setAttribute('aria-pressed', String(panelOpen));
+  linksBtn.setAttribute('aria-pressed', String(panelOpen && !folded('panel')));
   for (const b of seg.children) b.setAttribute('aria-pressed', String((b as HTMLElement).dataset.m === mode));
   drawTabs();
 }
@@ -1908,7 +1909,7 @@ addEventListener('popstate', e => { const p = e.state?.note ?? decodeURIComponen
 
 if (!PANE) showSide(localStorage.getItem('inkmap.side') !== '0' && innerWidth >= 800);
 // The width the sidebar really has, for the note that stands beside another.
-sizers(() => { const w = side.getBoundingClientRect().width; document.documentElement.style.setProperty('--side-w', `${Math.round(w + (w ? 0 : 12))}px`); });
+sizers(() => { linksBtn.setAttribute('aria-pressed', String(panelOpen && !folded('panel'))); const w = side.getBoundingClientRect().width; document.documentElement.style.setProperty('--side-w', `${Math.round(w + (w ? 0 : 12))}px`); });
 layout();
 if (!PANE) void matchSpelling().catch(() => {});
 async function start() {

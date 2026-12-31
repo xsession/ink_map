@@ -92,6 +92,15 @@ function make(el: HTMLElement, p: Part): HTMLElement {
   return line;
 }
 
+let again: () => void = () => {};
+/** Whether a part is folded away. */
+export const folded = (key: string): boolean => { const p = PARTS.find(x => x.key === key); return !!p && recall(localStorage.getItem(store(p)), p).shut; };
+/** Bring a part back that was folded away, at the size it had. */
+export function unfold(key: string) {
+  const p = PARTS.find(x => x.key === key); if (!p) return;
+  const now = recall(localStorage.getItem(store(p)), p); if (!now.shut) return;
+  localStorage.setItem(store(p), JSON.stringify({ ...now, shut: false })); again();
+}
 let changed: () => void = () => {};
 /** Give every part of the list that is on the page its line, and show each line only while its part is shown. */
 export function sizers(onChange: () => void = () => {}) {
@@ -111,6 +120,7 @@ export function sizers(onChange: () => void = () => {}) {
       apply(el, line, p, on);
     }
   };
+  again = () => { sync(); onChange(); };
   new MutationObserver(() => { if (!due) { due = true; requestAnimationFrame(sync); } }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'class'] });
   addEventListener('resize', sync); sync(); onChange();
 }
