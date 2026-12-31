@@ -433,6 +433,30 @@ A note is one page and one canvas, and the two show the same writing, as page an
 In the file the parts are divided by lines such as `<!-- note:ab12cd34 -->`, which other Markdown programs do not show. A frame in
 the page is the line `![[#^id]]`.
 
+### Word, Excel and presentation files
+
+InkMap reads and writes office files through the LibreOffice on the computer where it runs, shut off from the network
+and from your other files. Without LibreOffice these entries are not shown, and only `.csv` is read.
+
+- **Bring in** (*Import* in the sidebar):
+  - **Text** (`.docx`, `.doc`, `.odt`, `.rtf`) becomes a note: headings, lists, tables, pictures.
+  - **Tables** (`.xlsx`, `.xls`, `.ods`, `.csv`) become a note with a table for each sheet, under the sheet's name.
+    They are edited like any table of a note.
+  - **Slides** (`.pptx`, `.ppt`, `.odp`) become a note whose canvas shows the slides, to write and draw on.
+- **Write out** (*Export as an office file…* in the note menu):
+  - **The page** as Word (`.docx`, `.doc`), OpenDocument text (`.odt`) or rich text (`.rtf`), pictures included.
+  - **The tables** of the page as Excel (`.xlsx`), OpenDocument table (`.ods`) or `.csv`: one under the other on one
+    sheet, each under the heading it stood below.
+  - **The canvas** as PowerPoint (`.pptx`) or OpenDocument slides (`.odp`): slides that came in from a file, with what
+    was drawn on them, one slide each; any other canvas as one slide.
+- **Editing an office file** is therefore: bring it in, change it as a note, write it out again. That keeps what the
+  file says, not how it looked.
+
+What is lost on the way, and should be known before a file is replaced by what InkMap wrote: fonts, page layout,
+headers and footers, comments and tracked changes of a text; formulas (their results are kept as values), cell
+formats, charts and several sheets of a table, and more than 2000 rows of one sheet; and of slides everything that
+makes them editable, since they come in and go out as pictures of themselves. Macros are never run.
+
 ### Diagrams on the canvas
 
 The canvas draws diagrams the way draw.io does, beside the ink.

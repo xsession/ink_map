@@ -165,6 +165,9 @@ export const api = {
   marked: () => call<Marked[]>('GET', '/api/marked'),
   attach: async (f: File) => (await call<{ src: string }>('POST', `/api/asset?name=${q(f.name)}`, new Blob([f], { type: f.type || 'application/octet-stream' }))).src,
   print: async (f: File) => (await call<{ src: string }>('POST', `/api/print?name=${q(f.name)}`, new Blob([f], { type: 'application/octet-stream' }))).src,
+  /** A file written as another kind of office file by the LibreOffice of the computer where InkMap runs. */
+  officeConvert: async (f: Blob, name: string, to: string, as = ''): Promise<Blob> => { const r = await call<{ data: string }>('POST', `/api/office-convert?name=${q(name)}&to=${q(to)}&as=${q(as)}`, new Blob([f], { type: 'application/octet-stream' })); return new Blob([Uint8Array.from(atob(r.data), c => c.charCodeAt(0))]); },
+  officeSheets: async (f: File) => (await call<{ sheets: { name: string; csv: string }[] }>('POST', `/api/office-sheets?name=${q(f.name)}`, new Blob([f], { type: 'application/octet-stream' }))).sheets,
   officeHtml: async (f: File) => (await call<{ html: string }>('POST', `/api/office-html?name=${q(f.name)}`, new Blob([f], { type: 'application/octet-stream' }))).html,
   sound: (o: { id: string; n: number; path: string; at: number }, b: Blob) => call('POST', `/api/sound?id=${o.id}&n=${o.n}&at=${o.at}&path=${q(o.path)}`, b),
   sounds: () => call<Unfinished[]>('GET', '/api/sounds'),

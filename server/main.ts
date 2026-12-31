@@ -26,7 +26,7 @@ import { Katalog } from './katalog.ts';
 import { Burner } from './burn.ts';
 import { Idle } from './idle.ts';
 import { Lan } from './lan.ts';
-import { officeReady, officeToPdf } from './office.ts';
+import { officeConvert, officeReady, officeSheets, officeToPdf } from './office.ts';
 import { gitOf, listFolder, recentFolders, saveFolder, startFolder, usable } from './place.ts';
 import { frame, Plugins } from './plugins.ts';
 import { cleanUp, LONGEST, Speech } from './speech.ts';
@@ -136,6 +136,9 @@ async function api(req: http.IncomingMessage, url: URL, near: boolean, me: { per
   if (route === 'POST /api/asset') return { src: await vault.addAsset(req.headers['content-type'] ?? '', await body(req), q('name')) };
   if (route === 'POST /api/sound') { await vault.addSound(q('id'), Number(q('n')), await body(req), { path: q('path'), at: Number(q('at')), type: req.headers['content-type'] ?? '' }); return {}; }
   if (route === 'POST /api/print') { await vault.index(); return { src: await vault.addAsset('application/pdf', await officeToPdf(q('name'), await body(req))) }; }
+  // An office file as another kind, and the sheets of a table: the file goes in as it is, and the answer comes back in letters.
+  if (route === 'POST /api/office-convert') { await vault.index(); return { data: (await officeConvert(q('name'), await body(req), q('to'), q('as'))).toString('base64') }; }
+  if (route === 'POST /api/office-sheets') { await vault.index(); return { sheets: await officeSheets(q('name'), await body(req)) }; }
   if (route === 'POST /api/office-html') { await vault.index(); return { html: (await officeToPdf(q('name'), await body(req), 'html')).toString('utf8') }; }
   if (route === 'POST /api/speech') return { text: await speech.hear(await body(req, LONGEST)) };
   let b: any = {};

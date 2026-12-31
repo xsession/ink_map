@@ -49,6 +49,7 @@ import { BlogView } from './blog.ts';
 import { BookView } from './book.ts';
 import { KatalogView } from './katalogui.ts';
 import { TrackerView } from './trackerui.ts';
+import { noteHtml, sheetsToMarkdown, tablesHtml, tablesOf } from './office.ts';
 import { ChatView } from './chatui.ts';
 import { LiveClient } from './liveclient.ts';
 import { Transaction } from '@codemirror/state';
@@ -937,6 +938,10 @@ function noteMenu(at: HTMLElement) {
     ...(cur.board.items.some(i => i.t === 'stroke') ? [{ label: 'Replay the drawing', icon: 'play', run: () => { if (mode === 'page') setMode('canvas'); setTimeout(() => board.replay(), 60); } }] : []),
     ...(__APP__ ? [] : [{ label: cur.secret ? 'Remove the password' : 'Lock with a password…', icon: 'lock', run: run(cur.secret ? unlockNote : lockNote) }]),
     ...(cur.path.startsWith(FOLDER) ? [{ label: 'New note from this template', icon: 'template', run: run(() => fromTemplate(cur!.path)) }, { label: 'Use for new notes in…', icon: 'template', run: run(assignTemplate) }] : []),
+    ...(hasOffice ? [{ label: 'Export as an office file…', icon: 'doc', run: () => menu(at, [
+      ...([['docx', 'Word (.docx)'], ['odt', 'OpenDocument text (.odt)'], ['rtf', 'Rich text (.rtf)'], ['doc', 'Word 97 (.doc)']] as const).map(([to, label]) => ({ label: `The page as ${label}`, icon: 'doc', run: run(() => exportOffice('text', to)) })),
+      ...([['xlsx', 'Excel (.xlsx)'], ['ods', 'OpenDocument table (.ods)'], ['csv', 'CSV (.csv)']] as const).map(([to, label]) => ({ label: `The tables as ${label}`, icon: 'table', run: run(() => exportOffice('sheet', to)) })),
+      ...([['pptx', 'PowerPoint (.pptx)'], ['odp', 'OpenDocument slides (.odp)']] as const).map(([to, label]) => ({ label: `The canvas as ${label}`, icon: 'shape', run: run(() => exportOffice('slides', to)) }))]) }] : []),
     { label: 'Export canvas as a draw.io file', icon: 'shape', run: run(async () => { if (!cur) return; board.finishEditing(); await flush(); const { toDrawio, toDrawioPages } = await import('./drawio.ts'), { inkColor } = await import('./render.ts'), pages = sheets(cur.board).map(p => ({ name: p.name, items: p.items.filter(i => !i.off) })); download(new Blob([pages.length > 1 ? toDrawioPages(pages, c => inkColor(c, false)) : toDrawio({ ...cur.board, items: pages[0].items }, c => inkColor(c, false), baseName(cur.path))], { type: 'application/xml' }), `${baseName(cur.path)}.drawio`); }) },
     { label: 'Export canvas as PDF…', icon: 'doc', run: () => menu(at, [...Object.entries(SHEETS).map(([k, s]) => ({ label: `${s[0]} pages`, icon: 'doc', run: run(() => exportCanvas('pdf', k)) })), { label: 'One large page', icon: 'fit', run: run(() => exportCanvas('pdf')) }]) }, { label: 'Export canvas as PNG', icon: 'image', run: run(() => exportCanvas('png')) }, { label: 'Export canvas as SVG', icon: 'shape', run: run(() => exportCanvas('svg')) },
     { label: 'Print page or save as PDF', icon: 'doc', run: () => { setMode('page'); setReading(true); setTimeout(print, 100); } },
@@ -1006,13 +1011,24 @@ async function importFiles(files: File[]) {
     if (/\.zip$/i.test(f.name)) { last = (await importZip(f)) ?? last; continue; }
     if (/\.(one|onepkg|onetoc2)$/i.test(f.name)) { left.push(f.name); continue; }
     if (/\.pdf$/i.test(f.name)) { await make('Imported/' + name, { unique: true }); if (mode === 'page') setMode('canvas'); await board.addFiles([f], 0, 0); await hooks.flush(); last = cur?.path ?? last; continue; }
+    // A spreadsheet comes in as a note with a table for each of its sheets; slides as a note with the slides on its canvas.
+    if (/\.(xlsx?|ods|csv)$/i.test(f.name)) {
+      if (!hasOffice && !/\.csv$/i.test(f.name)) { left.push(f.name); continue; }
+      const sheets = /\.csv$/i.test(f.name) && !hasOffice ? [{ name: 'Sheet', csv: await f.text() }] : await api.officeSheets(f), body = sheetsToMarkdown(sheets);
+      if (!body) { left.push(f.name); continue; }
+      last = (await api.create('Imported/' + name, { md: `---\nsource: ${JSON.stringify(f.name)}\n---\n# ${name}\n\n${body}`, board: newBoard(), unique: true })).path; continue;
+    }
+    if (/\.(pptx?|odp)$/i.test(f.name)) {
+      if (!hasOffice) { left.push(f.name); continue; }
+      await make('Imported/' + name, { md: `---\nsource: ${JSON.stringify(f.name)}\n---\n`, unique: true }); if (mode === 'page') setMode('canvas'); await board.addFiles([f], 0, 0); await hooks.flush(); last = cur?.path ?? last; continue;
+    }
     const md = await fileToMarkdown(f);
     if (md === null) { left.push(f.name); continue; }
     last = (await api.create('Imported/' + name, { md, board: newBoard(), unique: true })).path;
   }
   await refresh();
   if (last && cur?.path !== last) { if (mode === 'canvas') setMode('page'); setReading(true); await openNote(last); }
-  if (left.length) await modal('Not imported', () => [h('p', {}, left.join(', ')), h('p', {}, 'InkMap reads .docx, .odt, .rtf, .mht, .html, .md, .txt and .pdf, and a .zip of notes. In OneNote for Windows, choose File, Export, and save a page or section as Word (.docx) to keep the text, or as PDF to keep handwriting as it looks.')]);
+  if (left.length) await modal('Not imported', () => [h('p', {}, left.join(', ')), h('p', {}, 'InkMap reads .docx, .doc, .odt, .rtf, .xlsx, .xls, .ods, .csv, .pptx, .ppt, .odp, .mht, .html, .md, .txt and .pdf, and a .zip of notes. Office files need LibreOffice on the computer where InkMap runs. In OneNote for Windows, choose File, Export, and save a page or section as Word (.docx) to keep the text, or as PDF to keep handwriting as it looks.')]);
 }
 const importMenu = () => { const f = h('input', { type: 'file', multiple: true, onchange: () => run(importFiles)([...(f.files ?? [])]) }); f.click(); };
 /** The open note as sheets of QR codes, in Repo2QR's format. */
@@ -1047,6 +1063,36 @@ const paperRestore = run(async (disc?: { dev?: string; file?: string }) => (awai
   },
 }, disc));
 function download(blob: Blob, name: string) { saveBlob(blob, name).catch(e => toast(`It could not be saved: ${(e as Error)?.message ?? e}`)); }
+/** Write the open note as an office file: its page as a text, its tables as a spreadsheet, or its canvas as slides. LibreOffice on the computer where InkMap runs does the writing. */
+async function exportOffice(what: 'text' | 'sheet' | 'slides', to: string) {
+  if (!cur) return;
+  board.finishEditing(); await flush();
+  const name = baseName(cur.path);
+  if (what === 'sheet') {
+    const tables = tablesOf(pageText(cur.md));
+    if (!tables.length) { toast('This page has no table. A table is made with the table button of the editor.'); return; }
+    toast(`Writing ${tables.length === 1 ? 'the table' : `${tables.length} tables`}…`);
+    download(await api.officeConvert(new Blob([tablesHtml(tables)]), 'tables.html', to, 'sheet'), `${name}.${to}`); return;
+  }
+  if (what === 'slides') {
+    const b = board.current().board;
+    if (!b.items.length) { toast('The canvas is empty.'); return; }
+    toast('Writing the slides…');
+    // Each page of the canvas as it would be printed becomes one slide: a slide that came in from a file with what was drawn on it, or the whole canvas on one.
+    download(await api.officeConvert(await exportPDF(b, board.boxHTML()), 'slides.pdf', to), `${name}.${to}`); return;
+  }
+  const el = render(pageText(cur.md));
+  // Pictures of the notes folder go into the file itself.
+  let room = 12e6;
+  for (const im of el.querySelectorAll('img')) {
+    const src = im.getAttribute('src') ?? '';
+    if (!src.startsWith('/vault/')) continue;
+    try { const blob = await (await fetch(src)).blob(); if (blob.size > room) { im.remove(); continue; } room -= blob.size; im.setAttribute('src', await new Promise<string>((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.onerror = () => no(r.error); r.readAsDataURL(blob); })); } catch { im.remove(); }
+  }
+  for (const x of el.querySelectorAll('button, input, .base, script, style')) x.remove();
+  toast('Writing the document…');
+  download(await api.officeConvert(new Blob([noteHtml(name, el.innerHTML)]), 'note.html', to), `${name}.${to}`);
+}
 async function exportCanvas(kind: 'png' | 'svg' | 'pdf', sheet?: string) {
   if (!cur) return;
   const name = baseName(cur.path), b = board.current().board;
