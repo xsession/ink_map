@@ -457,6 +457,24 @@ headers and footers, comments and tracked changes of a text; formulas (their res
 formats, charts and several sheets of a table, and more than 2000 rows of one sheet; and of slides everything that
 makes them editable, since they come in and go out as pictures of themselves. Macros are never run.
 
+### The parts of the window
+
+Every line between two parts of the window can be dragged, and every such part can be folded away: the sidebar, the
+list of views above the notes in it, the page beside the canvas, the right sidebar, the assistant, a plugin's
+panel, and the lists of the blog, the book, the chat and the disc writer, as well as the text beside its pages in
+the blog and the book.
+
+- **Drag** the line to make the part wider or narrower, or taller. With the keyboard: Tab to the line, then the
+  arrow keys; Home gives the part the size it had at first.
+- **Fold away:** click the knob in the middle of the line, double-click the line, or press Enter on it. A thin strip
+  with the knob stays; a click on it brings the part back at the size it had.
+- Sizes are remembered on the device, each part by itself.
+
+The **calendar** is in the right sidebar, above the links of the open note: the month with the days that have a
+journal note, the tasks due as a dot, and the week numbers. A click on a day or week opens its note. The button
+beside *Journal* opens the right sidebar; the square at the top right of the month shows the whole month with a
+picture of each day, as before.
+
 ### Editors for office files
 
 Word, Excel, PowerPoint and PDF files can be edited inside InkMap, as the files they are, in four editors of the
@@ -482,6 +500,11 @@ data folder as `craft/wordcraft`, `craft/gridcraft`, `craft/deckcraft` or `craft
 - **Importing** a Word, Excel, PowerPoint or PDF file keeps the file itself with the note that is made from it, as a
   link at the end of the page, and opens it in its editor straight away when it is the only file brought in. A
   click on such a link in the reading view opens the editor again; with Ctrl or Shift the link is followed as usual.
+- **On the canvas** a document can stand as a small page: *Put “…” on the canvas as a small page* in the same menu,
+  or *As a small page* on a file card that is selected. It shows the first page with the name under it, is moved
+  and sized like a picture, and a double-click opens the editor. After a save in the editor the small page is
+  drawn anew. The first page of an office file is drawn by LibreOffice on the computer where InkMap runs; a PDF
+  needs nothing.
 - **The editor** fills the window. InkMap hands it the file and tells it your name for comments. The line on top
   says when something is not saved yet.
 - **Saving** in the editor keeps the file in the notes folder as a new file, and the note points at that from then on,

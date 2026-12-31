@@ -41,7 +41,7 @@ export interface Portal extends Base { t: 'note'; x: number; y: number; w: numbe
 /** One page of a PDF kept in assets/. Page numbers start at 1. */
 export interface PdfPage extends Base { t: 'pdf'; x: number; y: number; w: number; h: number; src: string; page: number }
 /** Any other file, kept in assets/ under a random-looking name; `name` is the original one. */
-export interface Attachment extends Base { t: 'file'; x: number; y: number; w: number; h: number; src: string; name: string; size: number }
+export interface Attachment extends Base { t: 'file'; x: number; y: number; w: number; h: number; src: string; name: string; size: number; /** A picture of the file's first page, for a card that shows the document small. */ pic?: string }
 /** The side of a box an arrow leaves from or arrives at: left, right, top, bottom. */
 export type Side = 'l' | 'r' | 't' | 'b';
 export type EdgeKind = 'curve' | 'straight' | 'elbow';

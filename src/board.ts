@@ -30,6 +30,8 @@ export interface Hooks {
   libraries(): Library[]; saveLibraries(l: Library[]): Promise<void>; saveAs(file: Blob, name: string): void;
   /** Whether a file of this name can be edited inside InkMap, and the way to do so. */
   canEdit(name: string): boolean; editFile(i: Attachment): void;
+  /** A picture of the first page of a file of the note, with its height over its width; null if none can be made. */
+  firstPage(name: string, src: string): Promise<{ pic: string; ratio: number } | null>;
   /** Ask for the name of a layer; null if cancelled. */
   layerName(current: string): Promise<string | null>;
   extract(items: Item[]): Promise<string | null>;
@@ -413,6 +415,7 @@ export class BoardView {
     if (i.t === 'doc') { const text = this.textOf(i), el = h('div', { cls: 'card doc' }, this.hooks.render(text)); this.shown.set(i.id, text + '\n' + (i.c ?? '')); if (i.c && INKS[i.c]) el.style.setProperty('--tint', `var(--c-${i.c})`); return el; }
     if (i.t === 'image') return h('img', { cls: 'pic', src: '/vault/' + i.src, alt: i.label ?? '', draggable: 'false' });
     if (i.t === 'pdf') return h('div', { cls: 'pdf' });
+    if (i.t === 'file' && i.pic) return h('div', { cls: 'file mini', title: this.hooks.canEdit(i.name) ? 'Double-click to open it in its editor' : i.name }, h('img', { src: '/vault/' + i.pic, alt: '', draggable: 'false' }), h('span', {}, icon('doc'), i.name));
     if (i.t === 'file') return h('div', { cls: 'file' }, icon('clip'), h('span', {}, i.name, h('small', {}, sizeText(i.size))));
     const pic = h('div', { cls: 'pic-slot' });
     void this.hooks.thumb(i.note).then(c => pic.replaceChildren(c ?? h('span', { cls: 'muted' }, 'Not created yet')));
@@ -1025,7 +1028,7 @@ export class BoardView {
     else if (i.t === 'shape' && isClosed(i.kind) && !i.frame && !i.link) this.editShape(i.id);
     else if (i.t === 'doc') this.edit(i.id);
     else if (i.t === 'note') this.hooks.open(i.note);
-    else if (i.t === 'file') this.saveFile(i);
+    else if (i.t === 'file') { if (this.hooks.canEdit(i.name)) this.hooks.editFile(i); else this.saveFile(i); }
     else if (i.link) this.hooks.open(i.link);
     else this.followIn(e);
   }
@@ -1294,6 +1297,7 @@ export class BoardView {
       this.selBar.replaceChildren(...[
         heard && h('button', { type: 'button', onclick: () => this.sayWhen() }, icon('play'), 'Hear this'),
         pic?.t === 'file' && this.hooks.canEdit(pic.name) && h('button', { type: 'button', title: 'Open this file in its editor, inside InkMap', onclick: () => this.hooks.editFile(pic) }, icon('doc'), 'Edit'),
+        pic?.t === 'file' && h('button', { type: 'button', title: pic.pic ? 'Show the file as a plain card again' : 'Show the document small: a picture of its first page that can be sized', onclick: () => void this.miniFile(pic.id, !pic.pic) }, icon('fit'), pic.pic ? 'As a card' : 'As a small page'),
         pic?.t === 'file' && h('button', { type: 'button', onclick: () => this.saveFile(pic) }, icon('keep'), 'Save file'),
         link && h('button', { type: 'button', onclick: () => this.hooks.open(link) }, icon('open'), `Open ${link.split('/').pop()}`),
         !edge && (linked ? h('button', { type: 'button', onclick: () => this.patch({ link: undefined, lg: undefined }) }, 'Unlink') : h('button', { type: 'button', onclick: () => this.linkSel() }, icon('links'), 'Link')),
@@ -1492,8 +1496,28 @@ export class BoardView {
   setWatchers(w: string[]) { this.board = { ...this.board, watchers: w.length ? w : undefined }; this.emit(); }
   /** A file on the canvas was saved anew by its editor: its cards show the new one. Returns whether any did. */
   swapFile(from: string, to: string, name: string, size: number): boolean {
+    const mini = this.items.filter(i => i.t === 'file' && i.src === from && i.pic).map(i => i.id);
     if (!this.items.some(i => i.t === 'file' && i.src === from)) return false;
-    this.commit(this.items.map(i => (i.t === 'file' && i.src === from ? { ...i, src: to, name, size } : i))); return true;
+    this.commit(this.items.map(i => (i.t === 'file' && i.src === from ? { ...i, src: to, name, size } : i)));
+    // The small pages show the file as it is now.
+    const key = this.key; void this.hooks.firstPage(name, to).then(p => { if (p && key === this.key) this.commit(this.items.map(i => (i.t === 'file' && mini.includes(i.id) ? { ...i, pic: p.pic } : i))); }).catch(() => {});
+    return true;
+  }
+  /** Show a file card as the document small, with a picture of its first page, or as the plain card again. */
+  async miniFile(id: string, on: boolean) {
+    const it = this.items.find(i => i.id === id); if (!it || it.t !== 'file') return;
+    if (!on) { this.commit(this.items.map(i => (i.id === id && i.t === 'file' ? { ...i, pic: undefined, w: 240, h: 60 } : i))); return; }
+    const key = this.key, p = await this.hooks.firstPage(it.name, it.src);
+    if (!p || key !== this.key) return;
+    const w = Math.max(it.w, 220);
+    this.commit(this.items.map(i => (i.id === id && i.t === 'file' ? { ...i, pic: p.pic, w, h: Math.round(w * p.ratio) + 30 } : i)));
+  }
+  /** Put a file of the note on the canvas as a small page. */
+  async addMini(name: string, src: string, size: number) {
+    const key = this.key, p = await this.hooks.firstPage(name, src);
+    if (key !== this.key) return;
+    const x = this.view.x + this.el.clientWidth / 2 / this.view.z, y = this.view.y + this.el.clientHeight / 2 / this.view.z, w = 240, hh = p ? Math.round(w * p.ratio) + 30 : 60;
+    this.setTool('select'); this.insert([{ id: uid(), t: 'file', x: x - w / 2, y: y - hh / 2, w, h: hh, src, name, size, ...(p ? { pic: p.pic } : {}) }]);
   }
   setComments(comments: Board['comments']) { this.board = { ...this.board, comments: comments?.length ? comments : undefined }; this.emit(); }
   /** Store recognised text without adding an undo step. */

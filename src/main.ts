@@ -668,6 +668,7 @@ const board = new BoardView({
   caption: v => ask({ title: 'Caption for search', value: v, placeholder: 'What does this say?' }),
   libraries: () => shelf.libraries, saveLibraries: async l => { await setShelf({ libraries: l }); }, saveAs: (file, name) => download(file, name),
   canEdit: name => { const a = craftFor(name); return !!a && !!crafts[a]; }, editFile: i => void run(() => editOffice(i.name, i.src))(),
+  firstPage: (name, src) => firstPage(name, src).catch(e => { fail(e); return null; }),
   layerName: v => ask({ title: v ? 'Name of the layer' : 'New layer', value: v, placeholder: 'For example: Notes, Wiring, Sketch', ok: v ? 'Rename' : 'Create' }),
   extract: async items => {
     const name = await ask({ title: 'Move to a new note', placeholder: 'Note name', ok: 'Move' });
@@ -949,6 +950,7 @@ function noteMenu(at: HTMLElement) {
     ...(cur.path.startsWith(FOLDER) ? [{ label: 'New note from this template', icon: 'template', run: run(() => fromTemplate(cur!.path)) }, { label: 'Use for new notes in…', icon: 'template', run: run(assignTemplate) }] : []),
     ...(Object.values(crafts).some(Boolean) ? [{ label: 'Office files and PDFs: edit or begin one…', icon: 'doc', run: () => menu(at, [
       ...officeFiles().map(f => ({ label: `Edit “${f.name}” in ${CRAFT[craftFor(f.name)!].name}`, icon: 'doc', run: run(() => editOffice(f.name, f.src)) })),
+      ...officeFiles().map(f => ({ label: `Put “${f.name}” on the canvas as a small page`, icon: 'fit', run: run(async () => { if (mode === 'page') setMode('both'); toast('Drawing the first page…'); await board.addMini(f.name, f.src, 0); }) })),
       ...(['wordcraft', 'gridcraft', 'deckcraft'] as const).filter(a => crafts[a]).map(a => ({ label: `New ${CRAFT[a].what} in ${CRAFT[a].name}`, icon: 'plus', run: run(() => editOffice(CRAFT[a].fresh, null, a)) })),
       { label: 'A file from this device…', icon: 'import', run: () => { const f = h('input', { type: 'file', accept: Object.values(CRAFT).flatMap(c => c.exts.map(e => '.' + e)).join(','), onchange: run(async () => { const file = f.files?.[0]; if (!file || !cur) return; if (!craftFor(file.name)) { toast('No editor here opens this kind of file.'); return; } const src = await api.attach(file); setMd(cur.md.replace(/\s*$/, '') + `\n\n[${file.name}](${src})\n`); await flush(); await editOffice(file.name, src); }) }); f.click(); } }]) }] : []),
     ...(hasOffice ? [{ label: 'Export as an office file…', icon: 'doc', run: () => menu(at, [
@@ -1100,6 +1102,19 @@ function download(blob: Blob, name: string) { saveBlob(blob, name).catch(e => to
 /** Which editors of the Craft family this InkMap can open, asked once at the start. */
 let crafts: Record<string, boolean> = {};
 /** The files attached to the open note that an editor opens: those linked in its page and those on its canvas. */
+/**
+ * A picture of the first page of a file of the note. A PDF is drawn as it is; an office file is printed to a PDF
+ * first, by LibreOffice on the computer where InkMap runs.
+ */
+async function firstPage(name: string, src: string): Promise<{ pic: string; ratio: number } | null> {
+  let pdf = src;
+  if (!/\.pdf$/i.test(name)) {
+    if (!hasOffice) { toast('A small page of this file needs LibreOffice on the computer where InkMap runs.'); return null; }
+    pdf = await api.print(new File([await (await fetch('/vault/' + src)).blob()], name));
+  }
+  const c = await renderPdf(pdf, 1, 640), blob = await new Promise<Blob | null>(ok => c.toBlob(ok, 'image/png'));
+  return blob ? { pic: await api.upload(blob), ratio: c.height / Math.max(1, c.width) } : null;
+}
 function officeFiles(): { name: string; src: string }[] {
   if (!cur) return [];
   const out = new Map<string, string>();
